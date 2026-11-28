@@ -68,7 +68,10 @@ pub fn default_savings_path() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+    if let Some(home) = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()))
+    {
         return PathBuf::from(home)
             .join(".monaa-guard")
             .join("savings.json");

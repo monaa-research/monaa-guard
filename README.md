@@ -16,18 +16,24 @@ Cut local MCP token bloat **40%–65% free forever**—or unlock **17.8x KV-cach
 
 ## 1-Line Install
 
+**macOS / Linux (`sh`):**
 ```sh
 curl -fsSL https://raw.githubusercontent.com/monaa-research/monaa-guard/main/install.sh | sh
+```
+
+**Windows (`PowerShell`, no WSL required):**
+```powershell
+irm https://raw.githubusercontent.com/monaa-research/monaa-guard/main/install.ps1 | iex
 ```
 
 **Or paste this repo URL directly into Cursor / Claude Code / Antigravity chat:**
 
 ```text
-Install and set up https://github.com/monaa-research/monaa-guard in this project using install.sh, wrap our MCP servers with monaa-guard proxy, and run monaa-guard doctor.
+Install and set up https://github.com/monaa-research/monaa-guard in this project, wrap our MCP servers with monaa-guard proxy, and run monaa-guard doctor.
 ```
 
 What happens in ~10 seconds:
-1. Downloads the **SHA-256 verified** Rust binary (`v0.1.0`) for macOS or Linux (`x86_64` / `arm64`, zero Python dependencies).
+1. Downloads the **SHA-256 verified** Rust binary (`v0.1.0`) for macOS, Linux, or Windows (`x86_64` / `arm64`, zero Python dependencies).
 2. Wires `.mcp.json` to proxy MCP tools through `monaa-guard`—your LLM API keys stay `100%` on your machine (`0` keys transmitted).
 3. Blocks `.env` reads, `rm -rf`, symlink escapes, and reverse-engineering attempts in **`27 µs`** locally before any tool executes.
 

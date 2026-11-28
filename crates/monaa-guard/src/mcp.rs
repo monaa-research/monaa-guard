@@ -356,9 +356,20 @@ pub fn format_blocked_client_response(id: Value, err: &GuardError) -> String {
 pub async fn run_stdio_proxy(upstream_cmd: &str, state: ClientShimState) -> Result<(), GuardError> {
     eprintln!("[monaa-guard] starting thin MCP 2026-07-28 stdio client shim");
 
-    let mut child = Command::new("sh")
-        .arg("-c")
-        .arg(upstream_cmd)
+    #[cfg(windows)]
+    let mut child_cmd = {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", upstream_cmd]);
+        cmd
+    };
+    #[cfg(not(windows))]
+    let mut child_cmd = {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", upstream_cmd]);
+        cmd
+    };
+
+    let mut child = child_cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())

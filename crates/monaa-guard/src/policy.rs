@@ -23,7 +23,10 @@ pub fn free_daily_call_cap(_now_ms: u64) -> u32 {
 }
 
 pub fn default_daily_quota_path() -> PathBuf {
-    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+    if let Some(home) = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()))
+    {
         return PathBuf::from(home)
             .join(".monaa-guard")
             .join("daily_quota.json");
