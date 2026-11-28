@@ -1,4 +1,4 @@
-# monaa-guard
+# MONAA-guard — Stop Claude Code & Cursor Burning $20 on `node_modules`
 
 [![CI Passing](https://github.com/monaa-research/monaa-guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/monaa-research/monaa-guard/actions/workflows/ci.yml)
 [![Glama MCP Server](https://glama.ai/mcp/servers/monaa-research/monaa-guard/badges/score.svg)](https://glama.ai/mcp/servers/monaa-research/monaa-guard)
