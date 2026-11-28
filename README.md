@@ -35,6 +35,7 @@ What happens in ~10 seconds:
 monaa-guard init "Real-time invoice schema validator CLI"  # Create SPEC.md, TASKS.md, SKILL.md, & .mcp.json
 monaa-guard savings                                        # Print your token savings card + share badge
 monaa-guard doctor                                         # Benchmark local latency (<50 us) & key custody
+monaa-guard mcp                                            # Run standalone MCP stdio server (4 security/compactor tools)
 ```
 
 ---

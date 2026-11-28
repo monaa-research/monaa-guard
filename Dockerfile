@@ -20,3 +20,4 @@ COPY --from=builder /src/target/release/monaa-guard /usr/local/bin/monaa-guard
 
 USER monaa
 ENTRYPOINT ["monaa-guard"]
+CMD ["mcp"]

@@ -13,7 +13,7 @@ use monaa_guard::doctor::run_doctor_check;
 use monaa_guard::license::{
     load_persisted_cert, resolve_cloud_base_url, save_persisted_cert, UPGRADE_CTA_MESSAGE,
 };
-use monaa_guard::mcp::{run_stdio_proxy, ClientShimState};
+use monaa_guard::mcp::{run_standalone_mcp_server, run_stdio_proxy, ClientShimState};
 use monaa_guard::now_epoch_ms;
 use monaa_guard::policy::{GuardPolicy, LocalWireGuard};
 use monaa_guard::scaffold::init_prototype;
@@ -61,6 +61,8 @@ enum Commands {
     },
     /// Report wire-check latency (us) and BYOK key-custody audit
     Doctor,
+    /// Run standalone MCP 2026-07-28 stdio firewall and local payload compactor server
+    Mcp,
 }
 
 #[tokio::main]
@@ -227,6 +229,13 @@ async fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             }
+        }
+        Commands::Mcp => {
+            if let Err(e) = run_standalone_mcp_server().await {
+                eprintln!("mcp server exited with error: {e}");
+                return ExitCode::FAILURE;
+            }
+            ExitCode::SUCCESS
         }
     }
 }

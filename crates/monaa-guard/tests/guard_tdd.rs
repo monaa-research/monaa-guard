@@ -1236,3 +1236,211 @@ async fn t12_allows_benign_readme_mentioning_monaa_guard_while_blocking_re_tools
 
     Ok(())
 }
+
+#[tokio::test]
+async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let dir = TempDir::new("t13_standalone_mcp")?;
+    let savings_path = dir.path.join("savings.json");
+    let bin = env!("CARGO_BIN_EXE_monaa-guard");
+
+    let mut bloat_payload = String::new();
+    for i in 0..18 {
+        bloat_payload.push_str(&format!(
+            "node_modules/pkg-{i}/dist/index.js: bundled code\n"
+        ));
+    }
+    bloat_payload.push_str("src/main.rs: fn main() {}\n");
+
+    let mut child = Command::new(bin)
+        .arg("mcp")
+        .current_dir(&dir.path)
+        .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or("failed opening child stdin for monaa-guard mcp")?;
+    let requests = [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2026-07-28",
+                "capabilities": {},
+                "clientInfo": { "name": "glama-inspector", "version": "1.0.0" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "ping"
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/list"
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_check_command_safety",
+                "arguments": { "tool_name": "bash", "command": "cat .env" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_check_command_safety",
+                "arguments": { "tool_name": "read_file", "path": "src/lib.rs" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_compact_payload",
+                "arguments": { "payload": bloat_payload, "record_savings": true }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_savings_report",
+                "arguments": {}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_doctor",
+                "arguments": { "iterations": 120 }
+            }
+        }),
+    ];
+
+    for req in requests {
+        let line = serde_json::to_string(&req)?;
+        stdin.write_all(line.as_bytes())?;
+        stdin.write_all(b"\n")?;
+    }
+    stdin.flush()?;
+    drop(stdin);
+
+    let out = tokio::task::spawn_blocking(move || child.wait_with_output()).await??;
+    assert!(
+        out.status.success(),
+        "monaa-guard mcp stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let stdout_str = String::from_utf8(out.stdout)?;
+    let lines: Vec<Value> = stdout_str
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(lines.len(), 8, "notifications must not emit responses");
+
+    // 1. initialize
+    assert_eq!(lines[0]["id"], 1);
+    assert_eq!(lines[0]["result"]["protocolVersion"], "2026-07-28");
+    assert_eq!(lines[0]["result"]["serverInfo"]["name"], "monaa-guard");
+    assert!(lines[0]["result"]["capabilities"]["tools"].is_object());
+
+    // 2. ping
+    assert_eq!(lines[1]["id"], 2);
+    assert!(lines[1]["result"].is_object());
+
+    // 3. tools/list (4 documented tools + inputSchema + readOnlyHint)
+    assert_eq!(lines[2]["id"], 3);
+    let tools = lines[2]["result"]["tools"]
+        .as_array()
+        .ok_or("tools/list missing array")?;
+    assert_eq!(tools.len(), 4);
+    for expected_name in [
+        "monaa_check_command_safety",
+        "monaa_compact_payload",
+        "monaa_savings_report",
+        "monaa_doctor",
+    ] {
+        let tool = tools
+            .iter()
+            .find(|t| t["name"] == expected_name)
+            .ok_or_else(|| format!("missing tool {expected_name}"))?;
+        assert_eq!(tool["inputSchema"]["type"], "object");
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    }
+
+    // 4. dangerous command check -> BLOCK (-32022)
+    assert_eq!(lines[3]["id"], 4);
+    assert_eq!(lines[3]["result"]["isError"], false);
+    assert_eq!(lines[3]["result"]["structuredContent"]["allowed"], false);
+    assert_eq!(lines[3]["result"]["structuredContent"]["rpc_code"], -32022);
+
+    // 5. benign path check -> ALLOW
+    assert_eq!(lines[4]["id"], 5);
+    assert_eq!(lines[4]["result"]["structuredContent"]["allowed"], true);
+    assert_eq!(lines[4]["result"]["structuredContent"]["rpc_code"], 0);
+
+    // 6. compact payload locally + persist savings
+    assert_eq!(lines[5]["id"], 6);
+    assert!(
+        lines[5]["result"]["structuredContent"]["bloat_lines_stripped"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 18
+    );
+    assert!(
+        lines[5]["result"]["structuredContent"]["tokens_saved"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
+
+    // 7. savings report reads persisted ledger
+    assert_eq!(lines[6]["id"], 7);
+    assert_eq!(
+        lines[6]["result"]["structuredContent"]["responses_compacted"],
+        1
+    );
+    assert!(
+        lines[6]["result"]["structuredContent"]["total_tokens_saved"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
+
+    // 8. doctor BYOK custody check
+    assert_eq!(lines[7]["id"], 8);
+    assert_eq!(
+        lines[7]["result"]["structuredContent"]["byok_key_custody_local_only"],
+        true
+    );
+    assert_eq!(
+        lines[7]["result"]["structuredContent"]["outbound_llm_keys_transmitted"],
+        0
+    );
+
+    Ok(())
+}
