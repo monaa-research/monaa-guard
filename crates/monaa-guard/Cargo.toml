@@ -3,7 +3,12 @@ name = "monaa-guard"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Open-source Apache-2.0 Idea-to-Prototype Scaffolder and thin MCP 2026-07-28 client shim"
+description = "Open-source Apache-2.0 Pure-Rust MCP 2026-07-28 wire firewall, local token compactor, and BYOK shim"
+repository = "https://github.com/monaa-research/monaa-guard"
+homepage = "https://monaa.tech/guard"
+readme = "../../README.md"
+keywords = ["mcp", "ai-agents", "firewall", "claude-code", "token-compactor"]
+categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
 name = "monaa-guard"
