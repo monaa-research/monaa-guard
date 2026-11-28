@@ -5,15 +5,53 @@
   "description": "Pure-Rust MCP wire firewall & local token compactor blocking .env leaks in 27us",
   "repository": {
     "url": "https://github.com/monaa-research/monaa-guard",
-    "source": "github"
+    "source": "github",
+    "id": "1475641979"
   },
   "websiteUrl": "https://monaa.tech/guard",
   "version": "0.1.0",
   "packages": [
     {
-      "registryType": "cargo",
-      "identifier": "monaa-guard",
+      "registryType": "mcpb",
+      "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.1.0/monaa-guard-v0.1.0-aarch64-apple-darwin.mcpb",
       "version": "0.1.0",
+      "fileSha256": "53658c07641575d70c60c705f1b23349f9041a270c728afb8537da00522d2aa1",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.1.0/monaa-guard-v0.1.0-x86_64-apple-darwin.mcpb",
+      "version": "0.1.0",
+      "fileSha256": "931b898b8ccc6100ff35ee4f28cce34e775f786d95e3c38646dec035817c2781",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.1.0/monaa-guard-v0.1.0-x86_64-unknown-linux-musl.mcpb",
+      "version": "0.1.0",
+      "fileSha256": "e82e8e1e56bcf51b95e16f2c700ef6209ed07ecf73dccd234af6618705963aff",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.1.0/monaa-guard-v0.1.0-aarch64-unknown-linux-musl.mcpb",
+      "version": "0.1.0",
+      "fileSha256": "17d9fc47b5c3508d90555acd6c5c3343d2b57609b18ac8e55966c6a78303b41a",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.1.0/monaa-guard-v0.1.0-x86_64-pc-windows-gnu.mcpb",
+      "version": "0.1.0",
+      "fileSha256": "79f5655a809073c19fad5b390edc5917baf914f5df1b74b42586f8bc8efb47a4",
       "transport": {
         "type": "stdio"
       }
