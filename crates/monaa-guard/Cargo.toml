@@ -1,0 +1,25 @@
+[package]
+name = "monaa-guard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Open-source Apache-2.0 Idea-to-Prototype Scaffolder and thin MCP 2026-07-28 client shim"
+
+[[bin]]
+name = "monaa-guard"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+hex = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "process", "net", "sync", "time"] }
+toml = "1.2"
+zeroize = { version = "1.9", features = ["derive"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }

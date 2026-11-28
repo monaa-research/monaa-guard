@@ -1,0 +1,229 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used)]
+#![deny(clippy::expect_used)]
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+
+use monaa_guard::cloud_shim::CloudGuardClient;
+use monaa_guard::compactor::{default_savings_path, load_savings_ledger, render_savings_receipt};
+use monaa_guard::doctor::run_doctor_check;
+use monaa_guard::license::{
+    load_persisted_cert, resolve_cloud_base_url, save_persisted_cert, UPGRADE_CTA_MESSAGE,
+};
+use monaa_guard::mcp::{run_stdio_proxy, ClientShimState};
+use monaa_guard::now_epoch_ms;
+use monaa_guard::policy::{GuardPolicy, LocalWireGuard};
+use monaa_guard::scaffold::init_prototype;
+
+const DEFAULT_CERT_PATH: &str = ".monaa/license.json";
+
+#[derive(Parser)]
+#[command(
+    name = "monaa-guard",
+    version,
+    about = "Apache-2.0 Prototype-Builder & Thin MCP 2026-07-28 Client Shim"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Generate SPEC.md, TASKS.md, SKILL.md, .mcp.json, and monaa-guard.toml for a prototype idea
+    Init {
+        idea: String,
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+    },
+    /// Thin MCP 2026-07-28 stdio wrapper (wire checks + metadata-only cloud Pro forwarding)
+    Proxy {
+        #[arg(long)]
+        upstream: String,
+        #[arg(long, default_value = "monaa-guard.toml")]
+        config: PathBuf,
+    },
+    /// Persist and remotely verify a MONAA_LICENSE_CERT against monaa.tech/v1/guard/*
+    Activate { cert: String },
+    /// Print shareable token savings receipt card + 17.8x cloud M-PrefixLock multiplier preview
+    Savings {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Issue & save a free 7-day cloud trial cert (7 days from first cloud hit + Day-1 MONAA Native Model priority)
+    Trial {
+        email: String,
+        #[arg(long)]
+        github: String,
+    },
+    /// Report wire-check latency (us) and BYOK key-custody audit
+    Doctor,
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let cloud_base = resolve_cloud_base_url();
+
+    match cli.command {
+        Commands::Init { idea, dir } => match init_prototype(&idea, &dir) {
+            Ok(report) => {
+                println!(
+                    "Initialized prototype scaffold in {} ({} files)",
+                    report.root.display(),
+                    report.generated_files.len()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("init failed: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Commands::Proxy { upstream, config } => {
+            let policy = match GuardPolicy::load_or_default(&config) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("policy load failed: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let cert_opt = load_persisted_cert(&PathBuf::from(DEFAULT_CERT_PATH));
+            let cloud = match cert_opt {
+                Some(c) => CloudGuardClient::new(cloud_base.clone(), c.to_string()).ok(),
+                None => None,
+            };
+            let now_ms = now_epoch_ms();
+            let state = ClientShimState {
+                session_id: format!("sess_{now_ms}"),
+                wire_guard: LocalWireGuard::new(policy, now_ms),
+                cloud,
+                msg_counter: 0,
+                pending_notifications: Vec::new(),
+                savings_path_override: None,
+            };
+            if let Err(e) = run_stdio_proxy(&upstream, state).await {
+                eprintln!("proxy exited with error: {e}");
+                return ExitCode::FAILURE;
+            }
+            ExitCode::SUCCESS
+        }
+        Commands::Activate { cert } => {
+            if let Err(e) =
+                save_persisted_cert(&PathBuf::from(DEFAULT_CERT_PATH), &cert, now_epoch_ms())
+            {
+                eprintln!("activate failed: {e}");
+                return ExitCode::FAILURE;
+            }
+            let client = match CloudGuardClient::new(cloud_base.clone(), cert.trim().to_string()) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("cloud client error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            if std::env::var("MONAA_GUARD_LOCAL_STORE_ONLY")
+                .ok()
+                .as_deref()
+                == Some("1")
+            {
+                println!("Saved MONAA_LICENSE_CERT to {DEFAULT_CERT_PATH} (cloud verification on proxy calls).");
+                return ExitCode::SUCCESS;
+            }
+            match client.verify_entitlement_remote().await {
+                Ok(_) => {
+                    println!(
+                        "Pro BYOK entitlement active via {cloud_base}: cloud 17.8x KV-canonicalizer, -32021 pinning & WORM receipts unlocked."
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("Cloud license check declined ({e}).");
+                    println!("Continuing on 100% unlimited free local compactor & 27 us wire shield. {UPGRADE_CTA_MESSAGE}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Commands::Savings { json } => {
+            let path = default_savings_path();
+            let ledger = load_savings_ledger(&path);
+            let receipt = render_savings_receipt(&ledger);
+            if json {
+                match serde_json::to_string_pretty(&serde_json::json!({
+                    "savings_path": path.display().to_string(),
+                    "responses_compacted": ledger.responses_compacted,
+                    "total_raw_bytes": ledger.total_raw_bytes,
+                    "total_compacted_bytes": ledger.total_compacted_bytes,
+                    "total_bytes_saved": ledger.total_bytes_saved,
+                    "total_tokens_saved": ledger.total_tokens_saved,
+                    "total_bloat_lines_stripped": ledger.total_bloat_lines_stripped,
+                    "total_loop_echoes_collapsed": ledger.total_loop_echoes_collapsed,
+                    "reduction_percent": receipt.reduction_percent,
+                    "local_usd_display": receipt.local_usd_display,
+                    "cloud_extra_usd_display": receipt.cloud_extra_usd_display,
+                    "markdown_badge": receipt.markdown_badge,
+                })) {
+                    Ok(out) => {
+                        println!("{out}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("savings serialization failed: {e}");
+                        ExitCode::FAILURE
+                    }
+                }
+            } else {
+                println!("{}\n\nMarkdown Badge (paste in README / PR):\n{}", receipt.terminal_card, receipt.markdown_badge);
+                ExitCode::SUCCESS
+            }
+        }
+        Commands::Trial { email, github } => {
+            match CloudGuardClient::request_cloud_trial(&cloud_base, &email, &github).await {
+                Ok(resp) => {
+                    if let Err(e) = save_persisted_cert(
+                        &PathBuf::from(DEFAULT_CERT_PATH),
+                        &resp.certificate,
+                        now_epoch_ms(),
+                    ) {
+                        eprintln!("failed saving trial cert to {DEFAULT_CERT_PATH}: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                    println!(
+                        "7-day cloud M-PrefixLock trial cert saved to {DEFAULT_CERT_PATH}.\n\
+                         Clock starts on your first cloud call (7 full days = {} ms).\n\
+                         Includes: 17.8x M-PrefixLock KV Cache + -32021 schema pinning + M-ReceiptWORM + $5,000 multi-asset cap + Day-1 Priority on Coming Soon MONAA Native AI Model.\n\
+                         After Day 7: smoothly keeps 100% unlimited free local compactor + upgrade at India ₹9 No-AutoPay / Global $3.90 (through Dec 31, 2026).",
+                        resp.trial_duration_ms
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("trial issuance failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Commands::Doctor => {
+            let cert_opt = load_persisted_cert(&PathBuf::from(DEFAULT_CERT_PATH));
+            let summary = if cert_opt.is_some() {
+                format!("MONAA_LICENSE_CERT configured -> 17.8x cloud M-PrefixLock + unlimited local compactor at {cloud_base}/v1/guard/*")
+            } else {
+                "100% unlimited free local token compactor + 27 us wire shield (0 signup friction). Run `monaa-guard trial <email> --github <id>` for 7-day cloud M-PrefixLock + Day-1 MONAA Native Model priority.".to_string()
+            };
+            let report = run_doctor_check(1_000, cloud_base, summary);
+            match serde_json::to_string_pretty(&report) {
+                Ok(json) => {
+                    println!("{json}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("doctor serialization failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+    }
+}

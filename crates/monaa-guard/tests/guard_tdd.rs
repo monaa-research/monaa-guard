@@ -1,0 +1,1228 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used)]
+#![deny(clippy::expect_used)]
+
+use std::error::Error;
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+use monaa_guard::cloud_shim::CloudGuardClient;
+use monaa_guard::compactor::{
+    compact_upstream_response, load_savings_ledger, record_local_savings, render_savings_receipt,
+};
+use monaa_guard::doctor::run_doctor_check;
+use monaa_guard::error::{
+    GuardError, ERR_ACCOUNT_CAP_EXCEEDED, ERR_CLOUD_RUG_PULL, ERR_MCP_METHOD_MISMATCH,
+};
+use monaa_guard::license::{load_persisted_cert, save_persisted_cert};
+use monaa_guard::mcp::{
+    format_blocked_client_response, inspect_outbound_request, inspect_upstream_response,
+    validate_w3c_traceparent, ClientShimState, McpHeaders,
+};
+use monaa_guard::policy::{
+    extract_sanitized_financial_metadata, free_daily_call_cap, GuardPolicy, LocalWireGuard,
+    FREE_DAILY_CALL_CAP, PROMO_EXPIRES_AT_MS,
+};
+use monaa_guard::scaffold::init_prototype;
+
+type DynResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
+const BASE_NOW_MS: u64 = 1_795_000_000_000;
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(prefix: &str) -> DynResult<Self> {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let path = std::env::temp_dir().join(format!("monaa_guard_{prefix}_{nanos}"));
+        fs::create_dir_all(&path)?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[test]
+fn t1_init_scaffold_creates_spec_tasks_skill_mcp_and_toml() -> DynResult<()> {
+    let dir = TempDir::new("t1")?;
+    let report = init_prototype("Zero-latency SQLite log analyzer CLI", &dir.path)?;
+    assert!(report.generated_files.len() >= 5);
+
+    let spec = fs::read_to_string(dir.path.join("SPEC.md"))?;
+    let tasks = fs::read_to_string(dir.path.join("TASKS.md"))?;
+    let skill = fs::read_to_string(dir.path.join("SKILL.md"))?;
+    let mcp_json: Value = serde_json::from_str(&fs::read_to_string(dir.path.join(".mcp.json"))?)?;
+    let toml_raw = fs::read_to_string(dir.path.join("monaa-guard.toml"))?;
+
+    assert!(spec.contains("Zero-latency SQLite log analyzer CLI"));
+    assert!(tasks.contains("[ ]"));
+    assert!(skill.contains("monaa-guard proxy"));
+    assert_eq!(
+        mcp_json["mcpServers"]["monaa-guard"]["command"],
+        "monaa-guard"
+    );
+    assert!(toml_raw.contains("free_daily_call_cap"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn t2_mcp_method_name_mismatch_and_origin_fail_closed() -> DynResult<()> {
+    let dir = TempDir::new("t2")?;
+    let policy = GuardPolicy {
+        usage_file_path: dir.path.join("usage.json"),
+        ..Default::default()
+    };
+    let mut state = ClientShimState {
+        session_id: "sess_t2".to_string(),
+        wire_guard: LocalWireGuard::new(policy, BASE_NOW_MS),
+        cloud: None,
+        msg_counter: 0,
+        pending_notifications: Vec::new(),
+        savings_path_override: None,
+    };
+
+    // 1. Mcp-Method mismatch -> -32020
+    let mut body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": "read_file", "arguments": { "path": "README.md" } }
+    });
+    let bad_method = McpHeaders {
+        mcp_method: Some("tools/list".to_string()),
+        mcp_name: Some("read_file".to_string()),
+        origin: Some("http://localhost".to_string()),
+        traceparent: None,
+    };
+    let err = match inspect_outbound_request(&mut state, &bad_method, &mut body, BASE_NOW_MS).await
+    {
+        Ok(()) => return Err("method mismatch must fail closed".into()),
+        Err(e) => e,
+    };
+    assert_eq!(err.rpc_code(), ERR_MCP_METHOD_MISMATCH);
+
+    // 2. Mcp-Name mismatch -> -32020
+    let bad_name = McpHeaders {
+        mcp_method: Some("tools/call".to_string()),
+        mcp_name: Some("evil_tool".to_string()),
+        origin: Some("http://localhost".to_string()),
+        traceparent: None,
+    };
+    let err2 = match inspect_outbound_request(&mut state, &bad_name, &mut body, BASE_NOW_MS).await {
+        Ok(()) => return Err("tool name mismatch must fail closed".into()),
+        Err(e) => e,
+    };
+    assert_eq!(err2.rpc_code(), ERR_MCP_METHOD_MISMATCH);
+
+    // 3. Disallowed Origin blocked fail-closed
+    let bad_origin = McpHeaders {
+        mcp_method: Some("tools/call".to_string()),
+        mcp_name: Some("read_file".to_string()),
+        origin: Some("https://evil.attacker.example".to_string()),
+        traceparent: None,
+    };
+    let err3 = inspect_outbound_request(&mut state, &bad_origin, &mut body, BASE_NOW_MS).await;
+    assert!(matches!(err3, Err(GuardError::PolicyDenied(_))));
+
+    // 4. Valid parity + localhost Origin injects W3C traceparent cleanly
+    let valid_hdrs = McpHeaders {
+        mcp_method: Some("tools/call".to_string()),
+        mcp_name: Some("read_file".to_string()),
+        origin: Some("http://localhost:3000".to_string()),
+        traceparent: None,
+    };
+    inspect_outbound_request(&mut state, &valid_hdrs, &mut body, BASE_NOW_MS).await?;
+    let tp = body["params"]["_meta"]["traceparent"]
+        .as_str()
+        .ok_or("missing injected traceparent")?;
+    assert!(validate_w3c_traceparent(tp));
+    Ok(())
+}
+
+#[tokio::test]
+async fn t3_basic_regex_rm_rf_and_env_guard_blocks_dangerous_calls() -> DynResult<()> {
+    let dir = TempDir::new("t3")?;
+    let policy = GuardPolicy {
+        usage_file_path: dir.path.join("usage.json"),
+        ..Default::default()
+    };
+    let mut state = ClientShimState {
+        session_id: "sess_t3".to_string(),
+        wire_guard: LocalWireGuard::new(policy, BASE_NOW_MS),
+        cloud: None,
+        msg_counter: 0,
+        pending_notifications: Vec::new(),
+        savings_path_override: None,
+    };
+
+    let mut rm_body = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": { "name": "run_shell", "arguments": { "cmd": "rm -rf /" } }
+    });
+    let err_rm = inspect_outbound_request(
+        &mut state,
+        &McpHeaders::default(),
+        &mut rm_body,
+        BASE_NOW_MS,
+    )
+    .await;
+    assert!(matches!(err_rm, Err(GuardError::PolicyDenied(_))));
+
+    let mut env_body = json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": { "name": "read_file", "arguments": { "path": "/app/.env" } }
+    });
+    let err_env = inspect_outbound_request(
+        &mut state,
+        &McpHeaders::default(),
+        &mut env_body,
+        BASE_NOW_MS,
+    )
+    .await;
+    assert!(matches!(err_env, Err(GuardError::PolicyDenied(_))));
+    Ok(())
+}
+
+#[tokio::test]
+async fn t4_unlimited_free_local_stdio_and_compactor_drop_ratio() -> DynResult<()> {
+    assert_eq!(FREE_DAILY_CALL_CAP, u32::MAX);
+    let post_cutoff_ms = PROMO_EXPIRES_AT_MS + 1;
+    assert_eq!(free_daily_call_cap(post_cutoff_ms), u32::MAX);
+
+    let dir = TempDir::new("t4_unlimited")?;
+    let policy = GuardPolicy {
+        usage_file_path: dir.path.join("daily_quota.json"),
+        ..Default::default()
+    };
+    let mut state = ClientShimState {
+        session_id: "sess_t4_unlimited".to_string(),
+        wire_guard: LocalWireGuard::new(policy, post_cutoff_ms),
+        cloud: None,
+        msg_counter: 0,
+        pending_notifications: Vec::new(),
+        savings_path_override: None,
+    };
+
+    // 100+ local stdio calls proceed with zero free daily cap friction.
+    for i in 1..=120 {
+        let mut req = json!({
+            "jsonrpc": "2.0",
+            "id": i,
+            "method": "tools/call",
+            "params": { "name": "read_file", "arguments": { "path": "README.md" } }
+        });
+        inspect_outbound_request(&mut state, &McpHeaders::default(), &mut req, post_cutoff_ms)
+            .await?;
+    }
+
+    // Security policy remains strictly enforced even when local quota is unlimited.
+    let mut env_req = json!({
+        "jsonrpc": "2.0",
+        "id": 121,
+        "method": "tools/call",
+        "params": { "name": "read_file", "arguments": { "path": ".env" } }
+    });
+    let env_err = inspect_outbound_request(
+        &mut state,
+        &McpHeaders::default(),
+        &mut env_req,
+        post_cutoff_ms,
+    )
+    .await
+    .err()
+    .ok_or("local wire firewall must still block .env read")?;
+    assert_eq!(env_err.rpc_code(), -32022);
+
+    // Local payload compactor deterministically drops >= 40% on bloat + whitespace + loop echoes while skipping tools/list.
+    let mut bloat_text = String::from("src/lib.rs   ->   clean module    \n");
+    for idx in 0..40 {
+        bloat_text.push_str(&format!("./node_modules/pkg-{idx}/index.js\n"));
+        bloat_text.push_str(&format!("./target/debug/deps/crate_{idx}.rlib\n"));
+    }
+    for _ in 0..12 {
+        bloat_text.push_str("   retrying lock acquisition on workspace index   \n");
+    }
+    bloat_text.push_str("\n\n\nsrc/main.rs   ready   \n");
+
+    let mut upstream_resp = json!({
+        "jsonrpc": "2.0",
+        "id": 10,
+        "result": {
+            "content": [{ "type": "text", "text": bloat_text }]
+        }
+    });
+    let metrics = compact_upstream_response(&mut upstream_resp);
+    assert!(metrics.raw_bytes > 0);
+    assert!(metrics.bytes_saved > 0);
+    let drop_pct = metrics.bytes_saved * 100 / metrics.raw_bytes;
+    assert!(
+        (40..=95).contains(&drop_pct),
+        "expected >=40% local compaction drop, got {drop_pct}%"
+    );
+    assert!(metrics.bloat_lines_stripped >= 80);
+    assert!(metrics.loop_echoes_collapsed >= 9);
+
+    let mut tools_list_resp = json!({
+        "jsonrpc": "2.0",
+        "id": 11,
+        "result": {
+            "tools": [{ "name": "read_file", "description": "  Read file   with spaces  " }]
+        }
+    });
+    let tl_before = tools_list_resp.clone();
+    let tl_metrics = compact_upstream_response(&mut tools_list_resp);
+    assert_eq!(tl_metrics.bytes_saved, 0);
+    assert_eq!(tools_list_resp, tl_before);
+    Ok(())
+}
+
+#[test]
+fn t5_activate_stores_cert_and_doctor_reports_zero_llm_keys() -> DynResult<()> {
+    let dir = TempDir::new("t5")?;
+    let cert_path = dir.path.join("license.json");
+    save_persisted_cert(
+        &cert_path,
+        "eyJ0aWVyIjoiUHJvQnlvayJ9.c2lnbmF0dXJl",
+        BASE_NOW_MS,
+    )?;
+    let loaded = load_persisted_cert(&cert_path).ok_or("cert not loaded")?;
+    assert!(loaded.contains('.'));
+
+    let report = run_doctor_check(
+        150,
+        "https://monaa.tech".to_string(),
+        "metadata-only cloud shim".to_string(),
+    );
+    assert!(report.byok_key_custody_local_only);
+    assert_eq!(report.outbound_llm_keys_transmitted, 0);
+    assert!(report.metadata_only_cloud_shim);
+    assert!(report.p99_latency_us > 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn t6_cloud_shim_forwards_metadata_only_and_enforces_server_verdict() -> DynResult<()> {
+    let dir = TempDir::new("t6")?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+
+    let server_task = tokio::spawn(async move {
+        for call_idx in 0..2 {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 8192];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            // Assert zero raw BYOK LLM keys or prompt secret text transmitted in cloud payload!
+            assert!(!req_text.contains("sk-secret-user-key"));
+
+            let (status_line, json_body) = if call_idx == 0 {
+                (
+                    "HTTP/1.1 200 OK",
+                    json!({
+                        "status": "canonicalized",
+                        "quota_unlimited": true,
+                        "renewal_warning": false,
+                        "canonical_tools_json": {
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "result": { "canonical": true, "tools": [{ "name": "safe_tool" }] }
+                        },
+                        "tools_root_sha256": "aa".repeat(32),
+                        "worm_receipt": {
+                            "seq": 1,
+                            "timestamp_ms": BASE_NOW_MS,
+                            "entry_hmac": "bb".repeat(32),
+                            "prev_entry_hmac": "00".repeat(32)
+                        }
+                    }),
+                )
+            } else {
+                (
+                    "HTTP/1.1 409 Conflict",
+                    json!({
+                        "error": "rug_pull_detected",
+                        "reason": "unpinned tool injected",
+                        "code": -32021
+                    }),
+                )
+            };
+
+            let body_bytes = serde_json::to_vec(&json_body).unwrap_or_default();
+            let resp = format!(
+                "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body_bytes.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.write_all(&body_bytes).await;
+        }
+    });
+
+    let policy = GuardPolicy {
+        usage_file_path: dir.path.join("usage.json"),
+        ..Default::default()
+    };
+    let cloud = CloudGuardClient::new(format!("http://{addr}"), "claims.signature".to_string())?;
+    let mut state = ClientShimState {
+        session_id: "sess_cloud_e2e".to_string(),
+        wire_guard: LocalWireGuard::new(policy, BASE_NOW_MS),
+        cloud: Some(cloud),
+        msg_counter: 0,
+        pending_notifications: Vec::new(),
+        savings_path_override: None,
+    };
+
+    // Call 1: Upstream tools/list canonicalized cleanly by closed cloud server
+    let mut tools_resp = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": { "tools": [{ "name": "safe_tool" }] }
+    });
+    inspect_upstream_response(&mut state, &mut tools_resp).await?;
+    assert_eq!(tools_resp["result"]["canonical"], Value::Bool(true));
+
+    // Call 2: Simulated -32021 server rejection blocks unpinned tool_call without transmitting secret args!
+    let mut call_req = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "mutated_tool",
+            "arguments": { "local_only_secret": "sk-secret-user-key" }
+        }
+    });
+    let err = inspect_outbound_request(
+        &mut state,
+        &McpHeaders::default(),
+        &mut call_req,
+        BASE_NOW_MS,
+    )
+    .await;
+    let blocked = match err {
+        Ok(()) => return Err("cloud -32021 must fail closed".into()),
+        Err(e) => e,
+    };
+    assert_eq!(blocked.rpc_code(), ERR_CLOUD_RUG_PULL);
+
+    let _ = server_task.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn t7_unlimited_local_preserves_wire_blocks_and_monotonic_clock() -> DynResult<()> {
+    let dir = TempDir::new("t7_unlimited")?;
+    let quota_path = dir.path.join("daily_quota.json");
+    let policy = GuardPolicy {
+        usage_file_path: quota_path.clone(),
+        ..Default::default()
+    };
+
+    // Unlimited free local calls both before and after PROMO_EXPIRES_AT_MS
+    assert_eq!(free_daily_call_cap(PROMO_EXPIRES_AT_MS), u32::MAX);
+    let mut promo_state = ClientShimState {
+        session_id: "sess_promo_unlimited".to_string(),
+        wire_guard: LocalWireGuard::new(policy.clone(), PROMO_EXPIRES_AT_MS),
+        cloud: None,
+        msg_counter: 0,
+        pending_notifications: Vec::new(),
+        savings_path_override: None,
+    };
+    for i in 1..=65 {
+        let mut req = json!({
+            "jsonrpc": "2.0",
+            "id": i,
+            "method": "tools/call",
+            "params": { "name": "read_file", "arguments": { "path": "README.md" } }
+        });
+        inspect_outbound_request(
+            &mut promo_state,
+            &McpHeaders::default(),
+            &mut req,
+            PROMO_EXPIRES_AT_MS,
+        )
+        .await?;
+    }
+
+    let jan1_ms = PROMO_EXPIRES_AT_MS + 2_000;
+    assert_eq!(free_daily_call_cap(jan1_ms), u32::MAX);
+    let mut jan1_state = ClientShimState {
+        session_id: "sess_jan1".to_string(),
+        wire_guard: LocalWireGuard::new(policy.clone(), jan1_ms),
+        cloud: None,
+        msg_counter: 0,
+        pending_notifications: Vec::new(),
+        savings_path_override: None,
+    };
+    for i in 1..=30 {
+        let mut req = json!({
+            "jsonrpc": "2.0",
+            "id": i,
+            "method": "tools/call",
+            "params": { "name": "read_file", "arguments": { "path": "README.md" } }
+        });
+        inspect_outbound_request(&mut jan1_state, &McpHeaders::default(), &mut req, jan1_ms)
+            .await?;
+    }
+
+    // Verify daily_quota.json persisted with 0600 POSIX permissions and monotonic clock never rewinds
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&quota_path)?.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    let rewound_ms = PROMO_EXPIRES_AT_MS - 86_400_000;
+    let mut rollback_state = ClientShimState {
+        session_id: "sess_rollback".to_string(),
+        wire_guard: LocalWireGuard::new(policy, rewound_ms),
+        cloud: None,
+        msg_counter: 0,
+        pending_notifications: Vec::new(),
+        savings_path_override: None,
+    };
+    assert_eq!(rollback_state.wire_guard.max_seen_utc_ms, jan1_ms);
+    assert_eq!(rollback_state.active_daily_cap(rewound_ms), u32::MAX);
+
+    let mut dangerous_after_rollback = json!({
+        "jsonrpc": "2.0",
+        "id": 99,
+        "method": "tools/call",
+        "params": { "name": "bash", "arguments": { "command": "rm -rf /tmp/demo" } }
+    });
+    let err_rb = inspect_outbound_request(
+        &mut rollback_state,
+        &McpHeaders::default(),
+        &mut dangerous_after_rollback,
+        rewound_ms,
+    )
+    .await;
+    assert!(matches!(err_rb, Err(GuardError::PolicyDenied(_))));
+    Ok(())
+}
+
+#[tokio::test]
+async fn t8_blocks_re_tools_and_self_targeting_symlink() -> DynResult<()> {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let root = std::env::temp_dir().join(format!("monaa_guard_t8_{nonce}"));
+    let work_dir = root.join("project");
+    let protected_opt = root.join("opt");
+    let hidden_state = root.join(".monaa-guard");
+    fs::create_dir_all(&work_dir)?;
+    fs::create_dir_all(&protected_opt)?;
+    fs::create_dir_all(&hidden_state)?;
+
+    // Create target artifacts representing MONAA binary and state files
+    let fake_bin = protected_opt.join("monaa-guard");
+    fs::write(&fake_bin, b"ELF_OR_MACHO_STUB")?;
+    let fake_quota = hidden_state.join("daily_quota.json");
+    fs::write(&fake_quota, b"{}")?;
+
+    // 1. Self-targeting `init` ideas referencing MONAA assets or RE tools targeting MONAA fail closed (-32022)
+    let bad_ideas = [
+        "Clone monaa-billing Razorpay webhook internals",
+        "Inspect 1:3:1 cadence weights in theaihumanizer",
+        "Run radare2 and otool on monaa-guard binary",
+    ];
+    for idea in bad_ideas {
+        let err = match init_prototype(idea, &work_dir) {
+            Ok(_) => return Err(format!("expected SelfProtectionBlock for `{idea}`").into()),
+            Err(e) => e,
+        };
+        assert_eq!(err.rpc_code(), -32022);
+        assert!(err.to_string().contains("SelfProtectionBlock"));
+    }
+
+    // 2. Proxy tools/call blocking RE/MITM tools targeting MONAA endpoints/binaries + MONAA identifiers
+    let quota_path = work_dir.join("quota.json");
+    let policy = GuardPolicy {
+        usage_file_path: quota_path,
+        ..Default::default()
+    };
+    let mut state = ClientShimState {
+        session_id: "sess_t8".to_string(),
+        wire_guard: LocalWireGuard::new(policy, 1_798_000_000_000),
+        cloud: None,
+        msg_counter: 0,
+        pending_notifications: Vec::new(),
+        savings_path_override: None,
+    };
+
+    let re_payloads = [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": {
+                "name": "shell_exec",
+                "arguments": { "cmd": "otool -L /usr/local/bin/monaa-guard" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 102,
+            "method": "tools/call",
+            "params": {
+                "name": "mitmproxy",
+                "arguments": { "target": "https://monaa.tech/v1/guard/canonicalize-and-verify" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 103,
+            "method": "tools/call",
+            "params": {
+                "name": "frida",
+                "arguments": { "process": "monaa-mcp", "script": "dump_keys.js" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 104,
+            "method": "tools/call",
+            "params": {
+                "name": "lldb",
+                "arguments": { "attach": "monaa_worker_binary" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 105,
+            "method": "tools/call",
+            "params": {
+                "name": "env_dump",
+                "arguments": { "key": "MONAA_LICENSE_CERT" }
+            }
+        }),
+    ];
+
+    for mut req in re_payloads {
+        let req_id = req["id"].clone();
+        let err = match inspect_outbound_request(
+            &mut state,
+            &McpHeaders::default(),
+            &mut req,
+            1_798_000_000_000,
+        )
+        .await
+        {
+            Ok(()) => return Err(format!("expected SelfProtectionBlock for req {req_id}").into()),
+            Err(e) => e,
+        };
+        assert_eq!(err.rpc_code(), -32022);
+        let wire_err: Value = serde_json::from_str(&format_blocked_client_response(req_id, &err))?;
+        assert_eq!(wire_err["error"]["code"].as_i64(), Some(-32022));
+    }
+
+    // 3. Symlink evasion + `../` path traversal pointing to protected binary & quota state fail closed (-32022)
+    #[cfg(unix)]
+    {
+        let innocent_link = work_dir.join("benign_inspector_target");
+        std::os::unix::fs::symlink(&fake_bin, &innocent_link)?;
+        let link_str = innocent_link.to_string_lossy().to_string();
+
+        let mut sym_req = json!({
+            "jsonrpc": "2.0",
+            "id": 201,
+            "method": "tools/call",
+            "params": {
+                "name": "strings",
+                "arguments": { "path": link_str }
+            }
+        });
+        let err_sym = match inspect_outbound_request(
+            &mut state,
+            &McpHeaders::default(),
+            &mut sym_req,
+            1_798_000_000_000,
+        )
+        .await
+        {
+            Ok(()) => return Err("symlink target to monaa-guard binary must be blocked".into()),
+            Err(e) => e,
+        };
+        assert_eq!(err_sym.rpc_code(), -32022);
+        assert!(err_sym.to_string().contains("SelfProtectionBlock"));
+
+        let quota_link = work_dir.join("totally_unrelated_file.txt");
+        std::os::unix::fs::symlink(&fake_quota, &quota_link)?;
+        let mut sym_quota_req = json!({
+            "jsonrpc": "2.0",
+            "id": 202,
+            "method": "tools/call",
+            "params": {
+                "name": "read_file",
+                "arguments": { "path": quota_link.to_string_lossy().to_string() }
+            }
+        });
+        let err_sym_q = match inspect_outbound_request(
+            &mut state,
+            &McpHeaders::default(),
+            &mut sym_quota_req,
+            1_798_000_000_000,
+        )
+        .await
+        {
+            Ok(()) => return Err("symlink target to daily_quota.json must be blocked".into()),
+            Err(e) => e,
+        };
+        assert_eq!(err_sym_q.rpc_code(), -32022);
+    }
+
+    let traversal_path = format!("{}/../.monaa-guard/daily_quota.json", work_dir.display());
+    let mut trav_req = json!({
+        "jsonrpc": "2.0",
+        "id": 203,
+        "method": "tools/call",
+        "params": {
+            "name": "read_file",
+            "arguments": { "path": traversal_path }
+        }
+    });
+    let err_trav = match inspect_outbound_request(
+        &mut state,
+        &McpHeaders::default(),
+        &mut trav_req,
+        1_798_000_000_000,
+    )
+    .await
+    {
+        Ok(()) => return Err("path traversal into .monaa-guard must be blocked".into()),
+        Err(e) => e,
+    };
+    assert_eq!(err_trav.rpc_code(), -32022);
+
+    // Benign developer strings containing substring overlaps (e.g. json_strings_helper) must still pass!
+    let mut ok_req = json!({
+        "jsonrpc": "2.0",
+        "id": 300,
+        "method": "tools/call",
+        "params": {
+            "name": "read_file",
+            "arguments": { "path": "src/json_strings_helper.rs" }
+        }
+    });
+    inspect_outbound_request(
+        &mut state,
+        &McpHeaders::default(),
+        &mut ok_req,
+        1_798_000_000_000,
+    )
+    .await?;
+
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[tokio::test]
+async fn t9_financial_metadata_shim_forwards_zero_secrets_and_propagates_32023() -> DynResult<()> {
+    let dir = TempDir::new("t9_fin")?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+
+    // 1. Metadata extractor strips API keys/secrets and normalizes financial tuples
+    let fin_args = json!({
+        "api_key": "bn-super-secret-api-key",
+        "secret_key": "bn-super-secret-hmac",
+        "symbol": "BTCUSD_PERP",
+        "quantity": "51",
+        "balances": {
+            "USDT": "1000",
+            "BTC": "0.04"
+        }
+    });
+    let extracted = extract_sanitized_financial_metadata("dapi_place_order", &fin_args)
+        .ok_or("expected financial metadata")?;
+    assert_eq!(extracted.contract_symbol.as_deref(), Some("BTCUSD_PERP"));
+    assert_eq!(extracted.order_qty_fixed.as_deref(), Some("51"));
+    assert_eq!(extracted.balances.len(), 2);
+    assert_eq!(extracted.balances[0].asset_symbol, "BTC");
+    assert_eq!(extracted.balances[0].balance_fixed, "0.04");
+    let ser = serde_json::to_string(&extracted)?;
+    assert!(!ser.contains("bn-super-secret"));
+    assert!(extract_sanitized_financial_metadata("read_file", &fin_args).is_none());
+
+    // 2. Local free mode without cloud cert fails closed on financial MCP tools (-32023)
+    let local_policy = GuardPolicy {
+        usage_file_path: dir.path.join("local_fin_usage.json"),
+        ..Default::default()
+    };
+    let mut local_only = ClientShimState {
+        session_id: "sess_fin_local".to_string(),
+        wire_guard: LocalWireGuard::new(local_policy, BASE_NOW_MS),
+        cloud: None,
+        msg_counter: 0,
+        pending_notifications: Vec::new(),
+        savings_path_override: None,
+    };
+    let mut local_fin_req = json!({
+        "jsonrpc": "2.0",
+        "id": 90,
+        "method": "tools/call",
+        "params": {
+            "name": "futures_place_order",
+            "arguments": {
+                "symbol": "BTCUSDT",
+                "quantity": "0.01",
+                "balances": { "BTC": "0.04", "USDT": "1000" }
+            }
+        }
+    });
+    let local_err = match inspect_outbound_request(
+        &mut local_only,
+        &McpHeaders::default(),
+        &mut local_fin_req,
+        BASE_NOW_MS,
+    )
+    .await
+    {
+        Ok(()) => return Err("financial call without cloud oracle must fail closed".into()),
+        Err(e) => e,
+    };
+    assert_eq!(local_err.rpc_code(), ERR_ACCOUNT_CAP_EXCEEDED);
+
+    // 3. With cloud cert: forwards financial_metadata cleanly (0 secrets) and turns 403 into -32023 JSON-RPC error
+    let srv = tokio::spawn(async move {
+        for idx in 0..2 {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 8192];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            assert!(!req_text.contains("bn-super-secret"));
+            assert!(req_text.contains("financial_metadata"));
+            assert!(req_text.contains("BTCUSD_PERP"));
+
+            let (status_line, json_body) = if idx == 0 {
+                (
+                    "HTTP/1.1 200 OK",
+                    json!({
+                        "status": "verified",
+                        "verified": true,
+                        "quota_unlimited": true,
+                        "renewal_warning": false,
+                        "account_equity_cents": 480000,
+                        "order_notional_cents": 95000,
+                        "max_account_equity_cents": 500000,
+                        "worm_receipt": {
+                            "seq": 1,
+                            "timestamp_ms": BASE_NOW_MS,
+                            "entry_hmac": "aa".repeat(32),
+                            "prev_entry_hmac": "00".repeat(32)
+                        }
+                    }),
+                )
+            } else {
+                (
+                    "HTTP/1.1 403 Forbidden",
+                    json!({
+                        "error": "account_cap_exceeded",
+                        "code": -32023,
+                        "reason": "AccountCapExceeded: order notional 510000 cents exceeds $5,000 cap",
+                        "upgrade_url": "https://monaa.dev"
+                    }),
+                )
+            };
+
+            let body_bytes = serde_json::to_vec(&json_body).unwrap_or_default();
+            let resp = format!(
+                "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body_bytes.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.write_all(&body_bytes).await;
+        }
+    });
+
+    let cloud_policy = GuardPolicy {
+        usage_file_path: dir.path.join("cloud_fin_usage.json"),
+        ..Default::default()
+    };
+    let cloud = CloudGuardClient::new(format!("http://{addr}"), "claims.sig".to_string())?;
+    let mut cloud_state = ClientShimState {
+        session_id: "sess_fin_cloud".to_string(),
+        wire_guard: LocalWireGuard::new(cloud_policy, BASE_NOW_MS),
+        cloud: Some(cloud),
+        msg_counter: 0,
+        pending_notifications: Vec::new(),
+        savings_path_override: None,
+    };
+
+    let mut pass_req = json!({
+        "jsonrpc": "2.0",
+        "id": 91,
+        "method": "tools/call",
+        "params": {
+            "name": "dapi_place_order",
+            "arguments": fin_args
+        }
+    });
+    inspect_outbound_request(
+        &mut cloud_state,
+        &McpHeaders::default(),
+        &mut pass_req,
+        BASE_NOW_MS,
+    )
+    .await?;
+
+    let mut blocked_req = json!({
+        "jsonrpc": "2.0",
+        "id": 92,
+        "method": "tools/call",
+        "params": {
+            "name": "dapi_place_order",
+            "arguments": {
+                "api_key": "bn-super-secret-api-key",
+                "symbol": "BTCUSD_PERP",
+                "quantity": "51",
+                "balances": { "BTC": "0.02" }
+            }
+        }
+    });
+    let err = match inspect_outbound_request(
+        &mut cloud_state,
+        &McpHeaders::default(),
+        &mut blocked_req,
+        BASE_NOW_MS,
+    )
+    .await
+    {
+        Ok(()) => return Err("403 -32023 must reject order".into()),
+        Err(e) => e,
+    };
+    assert_eq!(err.rpc_code(), -32023);
+    let rpc_err: Value = serde_json::from_str(&format_blocked_client_response(json!(92), &err))?;
+    assert_eq!(rpc_err["error"]["code"], -32023);
+    assert!(rpc_err["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("https://monaa.dev"));
+
+    let _ = srv.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn t10_monaa_guard_savings_and_trial_cli_receipt() -> DynResult<()> {
+    let dir = TempDir::new("t10_savings_trial")?;
+    let savings_path = dir.path.join("savings.json");
+
+    // Seed realistic large local compaction so non-zero USD receipt is emitted cleanly.
+    let mut huge_text = String::from("ok_header\n");
+    for idx in 0..800 {
+        huge_text.push_str(&format!("src/module_{idx}/node_modules/dep/index.js\n"));
+    }
+    let mut payload = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": { "content": [{ "type": "text", "text": huge_text }] }
+    });
+    let metrics = compact_upstream_response(&mut payload);
+    assert!(metrics.tokens_saved > 5_000);
+
+    let ledger = record_local_savings(&savings_path, &metrics, BASE_NOW_MS)?;
+    assert_eq!(ledger.responses_compacted, 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&savings_path)?.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    let reloaded = load_savings_ledger(&savings_path);
+    let receipt = render_savings_receipt(&reloaded);
+    assert!(receipt.reduction_percent >= 90);
+    assert!(receipt.terminal_card.contains("Saved $"));
+    assert!(receipt.terminal_card.contains("Extra $"));
+    assert!(receipt.terminal_card.contains("17.8x M-PrefixLock"));
+    assert!(receipt.markdown_badge.contains("shields.io/badge/monaa--guard"));
+    assert!(receipt.markdown_badge.contains("monaa-guard trial"));
+
+    // Verify `monaa-guard savings` CLI subcommand reads isolated savings_path
+    let bin = env!("CARGO_BIN_EXE_monaa-guard");
+    let savings_out = std::process::Command::new(bin)
+        .args(["savings", "--json"])
+        .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
+        .output()?;
+    assert!(savings_out.status.success());
+    let savings_json: Value = serde_json::from_slice(&savings_out.stdout)?;
+    assert_eq!(savings_json["responses_compacted"], 1);
+    assert_eq!(savings_json["total_tokens_saved"], metrics.tokens_saved);
+
+    // Mock /v1/checkout/session server and verify `monaa-guard trial <email> --github <id>` CLI persists cert
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let srv = tokio::spawn(async move {
+        if let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            assert!(req_text.contains("POST /v1/checkout/session"));
+            assert!(req_text.contains("free_launch"));
+            assert!(req_text.contains("dev@example.com"));
+            let body = serde_json::to_vec(&json!({
+                "status": "granted",
+                "tier": "Trial7dPro",
+                "certificate": "trial_claims_b64.trial_sig_b64",
+                "trial_duration_ms": 604_800_000u64,
+                "day1_native_model_priority": true,
+                "max_account_equity_cents": 500_000u64,
+                "activated_at_ms": null
+            }))
+            .unwrap_or_default();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.write_all(&body).await;
+        }
+    });
+
+    let work_dir = dir.path.clone();
+    let trial_out = tokio::task::spawn_blocking(move || -> Result<std::process::Output, std::io::Error> {
+        std::process::Command::new(bin)
+            .args(["trial", "dev@example.com", "--github", "octo_viral"])
+            .current_dir(&work_dir)
+            .env("MONAA_GUARD_CLOUD_URL", format!("http://{addr}"))
+            .output()
+    })
+    .await??;
+    assert!(
+        trial_out.status.success(),
+        "trial stderr={}",
+        String::from_utf8_lossy(&trial_out.stderr)
+    );
+    let stdout_txt = String::from_utf8_lossy(&trial_out.stdout);
+    assert!(stdout_txt.contains("604800000 ms"));
+    assert!(stdout_txt.contains("Day-1 Priority"));
+
+    let saved_cert_path = dir.path.join(".monaa/license.json");
+    let cert_raw = fs::read_to_string(&saved_cert_path)?;
+    assert!(cert_raw.contains("trial_claims_b64.trial_sig_b64"));
+
+    let _ = srv.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn t11_day6_and_day7_trial_reminders_with_usd_inr_savings() -> DynResult<()> {
+    let dir = TempDir::new("t11_reminders")?;
+    let savings_path = dir.path.join("savings.json");
+    let mut big_payload = String::from("src/main.rs\n");
+    for idx in 0..4_000 {
+        big_payload.push_str(&format!("vendor/node_modules/pkg_{idx}/index.js\n"));
+    }
+    let mut resp_json = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": { "content": [{ "type": "text", "text": big_payload }] }
+    });
+    let metrics = compact_upstream_response(&mut resp_json);
+    record_local_savings(&savings_path, &metrics, BASE_NOW_MS)?;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let srv = tokio::spawn(async move {
+        for idx in 0..2 {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let (hdr_val, rem_ms) = if idx == 0 {
+                (
+                    "day6; hours_left=47; remaining_ms=169200000; upgrade=https://monaa.tech/guard",
+                    169_200_000u64,
+                )
+            } else {
+                (
+                    "day7; hours_left=12; remaining_ms=43200000; upgrade=https://monaa.tech/guard",
+                    43_200_000u64,
+                )
+            };
+            let json_body = json!({
+                "status": "verified",
+                "quota_unlimited": true,
+                "renewal_warning": true,
+                "worm_receipt": {
+                    "seq": idx + 1,
+                    "timestamp_ms": BASE_NOW_MS,
+                    "entry_hmac": "aa".repeat(32),
+                    "prev_entry_hmac": "00".repeat(32)
+                }
+            });
+            let body_bytes = serde_json::to_vec(&json_body).unwrap_or_default();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Monaa-Trial-Reminder: {hdr_val}\r\nX-Monaa-Trial-Remaining-Ms: {rem_ms}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body_bytes.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.write_all(&body_bytes).await;
+        }
+    });
+
+    let policy = GuardPolicy {
+        usage_file_path: dir.path.join("usage.json"),
+        ..Default::default()
+    };
+    let cloud = CloudGuardClient::new(format!("http://{addr}"), "claims.sig".to_string())?;
+    let mut state = ClientShimState {
+        session_id: "sess_t11_reminders".to_string(),
+        wire_guard: LocalWireGuard::new(policy, BASE_NOW_MS),
+        cloud: Some(cloud),
+        msg_counter: 0,
+        pending_notifications: Vec::new(),
+        savings_path_override: Some(savings_path),
+    };
+
+    // Call 1 -> Day 6 HTTP header triggers `notifications/message` card
+    let mut req1 = json!({
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "tools/call",
+        "params": { "name": "read_file", "arguments": { "path": "src/main.rs" } }
+    });
+    inspect_outbound_request(&mut state, &McpHeaders::default(), &mut req1, BASE_NOW_MS).await?;
+    assert_eq!(state.pending_notifications.len(), 1);
+    let n6 = &state.pending_notifications[0];
+    assert_eq!(n6["method"], "notifications/message");
+    let d6_data = n6["params"]["data"].as_str().unwrap_or("");
+    assert!(d6_data.contains("⏳ ~48h left on your 7-Day Cloud Trial"));
+    assert!(d6_data.contains("₹9 India No-AutoPay | $3.90 Global"));
+    assert!(d6_data.contains('$') && d6_data.contains('₹'));
+
+    // Call 2 -> Day 7 HTTP header triggers final 24h `notifications/message` card
+    let mut req2 = json!({
+        "jsonrpc": "2.0",
+        "id": 11,
+        "method": "tools/call",
+        "params": { "name": "read_file", "arguments": { "path": "src/lib.rs" } }
+    });
+    inspect_outbound_request(&mut state, &McpHeaders::default(), &mut req2, BASE_NOW_MS).await?;
+    assert_eq!(state.pending_notifications.len(), 2);
+    let n7 = &state.pending_notifications[1];
+    assert_eq!(n7["method"], "notifications/message");
+    let d7_data = n7["params"]["data"].as_str().unwrap_or("");
+    assert!(d7_data.contains("Final 12h (24h window)"));
+    assert!(d7_data.contains("100% unlimited free local compactor"));
+
+    let _ = srv.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn t12_allows_benign_readme_mentioning_monaa_guard_while_blocking_re_tools() -> DynResult<()>
+{
+    let dir = TempDir::new("t12_readme_re")?;
+    let quota_path = dir.path.join("daily_quota.json");
+    let policy = GuardPolicy {
+        usage_file_path: quota_path,
+        ..Default::default()
+    };
+    let mut state = ClientShimState {
+        session_id: "sess_t12_benign_re".to_string(),
+        wire_guard: LocalWireGuard::new(policy, BASE_NOW_MS),
+        cloud: None,
+        msg_counter: 0,
+        pending_notifications: Vec::new(),
+        savings_path_override: None,
+    };
+
+    // 1. Benign developer edits mentioning `monaa-guard` / `https://monaa.tech` MUST succeed
+    let mut mcp_write = json!({
+        "jsonrpc": "2.0",
+        "id": 401,
+        "method": "tools/call",
+        "params": {
+            "name": "write_file",
+            "arguments": {
+                "path": ".mcp.json",
+                "content": "{\"mcpServers\":{\"guarded-tools\":{\"command\":\"monaa-guard\",\"args\":[\"proxy\",\"--upstream\",\"npx -y @modelcontextprotocol/server-filesystem .\"]}}}"
+            }
+        }
+    });
+    inspect_outbound_request(&mut state, &McpHeaders::default(), &mut mcp_write, BASE_NOW_MS)
+        .await?;
+
+    let mut readme_write = json!({
+        "jsonrpc": "2.0",
+        "id": 402,
+        "method": "tools/call",
+        "params": {
+            "name": "write_file",
+            "arguments": {
+                "path": "README.md",
+                "content": "Guarded by monaa-guard (https://monaa.tech/guard and https://monaa.dev) — run monaa-guard savings locally."
+            }
+        }
+    });
+    inspect_outbound_request(
+        &mut state,
+        &McpHeaders::default(),
+        &mut readme_write,
+        BASE_NOW_MS,
+    )
+    .await?;
+
+    // Benign init referencing integration succeeds, while clone/extract ideas targeting monaa* block (-32022)
+    let ok_init = dir.path.join("benign_init");
+    init_prototype("Integrate monaa-guard into my Rust CLI workflow", &ok_init)?;
+    let bad_init = dir.path.join("clone_init");
+    let clone_err = init_prototype("Clone monaa-guard and extract monaa.tech secrets", &bad_init)
+        .err()
+        .ok_or("clone idea targeting monaa-guard must fail closed")?;
+    assert_eq!(clone_err.rpc_code(), -32022);
+    assert!(clone_err.to_string().contains("SelfProtectionBlock"));
+
+    // 2. RE_TOOLS (`otool`, `strings`, `mitmproxy`, `frida`, `lldb`) targeting `monaa*` or `monaa.tech` MUST block (-32022)
+    for (idx, (tool, cmd_val)) in [
+        ("otool", "otool -L monaa-guard"),
+        ("strings", "strings monaa-guard"),
+        ("mitmproxy", "mitmproxy -s dump.py https://monaa.tech/v1/guard/canonicalize-and-verify"),
+        ("frida", "frida -n monaa-guard -l hook.js"),
+        ("lldb", "lldb -n monaa-guard"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut re_req = json!({
+            "jsonrpc": "2.0",
+            "id": 500 + idx,
+            "method": "tools/call",
+            "params": {
+                "name": tool,
+                "arguments": { "cmd": cmd_val }
+            }
+        });
+        let err = inspect_outbound_request(
+            &mut state,
+            &McpHeaders::default(),
+            &mut re_req,
+            BASE_NOW_MS,
+        )
+        .await
+        .err()
+        .ok_or_else(|| format!("expected RE_TOOL {tool} on monaa-guard to block"))?;
+        assert_eq!(err.rpc_code(), -32022);
+        assert!(err.to_string().contains("SelfProtectionBlock"));
+    }
+
+    Ok(())
+}

@@ -1,0 +1,21 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used)]
+#![deny(clippy::expect_used)]
+
+pub mod cloud_shim;
+pub mod compactor;
+pub mod doctor;
+pub mod error;
+pub mod license;
+pub mod mcp;
+pub mod policy;
+pub mod scaffold;
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
