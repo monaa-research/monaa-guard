@@ -475,7 +475,11 @@ fn check_path_candidates_self_protection(raw: &str) -> Result<(), GuardError> {
         check_single_path_candidate(trimmed)?;
     }
     for tok in raw.split(|c: char| {
-        c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '[' | ']' | '=' | '<' | '>' | ',')
+        c.is_whitespace()
+            || matches!(
+                c,
+                ';' | '|' | '&' | '(' | ')' | '[' | ']' | '=' | '<' | '>' | ','
+            )
     }) {
         let cleaned = tok
             .trim()
@@ -624,7 +628,7 @@ fn check_single_path_candidate(candidate: &str) -> Result<(), GuardError> {
                 break;
             }
         }
-    probe = parent;
+        probe = parent;
     }
 
     Ok(())
@@ -742,7 +746,11 @@ fn sanitize_decimal_str(val: &Value) -> Option<String> {
 
 fn pick_sanitized_ticker(map: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<String> {
     for k in keys {
-        if let Some(s) = map.get(*k).and_then(Value::as_str).and_then(sanitize_ticker) {
+        if let Some(s) = map
+            .get(*k)
+            .and_then(Value::as_str)
+            .and_then(sanitize_ticker)
+        {
             return Some(s);
         }
     }

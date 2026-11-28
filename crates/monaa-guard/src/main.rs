@@ -176,7 +176,10 @@ async fn main() -> ExitCode {
                     }
                 }
             } else {
-                println!("{}\n\nMarkdown Badge (paste in README / PR):\n{}", receipt.terminal_card, receipt.markdown_badge);
+                println!(
+                    "{}\n\nMarkdown Badge (paste in README / PR):\n{}",
+                    receipt.terminal_card, receipt.markdown_badge
+                );
                 ExitCode::SUCCESS
             }
         }

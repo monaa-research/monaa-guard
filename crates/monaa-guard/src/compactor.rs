@@ -69,7 +69,9 @@ pub fn default_savings_path() -> PathBuf {
         }
     }
     if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
-        return PathBuf::from(home).join(".monaa-guard").join("savings.json");
+        return PathBuf::from(home)
+            .join(".monaa-guard")
+            .join("savings.json");
     }
     PathBuf::from(".monaa-guard").join("savings.json")
 }
@@ -96,7 +98,9 @@ pub fn record_local_savings(
         .total_compacted_bytes
         .saturating_add(metrics.compacted_bytes);
     ledger.total_bytes_saved = ledger.total_bytes_saved.saturating_add(metrics.bytes_saved);
-    ledger.total_tokens_saved = ledger.total_tokens_saved.saturating_add(metrics.tokens_saved);
+    ledger.total_tokens_saved = ledger
+        .total_tokens_saved
+        .saturating_add(metrics.tokens_saved);
     ledger.total_bloat_lines_stripped = ledger
         .total_bloat_lines_stripped
         .saturating_add(metrics.bloat_lines_stripped);
@@ -146,8 +150,17 @@ fn collapse_horizontal_spaces(line: &str) -> String {
         return String::new();
     }
     // Preserve short leading indent (up to 2 spaces) and collapse long whitespace runs inside logs/prose.
-    let leading_spaces = trimmed_end.bytes().take_while(|&b| b == b' ' || b == b'\t').count();
-    let indent = if leading_spaces > 2 { "  " } else if leading_spaces == 1 { " " } else { "" };
+    let leading_spaces = trimmed_end
+        .bytes()
+        .take_while(|&b| b == b' ' || b == b'\t')
+        .count();
+    let indent = if leading_spaces > 2 {
+        "  "
+    } else if leading_spaces == 1 {
+        " "
+    } else {
+        ""
+    };
     let rest = &trimmed_end[leading_spaces..];
     let mut out = String::with_capacity(indent.len() + rest.len());
     out.push_str(indent);
@@ -249,11 +262,7 @@ pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
     }
 }
 
-fn compact_json_value(
-    val: &mut Value,
-    bloat_stripped: &mut u64,
-    loop_collapsed: &mut u64,
-) {
+fn compact_json_value(val: &mut Value, bloat_stripped: &mut u64, loop_collapsed: &mut u64) {
     match val {
         Value::String(s) => {
             if is_bloat_line(s) && !s.contains('\n') {
@@ -318,8 +327,8 @@ pub fn compact_upstream_response(body: &mut Value) -> CompactionMetrics {
     let Some(result) = body.get_mut("result") else {
         return CompactionMetrics::default();
     };
-    let raw_bytes = u64::try_from(serde_json::to_vec(result).map(|v| v.len()).unwrap_or(0))
-        .unwrap_or(0);
+    let raw_bytes =
+        u64::try_from(serde_json::to_vec(result).map(|v| v.len()).unwrap_or(0)).unwrap_or(0);
     if raw_bytes == 0 {
         return CompactionMetrics::default();
     }
@@ -327,7 +336,11 @@ pub fn compact_upstream_response(body: &mut Value) -> CompactionMetrics {
     let mut bloat_lines_stripped = 0u64;
     let mut loop_echoes_collapsed = 0u64;
     let mut candidate = result.clone();
-    compact_json_value(&mut candidate, &mut bloat_lines_stripped, &mut loop_echoes_collapsed);
+    compact_json_value(
+        &mut candidate,
+        &mut bloat_lines_stripped,
+        &mut loop_echoes_collapsed,
+    );
 
     let compacted_bytes =
         u64::try_from(serde_json::to_vec(&candidate).map(|v| v.len()).unwrap_or(0))
@@ -359,9 +372,7 @@ pub fn compact_upstream_response(body: &mut Value) -> CompactionMetrics {
 
 fn format_usd_from_tokens_micro_per_1m(tokens: u64, usd_per_1m_micro: u64) -> String {
     // `usd_per_1m_micro` is millionths of $1 per 1M tokens (e.g. $0.1172/1M = 117_200 micro-USD / 1M).
-    let micro_usd = u128::from(tokens)
-        .saturating_mul(u128::from(usd_per_1m_micro))
-        / 1_000_000;
+    let micro_usd = u128::from(tokens).saturating_mul(u128::from(usd_per_1m_micro)) / 1_000_000;
     let whole_dollars = micro_usd / 1_000_000;
     let cents = (micro_usd % 1_000_000) / 10_000;
     if whole_dollars == 0 && cents == 0 && micro_usd > 0 {
@@ -373,9 +384,7 @@ fn format_usd_from_tokens_micro_per_1m(tokens: u64, usd_per_1m_micro: u64) -> St
 
 fn format_inr_from_tokens_micro_per_1m(tokens: u64, usd_per_1m_micro: u64) -> String {
     const INR_PER_USD: u128 = 84;
-    let micro_usd = u128::from(tokens)
-        .saturating_mul(u128::from(usd_per_1m_micro))
-        / 1_000_000;
+    let micro_usd = u128::from(tokens).saturating_mul(u128::from(usd_per_1m_micro)) / 1_000_000;
     let paise = micro_usd.saturating_mul(INR_PER_USD) / 10_000;
     let rupees = paise / 100;
     let rem_paise = paise % 100;
@@ -391,8 +400,7 @@ pub fn render_savings_receipt(ledger: &SavingsLedger) -> SavingsReceiptOutput {
         .unwrap_or(0);
 
     // Uncached BYOK reference: $0.1172 / 1M (117_200 micro-USD) vs closed-cloud M-PrefixLock KV-cached: $0.0066 / 1M (delta $0.1106 / 1M = 110_600 micro-USD).
-    let local_usd_display =
-        format_usd_from_tokens_micro_per_1m(ledger.total_tokens_saved, 117_200);
+    let local_usd_display = format_usd_from_tokens_micro_per_1m(ledger.total_tokens_saved, 117_200);
     let remaining_tokens = ledger
         .total_compacted_bytes
         .div_ceil(BYTES_PER_TOKEN)

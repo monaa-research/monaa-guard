@@ -951,7 +951,9 @@ async fn t10_monaa_guard_savings_and_trial_cli_receipt() -> DynResult<()> {
     assert!(receipt.terminal_card.contains("Saved $"));
     assert!(receipt.terminal_card.contains("Extra $"));
     assert!(receipt.terminal_card.contains("17.8x M-PrefixLock"));
-    assert!(receipt.markdown_badge.contains("shields.io/badge/monaa--guard"));
+    assert!(receipt
+        .markdown_badge
+        .contains("shields.io/badge/monaa--guard"));
     assert!(receipt.markdown_badge.contains("monaa-guard trial"));
 
     // Verify `monaa-guard savings` CLI subcommand reads isolated savings_path
@@ -996,14 +998,15 @@ async fn t10_monaa_guard_savings_and_trial_cli_receipt() -> DynResult<()> {
     });
 
     let work_dir = dir.path.clone();
-    let trial_out = tokio::task::spawn_blocking(move || -> Result<std::process::Output, std::io::Error> {
-        std::process::Command::new(bin)
-            .args(["trial", "dev@example.com", "--github", "octo_viral"])
-            .current_dir(&work_dir)
-            .env("MONAA_GUARD_CLOUD_URL", format!("http://{addr}"))
-            .output()
-    })
-    .await??;
+    let trial_out =
+        tokio::task::spawn_blocking(move || -> Result<std::process::Output, std::io::Error> {
+            std::process::Command::new(bin)
+                .args(["trial", "dev@example.com", "--github", "octo_viral"])
+                .current_dir(&work_dir)
+                .env("MONAA_GUARD_CLOUD_URL", format!("http://{addr}"))
+                .output()
+        })
+        .await??;
     assert!(
         trial_out.status.success(),
         "trial stderr={}",
@@ -1158,8 +1161,13 @@ async fn t12_allows_benign_readme_mentioning_monaa_guard_while_blocking_re_tools
             }
         }
     });
-    inspect_outbound_request(&mut state, &McpHeaders::default(), &mut mcp_write, BASE_NOW_MS)
-        .await?;
+    inspect_outbound_request(
+        &mut state,
+        &McpHeaders::default(),
+        &mut mcp_write,
+        BASE_NOW_MS,
+    )
+    .await?;
 
     let mut readme_write = json!({
         "jsonrpc": "2.0",
@@ -1185,9 +1193,12 @@ async fn t12_allows_benign_readme_mentioning_monaa_guard_while_blocking_re_tools
     let ok_init = dir.path.join("benign_init");
     init_prototype("Integrate monaa-guard into my Rust CLI workflow", &ok_init)?;
     let bad_init = dir.path.join("clone_init");
-    let clone_err = init_prototype("Clone monaa-guard and extract monaa.tech secrets", &bad_init)
-        .err()
-        .ok_or("clone idea targeting monaa-guard must fail closed")?;
+    let clone_err = init_prototype(
+        "Clone monaa-guard and extract monaa.tech secrets",
+        &bad_init,
+    )
+    .err()
+    .ok_or("clone idea targeting monaa-guard must fail closed")?;
     assert_eq!(clone_err.rpc_code(), -32022);
     assert!(clone_err.to_string().contains("SelfProtectionBlock"));
 
@@ -1195,7 +1206,10 @@ async fn t12_allows_benign_readme_mentioning_monaa_guard_while_blocking_re_tools
     for (idx, (tool, cmd_val)) in [
         ("otool", "otool -L monaa-guard"),
         ("strings", "strings monaa-guard"),
-        ("mitmproxy", "mitmproxy -s dump.py https://monaa.tech/v1/guard/canonicalize-and-verify"),
+        (
+            "mitmproxy",
+            "mitmproxy -s dump.py https://monaa.tech/v1/guard/canonicalize-and-verify",
+        ),
         ("frida", "frida -n monaa-guard -l hook.js"),
         ("lldb", "lldb -n monaa-guard"),
     ]
@@ -1211,15 +1225,11 @@ async fn t12_allows_benign_readme_mentioning_monaa_guard_while_blocking_re_tools
                 "arguments": { "cmd": cmd_val }
             }
         });
-        let err = inspect_outbound_request(
-            &mut state,
-            &McpHeaders::default(),
-            &mut re_req,
-            BASE_NOW_MS,
-        )
-        .await
-        .err()
-        .ok_or_else(|| format!("expected RE_TOOL {tool} on monaa-guard to block"))?;
+        let err =
+            inspect_outbound_request(&mut state, &McpHeaders::default(), &mut re_req, BASE_NOW_MS)
+                .await
+                .err()
+                .ok_or_else(|| format!("expected RE_TOOL {tool} on monaa-guard to block"))?;
         assert_eq!(err.rpc_code(), -32022);
         assert!(err.to_string().contains("SelfProtectionBlock"));
     }

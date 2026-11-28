@@ -17,9 +17,7 @@ use crate::compactor::{
 };
 use crate::error::GuardError;
 use crate::now_epoch_ms;
-use crate::policy::{
-    extract_sanitized_financial_metadata, is_financial_mcp_tool, LocalWireGuard,
-};
+use crate::policy::{extract_sanitized_financial_metadata, is_financial_mcp_tool, LocalWireGuard};
 
 #[derive(Debug, Clone, Default)]
 pub struct McpHeaders {
