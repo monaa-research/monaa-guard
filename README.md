@@ -103,6 +103,7 @@ Or claim your pass visually at **[monaa.tech/guard](https://monaa.tech/guard)**!
 <a id="free-local-vs-178x-cloud"></a>
 ## Connect Any IDE or Terminal Agent
 
+- **Hosted Read-Only Edge MCP (`0` install · Streamable HTTP):** `https://monaa.tech/mcp`
 - **Claude Code:**
   ```sh
   claude mcp add guarded-tools -- monaa-guard proxy --upstream "npx -y @modelcontextprotocol/server-filesystem ."

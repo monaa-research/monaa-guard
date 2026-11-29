@@ -10,6 +10,12 @@
   },
   "websiteUrl": "https://monaa.tech/guard",
   "version": "0.1.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://monaa.tech/mcp"
+    }
+  ],
   "packages": [
     {
       "registryType": "mcpb",
