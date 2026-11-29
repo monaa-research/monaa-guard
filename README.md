@@ -1,6 +1,8 @@
 # MONAA-guard — Stop Claude Code & Cursor Burning $20 on `node_modules`
 
 [![CI Passing](https://github.com/monaa-research/monaa-guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/monaa-research/monaa-guard/actions/workflows/ci.yml)
+[![Crates.io](https://img.shields.io/crates/v/monaa-guard.svg?style=flat-square)](https://crates.io/crates/monaa-guard)
+[![docs.rs](https://img.shields.io/docsrs/monaa-guard?style=flat-square)](https://docs.rs/monaa-guard)
 [![Glama MCP Server](https://glama.ai/mcp/servers/monaa-research/monaa-guard/badges/score.svg)](https://glama.ai/mcp/servers/monaa-research/monaa-guard)
 [![Release v0.1.0](https://img.shields.io/badge/release-v0.1.0-0EA5E9?style=flat-square)](https://github.com/monaa-research/monaa-guard/releases/tag/v0.1.0)
 [![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-10B981?style=flat-square)](./LICENSE)
@@ -24,6 +26,11 @@ curl -fsSL https://raw.githubusercontent.com/monaa-research/monaa-guard/main/ins
 **Windows (`PowerShell`, no WSL required):**
 ```powershell
 irm https://raw.githubusercontent.com/monaa-research/monaa-guard/main/install.ps1 | iex
+```
+
+**Rust (`crates.io`):**
+```sh
+cargo install monaa-guard
 ```
 
 **Or paste this repo URL directly into Cursor / Claude Code / Antigravity chat:**
