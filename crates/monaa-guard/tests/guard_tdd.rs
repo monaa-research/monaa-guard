@@ -21,8 +21,8 @@ use monaa_guard::error::{
 };
 use monaa_guard::license::{load_persisted_cert, save_persisted_cert};
 use monaa_guard::mcp::{
-    format_blocked_client_response, inspect_outbound_request, inspect_upstream_response,
-    validate_w3c_traceparent, ClientShimState, McpHeaders,
+    format_blocked_client_response, handle_standalone_mcp_request, inspect_outbound_request,
+    inspect_upstream_response, validate_w3c_traceparent, ClientShimState, McpHeaders,
 };
 use monaa_guard::policy::{
     extract_sanitized_financial_metadata, free_daily_call_cap, GuardPolicy, LocalWireGuard,
@@ -1372,17 +1372,18 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
     assert_eq!(lines[1]["id"], 2);
     assert!(lines[1]["result"].is_object());
 
-    // 3. tools/list (4 documented tools + inputSchema + readOnlyHint)
+    // 3. tools/list (5 documented tools + inputSchema + readOnlyHint)
     assert_eq!(lines[2]["id"], 3);
     let tools = lines[2]["result"]["tools"]
         .as_array()
         .ok_or("tools/list missing array")?;
-    assert_eq!(tools.len(), 4);
+    assert_eq!(tools.len(), 5);
     for expected_name in [
         "monaa_check_command_safety",
         "monaa_compact_payload",
         "monaa_savings_report",
         "monaa_doctor",
+        "monaa_inspect_policy",
     ] {
         let tool = tools
             .iter()
@@ -1441,6 +1442,92 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
         lines[7]["result"]["structuredContent"]["outbound_llm_keys_transmitted"],
         0
     );
+
+    Ok(())
+}
+
+#[test]
+fn t14_inspect_policy_returns_public_rules_and_zero_secrets() -> DynResult<()> {
+    let mut wg = LocalWireGuard::new(GuardPolicy::default(), 1_798_000_000_000);
+
+    let full_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "monaa_inspect_policy",
+            "arguments": {}
+        }
+    });
+    let full_resp =
+        handle_standalone_mcp_request(&mut wg, &full_req).ok_or("missing monaa_inspect_policy")?;
+    let sc = &full_resp["result"]["structuredContent"];
+    assert_eq!(full_resp["result"]["isError"], false);
+    assert_eq!(sc["section"], "all");
+    assert_eq!(sc["byok_key_custody_local_only"], true);
+    assert_eq!(sc["outbound_llm_keys_transmitted"], 0);
+
+    let blocked_paths = sc["firewall"]["blocked_path_patterns"]
+        .as_array()
+        .ok_or("missing blocked_path_patterns")?;
+    assert!(blocked_paths.iter().any(|v| v == ".env"));
+    let blocked_cmds = sc["firewall"]["blocked_command_patterns"]
+        .as_array()
+        .ok_or("missing blocked_command_patterns")?;
+    assert!(blocked_cmds.iter().any(|v| v == "rm -rf"));
+    let allowed_origins = sc["allowlist"]["allowed_origins"]
+        .as_array()
+        .ok_or("missing allowed_origins")?;
+    assert!(allowed_origins.iter().any(|v| v == "http://localhost"));
+    assert_eq!(sc["allowlist"]["free_daily_call_cap_mode"], "unlimited");
+    assert_eq!(sc["compactor"]["enabled"], true);
+    assert_eq!(sc["compactor"]["unlimited_free_local"], true);
+
+    let serialized = serde_json::to_string(&full_resp)?;
+    for forbidden in [
+        "monaa-billing",
+        "theaihumanizer",
+        "1:3:1 cadence",
+        "MONAA_LICENSE_CERT",
+        "20.48.",
+        "20.205.",
+    ] {
+        assert!(
+            !serialized.contains(forbidden),
+            "internal identifier leaked: {forbidden}"
+        );
+    }
+
+    let comp_req = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "monaa_inspect_policy",
+            "arguments": { "section": "compactor" }
+        }
+    });
+    let comp_resp =
+        handle_standalone_mcp_request(&mut wg, &comp_req).ok_or("missing compactor response")?;
+    assert_eq!(
+        comp_resp["result"]["structuredContent"]["section"],
+        "compactor"
+    );
+    assert!(comp_resp["result"]["structuredContent"]["firewall"].is_null());
+    assert!(comp_resp["result"]["structuredContent"]["compactor"]["bloat_categories"].is_array());
+
+    let bad_req = json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "monaa_inspect_policy",
+            "arguments": { "section": "invalid_section" }
+        }
+    });
+    let bad_resp =
+        handle_standalone_mcp_request(&mut wg, &bad_req).ok_or("missing error response")?;
+    assert_eq!(bad_resp["error"]["code"], -32602);
 
     Ok(())
 }

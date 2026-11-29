@@ -591,6 +591,24 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
             },
             "annotations": ro_annotations
         }),
+        json!({
+            "name": "monaa_inspect_policy",
+            "title": "Inspect Active Policy & Compactor Status",
+            "description": "Read-only inspection of active public MONAA wire firewall rules (blocked secret-path patterns, blocked destructive command patterns, allowed localhost/IDE origins) and local payload compactor status (0 internal secrets exposed).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "section": {
+                        "type": "string",
+                        "enum": ["all", "firewall", "allowlist", "compactor"],
+                        "default": "all",
+                        "description": "Policy section to inspect (`all`, `firewall`, `allowlist`, or `compactor`)."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": ro_annotations
+        }),
     ]
 }
 
@@ -756,6 +774,96 @@ fn call_doctor(id: Value, args: &Value) -> Value {
     tool_ok(id, report_val)
 }
 
+fn call_inspect_policy(wire_guard: &LocalWireGuard, id: Value, args: &Value) -> Value {
+    let section = match args.get("section") {
+        None | Some(Value::Null) => "all",
+        Some(Value::String(s)) => s.trim(),
+        Some(_) => {
+            return jsonrpc_err_val(
+                id,
+                -32602,
+                "monaa_inspect_policy `section` must be a string",
+            );
+        }
+    };
+    if !matches!(section, "all" | "firewall" | "allowlist" | "compactor") {
+        return jsonrpc_err_val(
+            id,
+            -32602,
+            "monaa_inspect_policy `section` must be one of: all, firewall, allowlist, compactor",
+        );
+    }
+
+    let policy_source = if std::path::Path::new("monaa-guard.toml").exists() {
+        "monaa-guard.toml"
+    } else {
+        "built_in_defaults"
+    };
+    let savings_path = default_savings_path();
+    let ledger = load_savings_ledger(&savings_path);
+
+    let mut payload = Map::new();
+    payload.insert("section".to_string(), json!(section));
+    payload.insert("policy_source".to_string(), json!(policy_source));
+    payload.insert("byok_key_custody_local_only".to_string(), json!(true));
+    payload.insert("outbound_llm_keys_transmitted".to_string(), json!(0));
+
+    if matches!(section, "all" | "firewall") {
+        payload.insert(
+            "firewall".to_string(),
+            json!({
+                "blocked_path_patterns": wire_guard.policy.blocked_path_patterns,
+                "blocked_command_patterns": wire_guard.policy.blocked_command_patterns,
+                "blocked_rpc_codes": {
+                    "origin_or_header_mismatch": -32020,
+                    "schema_rug_pull": -32021,
+                    "dangerous_command_or_secret_path": -32022,
+                    "account_notional_cap": -32023
+                },
+                "self_protection_enabled": true
+            }),
+        );
+    }
+    if matches!(section, "all" | "allowlist") {
+        let cap_mode = if wire_guard.policy.free_daily_call_cap == u32::MAX {
+            "unlimited"
+        } else {
+            "custom"
+        };
+        payload.insert(
+            "allowlist".to_string(),
+            json!({
+                "allowed_origins": wire_guard.policy.allowed_origins,
+                "free_daily_call_cap_mode": cap_mode,
+                "free_daily_call_cap": wire_guard.policy.free_daily_call_cap
+            }),
+        );
+    }
+    if matches!(section, "all" | "compactor") {
+        payload.insert(
+            "compactor".to_string(),
+            json!({
+                "enabled": true,
+                "unlimited_free_local": true,
+                "loop_echo_dedup": true,
+                "bloat_categories": [
+                    "node_modules",
+                    "target/debug",
+                    "target/release",
+                    ".git",
+                    "__pycache__",
+                    ".next",
+                    ".venv"
+                ],
+                "savings_ledger_path": savings_path.display().to_string(),
+                "responses_compacted": ledger.responses_compacted
+            }),
+        );
+    }
+
+    tool_ok(id, Value::Object(payload))
+}
+
 /// Handles one JSON-RPC 2.0 request for standalone `monaa-guard mcp`; returns `None` for notifications.
 pub fn handle_standalone_mcp_request(
     wire_guard: &mut LocalWireGuard,
@@ -817,6 +925,7 @@ pub fn handle_standalone_mcp_request(
                 "monaa_compact_payload" => call_compact_payload(id, &args),
                 "monaa_savings_report" => call_savings_report(id),
                 "monaa_doctor" => call_doctor(id, &args),
+                "monaa_inspect_policy" => call_inspect_policy(wire_guard, id, &args),
                 other => jsonrpc_err_val(id, -32602, &format!("Unknown tool: {other}")),
             };
             Some(resp)
