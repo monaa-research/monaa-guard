@@ -9,7 +9,7 @@
     "id": "1475641979"
   },
   "websiteUrl": "https://monaa.tech/guard",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "remotes": [
     {
       "type": "streamable-http",
