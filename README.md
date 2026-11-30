@@ -4,7 +4,7 @@
 [![Crates.io](https://img.shields.io/crates/v/monaa-guard.svg?style=flat-square)](https://crates.io/crates/monaa-guard)
 [![docs.rs](https://img.shields.io/docsrs/monaa-guard?style=flat-square)](https://docs.rs/monaa-guard)
 [![Glama MCP Server](https://glama.ai/mcp/servers/monaa-research/monaa-guard/badges/score.svg)](https://glama.ai/mcp/servers/monaa-research/monaa-guard)
-[![Release v0.1.0](https://img.shields.io/badge/release-v0.1.0-0EA5E9?style=flat-square)](https://github.com/monaa-research/monaa-guard/releases/tag/v0.1.0)
+[![Release v0.1.1](https://img.shields.io/badge/release-v0.1.1-0EA5E9?style=flat-square)](https://github.com/monaa-research/monaa-guard/releases/tag/v0.1.1)
 [![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-10B981?style=flat-square)](./LICENSE)
 [![Pure Safe Rust](https://img.shields.io/badge/Pure%20Safe%20Rust-forbid%20unsafe__code-F97316?style=flat-square)](./crates/monaa-guard/src/lib.rs)
 [![100% BYOK](https://img.shields.io/badge/100%25%20BYOK-0%20Keys%20Sent-10B981?style=flat-square)](#free-local-vs-178x-cloud)
@@ -40,7 +40,7 @@ Install and set up https://github.com/monaa-research/monaa-guard in this project
 ```
 
 What happens in ~10 seconds:
-1. Downloads the **SHA-256 verified** Rust binary (`v0.1.0`) for macOS, Linux, or Windows (`x86_64` / `arm64`, zero Python dependencies).
+1. Downloads the **SHA-256 verified** Rust binary (`v0.1.1`) for macOS, Linux, or Windows (`x86_64` / `arm64`, zero Python dependencies).
 2. Wires `.mcp.json` to proxy MCP tools through `monaa-guard`—your LLM API keys stay `100%` on your machine (`0` keys transmitted).
 3. Blocks `.env` reads, `rm -rf`, symlink escapes, and reverse-engineering attempts in **`27 µs`** locally before any tool executes.
 
@@ -113,3 +113,6 @@ Or claim your pass visually at **[monaa.tech/guard](https://monaa.tech/guard)**!
   {"mcpServers":{"guarded-tools":{"command":"monaa-guard","args":["proxy","--upstream","npx -y @modelcontextprotocol/server-filesystem ."]}}}
   ```
 - **Agent guides:** See [AGENTS.md](./AGENTS.md) and [CLAUDE.md](./CLAUDE.md). Built in Pure Safe Rust (`#![forbid(unsafe_code)]`, `#![deny(clippy::unwrap_used)]`, `#![deny(clippy::expect_used)]`).
+- **MCP Registry:** `mcp-name: io.github.monaa-research/monaa-guard`
+
+<!-- mcp-name: io.github.monaa-research/monaa-guard -->

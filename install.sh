@@ -2,7 +2,7 @@
 set -eu
 
 REPO="${MONAA_GUARD_REPO:-monaa-research/monaa-guard}"
-VERSION="${MONAA_GUARD_VERSION:-v0.1.0}"
+VERSION="${MONAA_GUARD_VERSION:-v0.1.1}"
 INSTALL_DIR="${MONAA_GUARD_INSTALL_DIR:-$HOME/.local/bin}"
 BASE_URL="${MONAA_GUARD_BASE_URL:-https://github.com/${REPO}/releases/download/${VERSION}}"
 
