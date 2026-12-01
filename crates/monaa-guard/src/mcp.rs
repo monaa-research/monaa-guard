@@ -518,22 +518,23 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "monaa_check_command_safety",
-            "title": "Check Command & Path Safety",
-            "description": "Evaluate a proposed shell command or file path against MONAA wire security rules (blocks .env reads, rm -rf, symlink escapes, and self-protection tampering in <50 us).",
+            "title": "Static Command & Path String Safety Check",
+            "description": "Match tool_name, command, and path strings in memory against static safety rules. WHEN TO CALL: Pre-flight check before file/shell actions. WHEN NOT TO CALL: For rule lists (use monaa_inspect_policy) or text trimming (use monaa_compact_payload). BEHAVIOR & RETURNS: Read-only, idempotent, zero shell/network I/O; returns {allowed, decision, rpc_code, tool_name, latency_us, reason} or -32602 if tool_name empty.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "tool_name": {
                         "type": "string",
-                        "description": "Tool name to check (e.g. bash, shell, read_file, write_file)."
+                        "minLength": 1,
+                        "description": "Required non-empty tool label (minLength 1, e.g. read_file or bash); empty or whitespace-only returns JSON-RPC -32602."
                     },
                     "command": {
                         "type": "string",
-                        "description": "Optional shell command string to evaluate."
+                        "description": "Optional command string checked purely in memory against destructive patterns and RE tools (never executed); omitting skips command matching."
                     },
                     "path": {
                         "type": "string",
-                        "description": "Optional file or directory path to evaluate."
+                        "description": "Optional path string checked for secret tokens (.env, id_rsa, .pem) and traversal without executing shell commands; omitting skips path matching."
                     }
                 },
                 "required": ["tool_name"],
@@ -544,17 +545,18 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_compact_payload",
             "title": "Compact Tool Payload Locally",
-            "description": "Deterministically compacts verbose tool output by stripping node_modules, target, .git bloat, redundant whitespace, and loop echoes locally (40%-65% typical savings, 0 cloud calls).",
+            "description": "Strip build bloat and loop echoes in memory. WHEN TO CALL: Trimming long logs before LLM context. WHEN NOT TO CALL: For safety (monaa_check_command_safety) or totals (monaa_savings_report). BEHAVIOR & RETURNS: Idempotent, zero shell/net I/O (zero disk writes unless record_savings=true); returns {compacted, raw_bytes, compacted_bytes, bytes_saved, tokens_saved, bloat_lines_stripped, loop_echoes_collapsed} or -32602.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "payload": {
                         "type": "string",
-                        "description": "Raw text or tool output payload to compact locally."
+                        "description": "Required raw text string to compact in memory (strings < 48 bytes return unchanged); non-string values return JSON-RPC -32602."
                     },
                     "record_savings": {
                         "type": "boolean",
-                        "description": "Set true to add these token savings into the local savings ledger."
+                        "default": false,
+                        "description": "Optional boolean (default false). False keeps compaction strictly in memory; true appends saved counters to local SavingsLedger when payload is non-empty."
                     }
                 },
                 "required": ["payload"],
@@ -565,7 +567,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_savings_report",
             "title": "Local Token Savings Report",
-            "description": "Return cumulative local compaction metrics, tokens saved, reduction percentage, and estimated USD savings from the local SavingsLedger.",
+            "description": "Summarize cumulative compaction metrics from local SavingsLedger. WHEN TO CALL: Auditing tokens saved over time. WHEN NOT TO CALL: To compact text (use monaa_compact_payload) or view rules (use monaa_inspect_policy). BEHAVIOR & RETURNS: Read-only, idempotent, zero network/shell I/O; returns {savings_path, responses_compacted, total_raw_bytes, total_bytes_saved, total_tokens_saved, reduction_percent, local_usd_display, terminal_card}.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -576,7 +578,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_doctor",
             "title": "Wire Latency & BYOK Custody Audit",
-            "description": "Benchmark local wire firewall latency percentiles (p50/p99 us) and verify 100% local BYOK key custody (0 outbound LLM keys transmitted).",
+            "description": "Benchmark local wire-check latency percentiles and verify BYOK custody. WHEN TO CALL: Auditing performance and key isolation. WHEN NOT TO CALL: For command checks (monaa_check_command_safety) or rules (monaa_inspect_policy). BEHAVIOR & RETURNS: Read-only, idempotent, zero shell/net I/O; returns {p50_latency_us, p99_latency_us, byok_key_custody_local_only, outbound_llm_keys_transmitted, metadata_only_cloud_shim, mode_summary}.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -584,7 +586,8 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                         "type": "integer",
                         "minimum": 100,
                         "maximum": 10000,
-                        "description": "Number of benchmark iterations (default 1000)."
+                        "default": 1000,
+                        "description": "Optional benchmark iterations (integer 100..=10000, default 1000); clamped to [100, 10000] and controls latency sample size."
                     }
                 },
                 "additionalProperties": false
@@ -594,7 +597,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_inspect_policy",
             "title": "Inspect Active Policy & Compactor Status",
-            "description": "Read-only inspection of active public MONAA wire firewall rules (blocked secret-path patterns, blocked destructive command patterns, allowed localhost/IDE origins) and local payload compactor status (0 internal secrets exposed).",
+            "description": "Inspect active public firewall rules, allowed origins, and compactor status with zero secrets. WHEN TO CALL: Auditing active rules before tool calls. WHEN NOT TO CALL: Validating one command (use monaa_check_command_safety) or timing checks (use monaa_doctor). BEHAVIOR & RETURNS: Read-only, idempotent, zero shell/network I/O; returns {section, policy_source, byok_key_custody_local_only, outbound_llm_keys_transmitted} plus sections or -32602.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -602,7 +605,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                         "type": "string",
                         "enum": ["all", "firewall", "allowlist", "compactor"],
                         "default": "all",
-                        "description": "Policy section to inspect (`all`, `firewall`, `allowlist`, or `compactor`)."
+                        "description": "Optional filter selecting rule groups returned (`all`, `firewall`, `allowlist`, or `compactor`; default `all`). Non-enum values return JSON-RPC -32602."
                     }
                 },
                 "additionalProperties": false
