@@ -518,26 +518,39 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "monaa_check_command_safety",
-            "title": "Static Command & Path String Safety Check",
-            "description": "Match tool_name, command, and path strings in memory against static safety rules. WHEN TO CALL: Pre-flight check before file/shell actions. WHEN NOT TO CALL: For rule lists (use monaa_inspect_policy) or text trimming (use monaa_compact_payload). BEHAVIOR & RETURNS: Read-only, idempotent, zero shell/network I/O; returns {allowed, decision, rpc_code, tool_name, latency_us, reason} or -32602 if tool_name empty.",
+            "title": "Static Command and Path Policy Check",
+            "description": "Evaluates a tool_name string plus optional command and path strings in memory against static wire safety patterns using read-only matching with zero shell or network I/O. Designed for pre-flight validation of a single invocation rather than listing rules. Requires non-empty tool_name (minLength 1, returning -32602 if blank) and returns {allowed, decision, rpc_code, tool_name, latency_us, reason}.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "tool_name": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "Required non-empty tool label (minLength 1, e.g. read_file or bash); empty or whitespace-only returns JSON-RPC -32602."
+                        "description": "Required non-empty tool label (minLength 1, for example read_file or bash); empty or whitespace-only input returns JSON-RPC -32602."
                     },
                     "command": {
                         "type": "string",
-                        "description": "Optional command string checked purely in memory against destructive patterns and RE tools (never executed); omitting skips command matching."
+                        "description": "Optional command string checked purely in memory against static destructive and reverse-engineering patterns without process execution; omitting skips command matching."
                     },
                     "path": {
                         "type": "string",
-                        "description": "Optional path string checked for secret tokens (.env, id_rsa, .pem) and traversal without executing shell commands; omitting skips path matching."
+                        "description": "Optional path string checked for sensitive path tokens (.env, id_rsa, .pem) and directory traversal without filesystem or shell calls; omitting skips path matching."
                     }
                 },
                 "required": ["tool_name"],
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "allowed": { "type": "boolean", "description": "True when the evaluated invocation passes static local policy checks." },
+                    "decision": { "type": "string", "enum": ["ALLOW", "BLOCK"], "description": "Uppercase policy verdict string." },
+                    "rpc_code": { "type": "integer", "description": "Zero when allowed or negative guard error code (-32022) when blocked." },
+                    "tool_name": { "type": "string", "description": "Trimmed tool_name supplied in the request." },
+                    "latency_us": { "type": "integer", "minimum": 1, "description": "In-memory policy evaluation latency in microseconds." },
+                    "reason": { "type": "string", "description": "Human-readable verdict explanation." }
+                },
+                "required": ["allowed", "decision", "rpc_code", "tool_name", "latency_us", "reason"],
                 "additionalProperties": false
             },
             "annotations": ro_annotations
@@ -545,21 +558,43 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_compact_payload",
             "title": "Compact Tool Payload Locally",
-            "description": "Strip build bloat and loop echoes in memory. WHEN TO CALL: Trimming long logs before LLM context. WHEN NOT TO CALL: For safety (monaa_check_command_safety) or totals (monaa_savings_report). BEHAVIOR & RETURNS: Idempotent, zero shell/net I/O (zero disk writes unless record_savings=true); returns {compacted, raw_bytes, compacted_bytes, bytes_saved, tokens_saved, bloat_lines_stripped, loop_echoes_collapsed} or -32602.",
+            "description": "Compacts an in-memory text payload by stripping build-path noise and repeated loop lines for context trimming, rather than reading historical totals. Accepts required string payload (strings under 48 bytes stay unchanged; non-string gives -32602) and optional boolean record_savings (default false; true saves counters locally). Returns {compacted, raw_bytes, compacted_bytes, bytes_saved, tokens_saved, bloat_lines_stripped, loop_echoes_collapsed}.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "payload": {
                         "type": "string",
-                        "description": "Required raw text string to compact in memory (strings < 48 bytes return unchanged); non-string values return JSON-RPC -32602."
+                        "description": "Required raw text string to compact in memory (strings shorter than 48 bytes return unchanged); non-string values return JSON-RPC -32602."
                     },
                     "record_savings": {
                         "type": "boolean",
                         "default": false,
-                        "description": "Optional boolean (default false). False keeps compaction strictly in memory; true appends saved counters to local SavingsLedger when payload is non-empty."
+                        "description": "Optional boolean flag (default false). False keeps compaction strictly in memory; true appends non-empty counters to the local SavingsLedger."
                     }
                 },
                 "required": ["payload"],
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "compacted": { "type": "string", "description": "Compacted text string." },
+                    "raw_bytes": { "type": "integer", "minimum": 0, "description": "Original input UTF-8 byte length." },
+                    "compacted_bytes": { "type": "integer", "minimum": 0, "description": "Compacted output UTF-8 byte length." },
+                    "bytes_saved": { "type": "integer", "minimum": 0, "description": "UTF-8 bytes removed by compaction." },
+                    "tokens_saved": { "type": "integer", "minimum": 0, "description": "Estimated tokens saved at four bytes per token." },
+                    "bloat_lines_stripped": { "type": "integer", "minimum": 0, "description": "Count of stripped build or vendor path lines." },
+                    "loop_echoes_collapsed": { "type": "integer", "minimum": 0, "description": "Count of collapsed duplicate or repeated lines." }
+                },
+                "required": [
+                    "compacted",
+                    "raw_bytes",
+                    "compacted_bytes",
+                    "bytes_saved",
+                    "tokens_saved",
+                    "bloat_lines_stripped",
+                    "loop_echoes_collapsed"
+                ],
                 "additionalProperties": false
             },
             "annotations": ro_annotations
@@ -567,18 +602,50 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_savings_report",
             "title": "Local Token Savings Report",
-            "description": "Summarize cumulative compaction metrics from local SavingsLedger. WHEN TO CALL: Auditing tokens saved over time. WHEN NOT TO CALL: To compact text (use monaa_compact_payload) or view rules (use monaa_inspect_policy). BEHAVIOR & RETURNS: Read-only, idempotent, zero network/shell I/O; returns {savings_path, responses_compacted, total_raw_bytes, total_bytes_saved, total_tokens_saved, reduction_percent, local_usd_display, terminal_card}.",
+            "description": "Summarizes cumulative compaction metrics from the local read-only SavingsLedger file with zero network or shell I/O, suited to historical usage auditing rather than compacting new text. Takes no parameters and reports zeroed totals when no ledger file exists. Returns {savings_path, responses_compacted, total_raw_bytes, total_compacted_bytes, total_bytes_saved, total_tokens_saved, reduction_percent, local_usd_display, terminal_card}.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "savings_path": { "type": "string", "description": "Filesystem path of the read local SavingsLedger JSON file." },
+                    "responses_compacted": { "type": "integer", "minimum": 0, "description": "Cumulative compacted payload count." },
+                    "total_raw_bytes": { "type": "integer", "minimum": 0, "description": "Cumulative pre-compaction UTF-8 bytes." },
+                    "total_compacted_bytes": { "type": "integer", "minimum": 0, "description": "Cumulative post-compaction UTF-8 bytes." },
+                    "total_bytes_saved": { "type": "integer", "minimum": 0, "description": "Cumulative UTF-8 bytes saved." },
+                    "total_tokens_saved": { "type": "integer", "minimum": 0, "description": "Cumulative estimated tokens saved." },
+                    "total_bloat_lines_stripped": { "type": "integer", "minimum": 0, "description": "Cumulative stripped build-directory lines." },
+                    "total_loop_echoes_collapsed": { "type": "integer", "minimum": 0, "description": "Cumulative collapsed duplicate lines." },
+                    "reduction_percent": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Integer payload byte reduction percentage." },
+                    "local_usd_display": { "type": "string", "description": "Formatted local cost display string ($0.0000)." },
+                    "cloud_extra_usd_display": { "type": "string", "description": "Formatted estimated cloud token cost display string." },
+                    "terminal_card": { "type": "string", "description": "Multi-line terminal summary receipt." }
+                },
+                "required": [
+                    "savings_path",
+                    "responses_compacted",
+                    "total_raw_bytes",
+                    "total_compacted_bytes",
+                    "total_bytes_saved",
+                    "total_tokens_saved",
+                    "total_bloat_lines_stripped",
+                    "total_loop_echoes_collapsed",
+                    "reduction_percent",
+                    "local_usd_display",
+                    "cloud_extra_usd_display",
+                    "terminal_card"
+                ],
                 "additionalProperties": false
             },
             "annotations": ro_annotations
         }),
         json!({
             "name": "monaa_doctor",
-            "title": "Wire Latency & BYOK Custody Audit",
-            "description": "Benchmark local wire-check latency percentiles and verify BYOK custody. WHEN TO CALL: Auditing performance and key isolation. WHEN NOT TO CALL: For command checks (monaa_check_command_safety) or rules (monaa_inspect_policy). BEHAVIOR & RETURNS: Read-only, idempotent, zero shell/net I/O; returns {p50_latency_us, p99_latency_us, byok_key_custody_local_only, outbound_llm_keys_transmitted, metadata_only_cloud_shim, mode_summary}.",
+            "title": "Wire Latency and BYOK Custody Audit",
+            "description": "Benchmarks local wire policy latency in memory and verifies local-only BYOK key custody with zero shell or network I/O, suited to runtime diagnostics rather than checking one command. Optional integer iterations (clamped 100..=10000, default 1000) sets sample size. Returns {p50_latency_us, p99_latency_us, byok_key_custody_local_only, outbound_llm_keys_transmitted, metadata_only_cloud_shim, cloud_endpoint, mode_summary}.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -587,17 +654,39 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                         "minimum": 100,
                         "maximum": 10000,
                         "default": 1000,
-                        "description": "Optional benchmark iterations (integer 100..=10000, default 1000); clamped to [100, 10000] and controls latency sample size."
+                        "description": "Optional integer benchmark sample count (minimum 100, maximum 10000, default 1000); values outside bounds are clamped."
                     }
                 },
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "p50_latency_us": { "type": "integer", "minimum": 1, "description": "Median local wire evaluation latency in microseconds." },
+                    "p99_latency_us": { "type": "integer", "minimum": 1, "description": "99th-percentile local wire evaluation latency in microseconds." },
+                    "byok_key_custody_local_only": { "type": "boolean", "description": "Confirms local-only BYOK credential custody." },
+                    "outbound_llm_keys_transmitted": { "type": "integer", "minimum": 0, "description": "Count of outbound LLM API keys transmitted." },
+                    "metadata_only_cloud_shim": { "type": "boolean", "description": "Indicates metadata-only optional cloud verification shim behavior." },
+                    "cloud_endpoint": { "type": "string", "description": "Configured metadata-only cloud endpoint string." },
+                    "mode_summary": { "type": "string", "description": "Concise summary of local execution mode." }
+                },
+                "required": [
+                    "p50_latency_us",
+                    "p99_latency_us",
+                    "byok_key_custody_local_only",
+                    "outbound_llm_keys_transmitted",
+                    "metadata_only_cloud_shim",
+                    "cloud_endpoint",
+                    "mode_summary"
+                ],
                 "additionalProperties": false
             },
             "annotations": ro_annotations
         }),
         json!({
             "name": "monaa_inspect_policy",
-            "title": "Inspect Active Policy & Compactor Status",
-            "description": "Inspect active public firewall rules, allowed origins, and compactor status with zero secrets. WHEN TO CALL: Auditing active rules before tool calls. WHEN NOT TO CALL: Validating one command (use monaa_check_command_safety) or timing checks (use monaa_doctor). BEHAVIOR & RETURNS: Read-only, idempotent, zero shell/network I/O; returns {section, policy_source, byok_key_custody_local_only, outbound_llm_keys_transmitted} plus sections or -32602.",
+            "title": "Inspect Active Policy and Compactor Status",
+            "description": "Inspects active public firewall patterns, origin allowlists, and compactor status in read-only memory with zero secrets, shell, or network calls, rather than validating individual commands. Optional enum section selects rule groups (all, firewall, allowlist, or compactor; default all; invalid values return -32602). Returns {section, policy_source, byok_key_custody_local_only, outbound_llm_keys_transmitted} plus requested sections.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -605,9 +694,82 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                         "type": "string",
                         "enum": ["all", "firewall", "allowlist", "compactor"],
                         "default": "all",
-                        "description": "Optional filter selecting rule groups returned (`all`, `firewall`, `allowlist`, or `compactor`; default `all`). Non-enum values return JSON-RPC -32602."
+                        "description": "Optional rule-group selector (all, firewall, allowlist, or compactor; default all). Invalid or non-string values return JSON-RPC -32602."
                     }
                 },
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "section": {
+                        "type": "string",
+                        "enum": ["all", "firewall", "allowlist", "compactor"],
+                        "description": "Selected policy section."
+                    },
+                    "policy_source": {
+                        "type": "string",
+                        "description": "Origin of loaded rules (monaa-guard.toml or built_in_defaults)."
+                    },
+                    "byok_key_custody_local_only": {
+                        "type": "boolean",
+                        "description": "Confirms local-only BYOK key custody."
+                    },
+                    "outbound_llm_keys_transmitted": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Count of outbound LLM keys transmitted."
+                    },
+                    "firewall": {
+                        "type": "object",
+                        "description": "Public static path/command rules and guard error codes.",
+                        "properties": {
+                            "blocked_path_patterns": { "type": "array", "items": { "type": "string" } },
+                            "blocked_command_patterns": { "type": "array", "items": { "type": "string" } },
+                            "blocked_rpc_codes": {
+                                "type": "object",
+                                "properties": {
+                                    "origin_or_header_mismatch": { "type": "integer" },
+                                    "schema_rug_pull": { "type": "integer" },
+                                    "dangerous_command_or_secret_path": { "type": "integer" },
+                                    "account_notional_cap": { "type": "integer" }
+                                },
+                                "additionalProperties": false
+                            },
+                            "self_protection_enabled": { "type": "boolean" }
+                        },
+                        "additionalProperties": false
+                    },
+                    "allowlist": {
+                        "type": "object",
+                        "description": "Allowed client origins and daily call limit settings.",
+                        "properties": {
+                            "allowed_origins": { "type": "array", "items": { "type": "string" } },
+                            "free_daily_call_cap_mode": { "type": "string" },
+                            "free_daily_call_cap": { "type": "integer", "minimum": 0 }
+                        },
+                        "additionalProperties": false
+                    },
+                    "compactor": {
+                        "type": "object",
+                        "description": "Local compactor status and cumulative ledger summary.",
+                        "properties": {
+                            "enabled": { "type": "boolean" },
+                            "unlimited_free_local": { "type": "boolean" },
+                            "loop_echo_dedup": { "type": "boolean" },
+                            "bloat_categories": { "type": "array", "items": { "type": "string" } },
+                            "savings_ledger_path": { "type": "string" },
+                            "responses_compacted": { "type": "integer", "minimum": 0 }
+                        },
+                        "additionalProperties": false
+                    }
+                },
+                "required": [
+                    "section",
+                    "policy_source",
+                    "byok_key_custody_local_only",
+                    "outbound_llm_keys_transmitted"
+                ],
                 "additionalProperties": false
             },
             "annotations": ro_annotations
