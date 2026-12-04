@@ -509,12 +509,6 @@ fn negotiate_protocol_version(params: Option<&Value>) -> &'static str {
 
 /// Returns standalone MCP 2026-07-28 tool definitions exposed by `monaa-guard mcp`.
 pub fn standalone_mcp_tools() -> Vec<Value> {
-    let ro_annotations = json!({
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-    });
     vec![
         json!({
             "name": "monaa_check_command_safety",
@@ -553,7 +547,12 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 "required": ["allowed", "decision", "rpc_code", "tool_name", "latency_us", "reason"],
                 "additionalProperties": false
             },
-            "annotations": ro_annotations
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }),
         json!({
             "name": "monaa_compact_payload",
@@ -597,7 +596,12 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": ro_annotations
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }),
         json!({
             "name": "monaa_savings_report",
@@ -640,7 +644,12 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": ro_annotations
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }),
         json!({
             "name": "monaa_doctor",
@@ -681,7 +690,12 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": ro_annotations
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }),
         json!({
             "name": "monaa_inspect_policy",
@@ -772,7 +786,12 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": ro_annotations
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }),
     ]
 }
@@ -1141,4 +1160,42 @@ pub async fn run_standalone_mcp_server() -> Result<(), GuardError> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standalone_tools_list_declares_all_four_boolean_annotations() {
+        let mut wg = LocalWireGuard::new(GuardPolicy::default(), 1_798_000_000_000);
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list"
+        });
+        let resp = handle_standalone_mcp_request(&mut wg, &req);
+        let tools = resp
+            .as_ref()
+            .and_then(|r| r.pointer("/result/tools"))
+            .and_then(Value::as_array);
+        assert!(tools.is_some(), "tools/list must return a tools array");
+
+        if let Some(list) = tools {
+            assert_eq!(list.len(), 5);
+            for tool in list {
+                let ann = tool.get("annotations");
+                assert!(ann.is_some(), "missing annotations on tool: {tool}");
+                if let Some(a) = ann {
+                    assert_eq!(a.get("readOnlyHint").and_then(Value::as_bool), Some(true));
+                    assert_eq!(
+                        a.get("destructiveHint").and_then(Value::as_bool),
+                        Some(false)
+                    );
+                    assert_eq!(a.get("idempotentHint").and_then(Value::as_bool), Some(true));
+                    assert_eq!(a.get("openWorldHint").and_then(Value::as_bool), Some(false));
+                }
+            }
+        }
+    }
 }
