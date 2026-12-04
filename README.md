@@ -4,7 +4,7 @@
 [![Crates.io](https://img.shields.io/crates/v/monaa-guard.svg?style=flat-square)](https://crates.io/crates/monaa-guard)
 [![docs.rs](https://img.shields.io/docsrs/monaa-guard?style=flat-square)](https://docs.rs/monaa-guard)
 [![Glama MCP Server](https://glama.ai/mcp/servers/monaa-research/monaa-guard/badges/score.svg)](https://glama.ai/mcp/servers/monaa-research/monaa-guard)
-[![M8ven Score](https://m8ven.ai/badge/mcp/monaa-research/monaa-guard)](https://m8ven.ai/mcp/monaa-research/monaa-guard?s=readme)
+[![M8ven Verified](https://m8ven.ai/badge/mcp/monaa-research/monaa-guard?variant=verified)](https://m8ven.ai/mcp/monaa-research/monaa-guard?s=readme)
 [![Monaa Guard MCP on mcprush](https://mcprush.com/badge/monaa-guard-mcp/score.svg)](https://mcprush.com/to/monaa-guard-mcp?ref=badge)
 [![Release v0.1.1](https://img.shields.io/badge/release-v0.1.1-0EA5E9?style=flat-square)](https://github.com/monaa-research/monaa-guard/releases/tag/v0.1.1)
 [![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-10B981?style=flat-square)](./LICENSE)
