@@ -5,3 +5,4 @@ target/
 .env.*
 .mcpregistry_*
 .DS_Store
+.DS_Store
