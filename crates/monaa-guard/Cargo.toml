@@ -14,6 +14,10 @@ categories = ["command-line-utilities", "development-tools"]
 name = "monaa-guard"
 path = "src/main.rs"
 
+[[bin]]
+name = "monaa-guard-http"
+path = "src/bin/monaa_guard_http.rs"
+
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
 hex = "0.4"
