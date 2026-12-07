@@ -29,6 +29,9 @@ const BLOAT_PATH_MARKERS: &[&str] = &[
 ];
 
 const BYTES_PER_TOKEN: u64 = 4;
+const SKELETON_THRESHOLD_BYTES: usize = 20_000;
+const DIFF_STAGE2_CAP_BYTES: usize = 19_500;
+const FOLD_BODY_MIN_LINES: usize = 12;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactionMetrics {
@@ -147,16 +150,67 @@ fn is_bloat_line(line: &str) -> bool {
     BLOAT_PATH_MARKERS.iter().any(|m| lower.contains(m))
 }
 
-fn collapse_horizontal_spaces(line: &str) -> String {
+fn has_structured_indentation(raw: &str) -> bool {
+    let mut has_deep_indent = false;
+    let mut has_colon_block = false;
+
+    for raw_line in raw.lines() {
+        let trimmed_end = raw_line.trim_end_matches([' ', '\t', '\r']);
+        let leading = trimmed_end
+            .bytes()
+            .take_while(|&b| b == b' ' || b == b'\t')
+            .count();
+        if leading >= 4 || trimmed_end.starts_with('\t') {
+            has_deep_indent = true;
+        }
+        let trimmed = trimmed_end.trim_start_matches([' ', '\t']);
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("def ")
+            || trimmed.starts_with("async def ")
+            || trimmed.starts_with("class ")
+            || trimmed.starts_with("elif ")
+            || trimmed == "else:"
+            || trimmed == "try:"
+            || trimmed.starts_with("except")
+            || trimmed.starts_with("with ")
+            || trimmed.starts_with("fn ")
+            || trimmed.starts_with("pub fn ")
+            || trimmed.starts_with("pub async fn ")
+            || trimmed.starts_with("async fn ")
+            || trimmed.starts_with("struct ")
+            || trimmed.starts_with("enum ")
+            || trimmed.starts_with("trait ")
+            || trimmed.starts_with("impl ")
+            || trimmed.starts_with("function ")
+            || trimmed.starts_with("export function ")
+        {
+            return true;
+        }
+        if !is_bloat_line(trimmed) && (trimmed.ends_with(':') || trimmed.contains(": ")) {
+            has_colon_block = true;
+        }
+    }
+
+    has_deep_indent && has_colon_block
+}
+
+fn collapse_horizontal_spaces(line: &str, preserve_indent: bool) -> String {
     let trimmed_end = line.trim_end_matches([' ', '\t', '\r']);
     if trimmed_end.is_empty() {
         return String::new();
     }
-    // Preserve short leading indent (up to 2 spaces) and collapse long whitespace runs inside logs/prose.
     let leading_spaces = trimmed_end
         .bytes()
         .take_while(|&b| b == b' ' || b == b'\t')
         .count();
+    let rest = &trimmed_end[leading_spaces..];
+    if preserve_indent {
+        return format!("{}{rest}", &trimmed_end[..leading_spaces]);
+    }
+
+    // Prose/log lines preserve short leading indent (up to 2 spaces) and collapse extra internal runs.
     let indent = if leading_spaces > 2 {
         "  "
     } else if leading_spaces == 1 {
@@ -164,7 +218,6 @@ fn collapse_horizontal_spaces(line: &str) -> String {
     } else {
         ""
     };
-    let rest = &trimmed_end[leading_spaces..];
     let mut out = String::with_capacity(indent.len() + rest.len());
     out.push_str(indent);
     let mut prev_space = false;
@@ -182,12 +235,708 @@ fn collapse_horizontal_spaces(line: &str) -> String {
     out
 }
 
-/// Deterministically compacts verbose text blocks (bloat paths, loop echoes, redundant whitespace).
+enum LargePayloadKind {
+    Lockfile,
+    GitDiff,
+    PythonCode,
+    BraceCode,
+    GenericText,
+}
+
+fn detect_large_payload_kind(raw: &str) -> LargePayloadKind {
+    if raw.starts_with("diff --git ")
+        || raw.contains("\ndiff --git ")
+        || ((raw.starts_with("commit ") || raw.contains("\ncommit ")) && raw.contains("\n@@ "))
+    {
+        return LargePayloadKind::GitDiff;
+    }
+
+    let lock_pkgs = raw.matches("[[package]]").count();
+    if (lock_pkgs >= 5 && raw.contains("name = \"") && raw.contains("version = \""))
+        || raw.matches("\"integrity\":").count() >= 10
+        || raw.matches("\"resolved\":").count() >= 10
+    {
+        return LargePayloadKind::Lockfile;
+    }
+
+    let mut has_py_decl = false;
+    let mut has_brace_decl = false;
+    for line in raw.lines().take(250) {
+        let t = line.trim_start();
+        if t.starts_with("def ")
+            || t.starts_with("async def ")
+            || (t.starts_with("class ") && t.ends_with(':'))
+        {
+            has_py_decl = true;
+        }
+        if t.starts_with("use ")
+            || t.starts_with("pub fn ")
+            || t.starts_with("fn ")
+            || t.starts_with("async fn ")
+            || t.starts_with("pub async fn ")
+            || t.starts_with("struct ")
+            || t.starts_with("pub struct ")
+            || t.starts_with("impl ")
+            || t.starts_with("trait ")
+            || t.starts_with("function ")
+            || t.starts_with("export function ")
+            || t.starts_with("export const ")
+            || (t.starts_with("class ") && t.ends_with('{'))
+        {
+            has_brace_decl = true;
+        }
+    }
+
+    if has_brace_decl {
+        LargePayloadKind::BraceCode
+    } else if has_py_decl {
+        LargePayloadKind::PythonCode
+    } else {
+        LargePayloadKind::GenericText
+    }
+}
+
+fn fold_lockfile_skeleton(raw: &str) -> (String, u64) {
+    if raw.contains("[[package]]") {
+        let mut out: Vec<String> = Vec::new();
+        let mut in_pkg = false;
+        let mut pkg_name: Option<String> = None;
+        let mut pkg_version: Option<String> = None;
+        let mut collapsed: u64 = 0;
+
+        let flush_pkg = |out: &mut Vec<String>,
+                         name: &mut Option<String>,
+                         ver: &mut Option<String>,
+                         collapsed: &mut u64| {
+            if let Some(n) = name.take() {
+                let v = ver.take().unwrap_or_else(|| "*".to_string());
+                out.push(format!("{n}@{v}"));
+                *collapsed = collapsed.saturating_add(1);
+            } else {
+                *ver = None;
+            }
+        };
+
+        for line in raw.lines() {
+            let t = line.trim();
+            if t == "[[package]]" {
+                if in_pkg {
+                    flush_pkg(&mut out, &mut pkg_name, &mut pkg_version, &mut collapsed);
+                }
+                in_pkg = true;
+                continue;
+            }
+            if !in_pkg {
+                out.push(line.trim_end_matches('\r').to_string());
+                continue;
+            }
+            if let Some(rest) = t.strip_prefix("name = ") {
+                pkg_name = Some(rest.trim_matches('"').to_string());
+            } else if let Some(rest) = t.strip_prefix("version = ") {
+                pkg_version = Some(rest.trim_matches('"').to_string());
+            }
+        }
+        if in_pkg {
+            flush_pkg(&mut out, &mut pkg_name, &mut pkg_version, &mut collapsed);
+        }
+        return (out.join("\n"), collapsed);
+    }
+
+    // Generic JSON/YAML lockfile: strip integrity/resolved checksum noise.
+    let mut out = Vec::new();
+    let mut collapsed = 0u64;
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.starts_with("\"integrity\":")
+            || t.starts_with("\"resolved\":")
+            || t.starts_with("integrity:")
+            || t.starts_with("resolved:")
+        {
+            collapsed = collapsed.saturating_add(1);
+            continue;
+        }
+        out.push(line.trim_end_matches('\r').to_string());
+    }
+    (out.join("\n"), collapsed)
+}
+
+fn is_diff_commit_header(line: &str) -> bool {
+    line.starts_with("commit ")
+        || line.starts_with("Author:")
+        || line.starts_with("Date:")
+        || line.starts_with("Merge:")
+}
+
+fn is_diff_file_or_hunk_header(line: &str) -> bool {
+    line.starts_with("diff --git ")
+        || line.starts_with("index ")
+        || line.starts_with("--- ")
+        || line.starts_with("+++ ")
+        || line.starts_with("new file mode")
+        || line.starts_with("deleted file mode")
+        || line.starts_with("rename from ")
+        || line.starts_with("rename to ")
+        || line.starts_with("@@ ")
+}
+
+fn fold_git_diff_skeleton(raw: &str) -> (String, u64) {
+    let mut stage1: Vec<String> = Vec::new();
+    let mut ctx_run: Vec<String> = Vec::new();
+    let mut in_hunk = false;
+    let mut in_lockfile_diff = false;
+    let mut lock_pkg_name: Option<String> = None;
+    let mut collapsed: u64 = 0;
+
+    let flush_ctx = |out: &mut Vec<String>, run: &mut Vec<String>, collapsed: &mut u64| {
+        if run.len() > 3 {
+            if let Some(first) = run.first() {
+                out.push(first.clone());
+            }
+            let skipped = run.len().saturating_sub(2);
+            out.push(format!("[collapsed {skipped} unchanged context lines]"));
+            if let Some(last) = run.last() {
+                out.push(last.clone());
+            }
+            *collapsed = collapsed.saturating_add(u64::try_from(skipped).unwrap_or(0));
+        } else {
+            out.append(run);
+        }
+        run.clear();
+    };
+
+    for raw_line in raw.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.starts_with("commit ") || line.starts_with("diff --git ") {
+            flush_ctx(&mut stage1, &mut ctx_run, &mut collapsed);
+            in_hunk = false;
+            in_lockfile_diff = line.contains("Cargo.lock")
+                || line.contains("package-lock.json")
+                || line.contains("yarn.lock")
+                || line.contains("pnpm-lock.yaml");
+            lock_pkg_name = None;
+            stage1.push(line.to_string());
+            continue;
+        }
+        if is_diff_file_or_hunk_header(line) {
+            flush_ctx(&mut stage1, &mut ctx_run, &mut collapsed);
+            if line.starts_with("@@ ") {
+                in_hunk = true;
+            }
+            stage1.push(line.to_string());
+            continue;
+        }
+        if !in_hunk {
+            if !line.trim().is_empty() || is_diff_commit_header(line) {
+                stage1.push(line.to_string());
+            }
+            continue;
+        }
+        if in_lockfile_diff && (line.starts_with('+') || line.starts_with('-')) {
+            let trimmed_sig = line[1..].trim();
+            if let Some(rest) = trimmed_sig.strip_prefix("name = ") {
+                lock_pkg_name = Some(rest.trim_matches('"').to_string());
+                continue;
+            }
+            if let Some(rest) = trimmed_sig.strip_prefix("version = ") {
+                let name = lock_pkg_name.take().unwrap_or_else(|| "pkg".to_string());
+                let prefix = if line.starts_with('+') { "+" } else { "-" };
+                stage1.push(format!("{prefix}{name}@{}", rest.trim_matches('"')));
+                continue;
+            }
+            collapsed = collapsed.saturating_add(1);
+            continue;
+        }
+        if line.starts_with(' ') {
+            ctx_run.push(line.to_string());
+            continue;
+        }
+        flush_ctx(&mut stage1, &mut ctx_run, &mut collapsed);
+        stage1.push(line.to_string());
+    }
+    flush_ctx(&mut stage1, &mut ctx_run, &mut collapsed);
+
+    let joined_stage1 = stage1.join("\n");
+    if joined_stage1.len() <= DIFF_STAGE2_CAP_BYTES {
+        return (joined_stage1, collapsed);
+    }
+
+    // Stage 2: preserve commit headers, diff --git, and @@ hunks while keeping output strictly <= DIFF_STAGE2_CAP_BYTES.
+    let mut header_skeleton_bytes = 0usize;
+    let mut after_commit = false;
+    let mut is_structural: Vec<bool> = Vec::with_capacity(stage1.len());
+    for line in &stage1 {
+        let keep_always = if line.starts_with("commit ") {
+            after_commit = true;
+            true
+        } else if line.starts_with("diff --git ")
+            || line.starts_with("@@ ")
+            || line.starts_with("[collapsed ")
+        {
+            after_commit = false;
+            true
+        } else if is_diff_commit_header(line) {
+            true
+        } else if after_commit && !line.trim().is_empty() {
+            after_commit = false;
+            true
+        } else {
+            false
+        };
+        if keep_always {
+            header_skeleton_bytes = header_skeleton_bytes.saturating_add(line.len() + 1);
+        }
+        is_structural.push(keep_always);
+    }
+
+    let mut total_emitted_bytes = 0usize;
+    let mut change_budget = DIFF_STAGE2_CAP_BYTES.saturating_sub(header_skeleton_bytes);
+    let mut out: Vec<String> = Vec::with_capacity(stage1.len());
+    let mut hunk_changes_kept = 0usize;
+    let mut hunk_changes_omitted = 0u64;
+    let mut trailing_hunks_omitted = 0u64;
+
+    let push_line = |out: &mut Vec<String>, total: &mut usize, line: String| {
+        *total = total.saturating_add(line.len() + 1);
+        out.push(line);
+    };
+
+    let flush_omitted =
+        |out: &mut Vec<String>, total: &mut usize, omitted: &mut u64, collapsed: &mut u64| {
+            if *omitted > 0 {
+                let marker = format!("[folded {omitted} changed +/- lines]");
+                *total = total.saturating_add(marker.len() + 1);
+                out.push(marker);
+                *collapsed = collapsed.saturating_add(*omitted);
+                *omitted = 0;
+            }
+        };
+
+    for (idx, line) in stage1.iter().enumerate() {
+        let is_commit_line = line.starts_with("commit ")
+            || is_diff_commit_header(line)
+            || line.starts_with("diff --git ");
+        if is_structural[idx] {
+            if !is_commit_line && total_emitted_bytes >= DIFF_STAGE2_CAP_BYTES.saturating_sub(1_024)
+            {
+                trailing_hunks_omitted = trailing_hunks_omitted.saturating_add(1);
+                collapsed = collapsed.saturating_add(1);
+                continue;
+            }
+            if total_emitted_bytes >= DIFF_STAGE2_CAP_BYTES + 2_000 {
+                if line.starts_with("commit ") {
+                    let short = if line.len() > 19 { &line[..19] } else { line };
+                    push_line(
+                        &mut out,
+                        &mut total_emitted_bytes,
+                        format!("{short} [remaining commit diffs compacted]"),
+                    );
+                }
+                trailing_hunks_omitted = trailing_hunks_omitted.saturating_add(1);
+                collapsed = collapsed.saturating_add(1);
+                continue;
+            }
+            flush_omitted(
+                &mut out,
+                &mut total_emitted_bytes,
+                &mut hunk_changes_omitted,
+                &mut collapsed,
+            );
+            if line.starts_with("@@ ")
+                || line.starts_with("diff --git ")
+                || line.starts_with("commit ")
+            {
+                hunk_changes_kept = 0;
+            }
+            push_line(&mut out, &mut total_emitted_bytes, line.clone());
+            continue;
+        }
+        if total_emitted_bytes >= DIFF_STAGE2_CAP_BYTES.saturating_sub(1_024) {
+            if line.starts_with('+') || line.starts_with('-') {
+                hunk_changes_omitted = hunk_changes_omitted.saturating_add(1);
+            }
+            continue;
+        }
+        if line.starts_with(' ') && change_budget >= line.len() + 64 {
+            flush_omitted(
+                &mut out,
+                &mut total_emitted_bytes,
+                &mut hunk_changes_omitted,
+                &mut collapsed,
+            );
+            change_budget = change_budget.saturating_sub(line.len() + 1);
+            push_line(&mut out, &mut total_emitted_bytes, line.clone());
+            continue;
+        }
+        if line.starts_with('+') || line.starts_with('-') {
+            if hunk_changes_kept < 6 && change_budget >= line.len() + 48 {
+                change_budget = change_budget.saturating_sub(line.len() + 1);
+                hunk_changes_kept = hunk_changes_kept.saturating_add(1);
+                push_line(&mut out, &mut total_emitted_bytes, line.clone());
+            } else {
+                hunk_changes_omitted = hunk_changes_omitted.saturating_add(1);
+            }
+        }
+    }
+    flush_omitted(
+        &mut out,
+        &mut total_emitted_bytes,
+        &mut hunk_changes_omitted,
+        &mut collapsed,
+    );
+    if trailing_hunks_omitted > 0 && total_emitted_bytes < 23_500 {
+        out.push(format!(
+            "[compacted {trailing_hunks_omitted} older diff hunk/header lines to stay <6k tokens]"
+        ));
+    }
+    (out.join("\n"), collapsed)
+}
+
+fn is_brace_fn_signature_start(trimmed: &str) -> bool {
+    if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
+        return false;
+    }
+    let prefixes = [
+        "fn ",
+        "pub fn ",
+        "pub async fn ",
+        "async fn ",
+        "pub(crate) fn ",
+        "pub(crate) async fn ",
+        "pub(super) fn ",
+        "pub(super) async fn ",
+        "unsafe fn ",
+        "pub unsafe fn ",
+        "const fn ",
+        "pub const fn ",
+        "function ",
+        "async function ",
+        "export function ",
+        "export async function ",
+        "export default function ",
+        "export default async function ",
+    ];
+    if prefixes.iter().any(|p| trimmed.starts_with(p)) {
+        return true;
+    }
+    // TS/JS class methods like `async handleRequest(req) {` or `public render() {`
+    for mod_prefix in ["public ", "private ", "protected ", "static ", "async "] {
+        if let Some(rest) = trimmed.strip_prefix(mod_prefix) {
+            let ident = rest.split('(').next().unwrap_or("").trim();
+            if !ident.is_empty()
+                && rest.contains('(')
+                && !ident.contains(' ')
+                && !matches!(ident, "if" | "for" | "while" | "switch" | "catch")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn scan_line_brace_events(
+    line: &str,
+    in_block_comment: &mut bool,
+    raw_hashes: &mut Option<usize>,
+) -> (Option<usize>, i32, bool) {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut in_string: Option<u8> = None;
+    let mut paren_depth = 0i32;
+    let mut brace_delta = 0i32;
+    let mut first_open_brace = None;
+    let mut top_semicolon_before_brace = false;
+
+    while i < bytes.len() {
+        if let Some(hashes) = *raw_hashes {
+            if bytes[i] == b'"' {
+                let mut matched = 0usize;
+                while matched < hashes
+                    && i + 1 + matched < bytes.len()
+                    && bytes[i + 1 + matched] == b'#'
+                {
+                    matched += 1;
+                }
+                if matched == hashes {
+                    *raw_hashes = None;
+                    i += 1 + hashes;
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if *in_block_comment {
+            if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                *in_block_comment = false;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if let Some(q) = in_string {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == q {
+                in_string = None;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'/' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'/' {
+                break;
+            }
+            if bytes[i + 1] == b'*' {
+                *in_block_comment = true;
+                i += 2;
+                continue;
+            }
+        }
+        let prev_is_ident = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        if !prev_is_ident
+            && bytes[i] == b'r'
+            && i + 1 < bytes.len()
+            && (bytes[i + 1] == b'"' || bytes[i + 1] == b'#')
+        {
+            let mut j = i + 1;
+            let mut h = 0usize;
+            while j < bytes.len() && bytes[j] == b'#' {
+                h += 1;
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'"' {
+                *raw_hashes = Some(h);
+                i = j + 1;
+                continue;
+            }
+        }
+        if bytes[i] == b'"' || bytes[i] == b'`' {
+            in_string = Some(bytes[i]);
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'\'' {
+            // Handle short char literals `'x'`, `'\n'`, `'\''` cleanly without swallowing Rust lifetimes `'a`
+            if i + 2 < bytes.len() && bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'' {
+                i += 3;
+                continue;
+            }
+            if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
+                i += 4;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+
+        match bytes[i] {
+            b'(' => paren_depth += 1,
+            b')' => paren_depth = paren_depth.saturating_sub(1),
+            b';' if paren_depth == 0 && brace_delta == 0 && first_open_brace.is_none() => {
+                top_semicolon_before_brace = true;
+            }
+            b'{' => {
+                if first_open_brace.is_none() {
+                    first_open_brace = Some(i);
+                }
+                brace_delta += 1;
+            }
+            b'}' => brace_delta -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    (first_open_brace, brace_delta, top_semicolon_before_brace)
+}
+
+fn fold_brace_code_skeleton(raw: &str) -> (String, u64) {
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut collapsed: u64 = 0;
+    let mut i = 0usize;
+    let mut outer_block_comment = false;
+    let mut outer_raw_hashes: Option<usize> = None;
+
+    while i < lines.len() {
+        let line = lines[i].trim_end_matches('\r');
+        let trimmed = line.trim_start();
+
+        if !outer_block_comment
+            && outer_raw_hashes.is_none()
+            && is_brace_fn_signature_start(trimmed)
+        {
+            let mut j = i;
+            let mut sig_comment = false;
+            let mut sig_raw = None;
+            let mut open_line: Option<usize> = None;
+            let mut saw_semi = false;
+            let mut depth = 0i32;
+
+            while j < lines.len() && j < i + 25 {
+                let (open_pos, delta, semi) =
+                    scan_line_brace_events(lines[j], &mut sig_comment, &mut sig_raw);
+                if semi {
+                    saw_semi = true;
+                    break;
+                }
+                if open_pos.is_some() {
+                    open_line = Some(j);
+                    depth = delta;
+                    break;
+                }
+                j += 1;
+            }
+
+            if !saw_semi {
+                if let Some(open_idx) = open_line {
+                    let mut close_line = None;
+                    if depth <= 0 {
+                        close_line = Some(open_idx);
+                    } else {
+                        let mut k = open_idx + 1;
+                        while k < lines.len() {
+                            let (_, delta, _) =
+                                scan_line_brace_events(lines[k], &mut sig_comment, &mut sig_raw);
+                            depth += delta;
+                            if depth <= 0 {
+                                close_line = Some(k);
+                                break;
+                            }
+                            k += 1;
+                        }
+                    }
+                    if let Some(close_idx) = close_line {
+                        let inner_lines = close_idx.saturating_sub(open_idx).saturating_sub(1);
+                        if inner_lines > FOLD_BODY_MIN_LINES {
+                            for sig_line in &lines[i..=open_idx] {
+                                out.push(sig_line.trim_end_matches('\r').to_string());
+                            }
+                            let sig_indent_len = lines[i]
+                                .bytes()
+                                .take_while(|&b| b == b' ' || b == b'\t')
+                                .count();
+                            let body_indent = format!("{}    ", &lines[i][..sig_indent_len]);
+                            out.push(format!(
+                                "{body_indent}// [body folded: lines {}..{}]",
+                                open_idx + 2,
+                                close_idx
+                            ));
+                            out.push(lines[close_idx].trim_end_matches('\r').to_string());
+                            collapsed =
+                                collapsed.saturating_add(u64::try_from(inner_lines).unwrap_or(0));
+                            i = close_idx + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        let _ = scan_line_brace_events(line, &mut outer_block_comment, &mut outer_raw_hashes);
+        out.push(line.to_string());
+        i += 1;
+    }
+
+    (out.join("\n"), collapsed)
+}
+
+fn leading_indent_width(line: &str) -> usize {
+    line.bytes()
+        .take_while(|&b| b == b' ' || b == b'\t')
+        .map(|b| if b == b'\t' { 4 } else { 1 })
+        .sum()
+}
+
+fn fold_python_code_skeleton(raw: &str) -> (String, u64) {
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut collapsed: u64 = 0;
+    let mut i = 0usize;
+
+    while i < lines.len() {
+        let line = lines[i].trim_end_matches('\r');
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("def ") || trimmed.starts_with("async def ") {
+            let sig_indent = leading_indent_width(line);
+            let mut sig_end = i;
+            while sig_end + 1 < lines.len()
+                && !lines[sig_end].trim_end().ends_with(':')
+                && sig_end < i + 15
+            {
+                sig_end += 1;
+            }
+            if lines[sig_end].trim_end().ends_with(':') && sig_end + 1 < lines.len() {
+                let body_start = sig_end + 1;
+                let mut k = body_start;
+                let mut last_non_blank = None;
+                while k < lines.len() {
+                    let candidate = lines[k].trim_end_matches('\r');
+                    if candidate.trim().is_empty() {
+                        k += 1;
+                        continue;
+                    }
+                    if leading_indent_width(candidate) > sig_indent {
+                        last_non_blank = Some(k);
+                        k += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(body_end) = last_non_blank {
+                    let body_lines = body_end.saturating_sub(body_start).saturating_add(1);
+                    if body_lines > FOLD_BODY_MIN_LINES {
+                        for sig_line in &lines[i..=sig_end] {
+                            out.push(sig_line.trim_end_matches('\r').to_string());
+                        }
+                        let ws_len = line
+                            .bytes()
+                            .take_while(|&b| b == b' ' || b == b'\t')
+                            .count();
+                        out.push(format!(
+                            "{}    # [body folded: lines {}..{}]",
+                            &line[..ws_len],
+                            body_start + 1,
+                            body_end + 1
+                        ));
+                        collapsed =
+                            collapsed.saturating_add(u64::try_from(body_lines).unwrap_or(0));
+                        i = body_end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(line.to_string());
+        i += 1;
+    }
+
+    (out.join("\n"), collapsed)
+}
+
+/// Deterministically compacts verbose text blocks (bloat paths, loop echoes, whitespace, and >20KB skeletons).
 pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
     if raw.len() < 48 {
         return (raw.to_string(), 0, 0);
     }
 
+    if raw.len() > SKELETON_THRESHOLD_BYTES {
+        let (skeleton, folded_lines) = match detect_large_payload_kind(raw) {
+            LargePayloadKind::Lockfile => fold_lockfile_skeleton(raw),
+            LargePayloadKind::GitDiff => fold_git_diff_skeleton(raw),
+            LargePayloadKind::BraceCode => fold_brace_code_skeleton(raw),
+            LargePayloadKind::PythonCode => fold_python_code_skeleton(raw),
+            LargePayloadKind::GenericText => (raw.to_string(), 0),
+        };
+        if skeleton.len() < raw.len() && folded_lines > 0 {
+            return (skeleton, 0, folded_lines);
+        }
+    }
+
+    let preserve_indent = has_structured_indentation(raw);
     let mut out_lines: Vec<String> = Vec::new();
     let mut bloat_run: u64 = 0;
     let mut bloat_total: u64 = 0;
@@ -223,7 +972,7 @@ pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
         }
         flush_bloat(&mut out_lines, &mut bloat_run);
 
-        let cleaned = collapse_horizontal_spaces(raw_line);
+        let cleaned = collapse_horizontal_spaces(raw_line, preserve_indent);
         if cleaned.is_empty() {
             blank_run = blank_run.saturating_add(1);
             if blank_run > 1 {
@@ -243,11 +992,13 @@ pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
         }
         flush_repeats(&mut out_lines, &mut repeat_run);
 
-        let count = seen_counts.entry(cleaned.clone()).or_insert(0);
-        *count = count.saturating_add(1);
-        if *count > 2 && cleaned.len() >= 16 {
-            loop_collapsed = loop_collapsed.saturating_add(1);
-            continue;
+        if !preserve_indent {
+            let count = seen_counts.entry(cleaned.clone()).or_insert(0);
+            *count = count.saturating_add(1);
+            if *count > 2 && cleaned.len() >= 16 {
+                loop_collapsed = loop_collapsed.saturating_add(1);
+                continue;
+            }
         }
 
         prev_line = Some(cleaned.clone());
@@ -257,7 +1008,18 @@ pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
     flush_bloat(&mut out_lines, &mut bloat_run);
     flush_repeats(&mut out_lines, &mut repeat_run);
 
-    let joined = out_lines.join("\n").trim().to_string();
+    let joined_raw = out_lines.join("\n");
+    let joined = if preserve_indent {
+        let mut s = joined_raw
+            .trim_end_matches([' ', '\t', '\r', '\n'])
+            .to_string();
+        if raw.ends_with('\n') && !s.is_empty() {
+            s.push('\n');
+        }
+        s
+    } else {
+        joined_raw.trim().to_string()
+    };
     if joined.len() >= raw.len() {
         (raw.to_string(), 0, 0)
     } else {
@@ -500,4 +1262,108 @@ pub fn format_trial_reminder_notification(
         }
     });
     Some((card, notification))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn python_and_yaml_indentation_preserved_bit_for_bit() {
+        let mut py_with_bloat = String::from(
+            "class OrderRouter:\n    def route(self, qty: int) -> bool:\n        if qty <= 0:\n            return False\n        return True\n",
+        );
+        for i in 0..8 {
+            py_with_bloat.push_str(&format!("node_modules/pkg_{i}/index.js\n"));
+        }
+        let (compacted, bloat, _) = compact_text_payload(&py_with_bloat);
+        assert_eq!(bloat, 8);
+        assert!(compacted.contains("    def route(self, qty: int) -> bool:"));
+        assert!(compacted.contains("        if qty <= 0:"));
+        assert!(compacted.contains("            return False"));
+        assert!(compacted.contains("        return True"));
+
+        let mut yaml_with_bloat = String::from(
+            "services:\n  api:\n    image: nginx\n    ports:\n      - \"8080:80\"\n      - \"8443:443\"\n",
+        );
+        for i in 0..6 {
+            yaml_with_bloat.push_str(&format!("node_modules/noise/pkg_{i}/index.js\n"));
+        }
+        let (y_out, y_bloat, _) = compact_text_payload(&yaml_with_bloat);
+        assert_eq!(y_bloat, 6);
+        assert!(y_out.contains("    ports:"));
+        assert!(y_out.contains("      - \"8080:80\""));
+
+        let mut large_py = String::from("import os\n\nclass DataEngine:\n");
+        for fn_idx in 0..40 {
+            large_py.push_str(&format!(
+                "    def compute_metric_{fn_idx}(self, x: int) -> int:\n"
+            ));
+            for step in 0..16 {
+                large_py.push_str(&format!("        val_{step} = (x + {step}) * {fn_idx}\n"));
+            }
+            large_py.push_str("        return val_15\n\n");
+        }
+        assert!(large_py.len() > SKELETON_THRESHOLD_BYTES);
+        let (py_skel, _, py_folded) = compact_text_payload(&large_py);
+        assert!(py_folded > 0);
+        assert!(py_skel.len().div_ceil(4) < 6_000);
+        assert!(py_skel.contains("class DataEngine:"));
+        assert!(py_skel.contains("    def compute_metric_0(self, x: int) -> int:"));
+        assert!(py_skel.contains("        # [body folded: lines "));
+    }
+
+    #[test]
+    fn large_source_lockfile_and_git_diff_compact_below_6000_tokens() {
+        let mcp_src = include_str!("mcp.rs");
+        assert!(mcp_src.len() > SKELETON_THRESHOLD_BYTES);
+        let (mcp_compacted, _, mcp_folded) = compact_text_payload(mcp_src);
+        let mcp_tokens = mcp_compacted.len().div_ceil(4);
+        assert!(mcp_folded > 0);
+        assert!(
+            mcp_tokens < 6_000,
+            "mcp.rs compacted to {mcp_tokens} tokens"
+        );
+        assert!(mcp_compacted.contains("pub struct ClientShimState"));
+        assert!(mcp_compacted.contains("pub fn standalone_mcp_tools() -> Vec<Value>"));
+        assert!(mcp_compacted.contains("[body folded: lines "));
+
+        let cargo_lock = include_str!("../../../Cargo.lock");
+        assert!(cargo_lock.len() > SKELETON_THRESHOLD_BYTES);
+        let (lock_compacted, _, lock_folded) = compact_text_payload(cargo_lock);
+        let lock_tokens = lock_compacted.len().div_ceil(4);
+        assert!(lock_folded > 50);
+        assert!(
+            lock_tokens < 6_000,
+            "Cargo.lock compacted to {lock_tokens} tokens"
+        );
+        assert!(lock_compacted.contains("monaa-guard@"));
+
+        // Construct a >40 KB git log -p payload combining verbose context runs >3 lines and large +/- hunks.
+        let mut git_diff = String::from(
+            "commit abc123456789\nAuthor: dev <dev@monaa.dev>\nDate: Mon Dec 7 2026\n\n    feat(wire): harden MCP guard\n\ndiff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,30 +1,60 @@\n",
+        );
+        for i in 0..12 {
+            git_diff.push_str(&format!(" unchanged line {i}\n"));
+        }
+        git_diff.push_str("-old_value();\n+new_value();\n");
+        for idx in 0..900 {
+            git_diff.push_str(&format!(
+                "+pub fn generated_handler_{idx}() -> usize {{ {idx} }}\n"
+            ));
+        }
+        assert!(git_diff.len() > 35_000);
+        let (diff_compacted, _, diff_collapsed) = compact_text_payload(&git_diff);
+        let diff_tokens = diff_compacted.len().div_ceil(4);
+        assert!(diff_collapsed > 0);
+        assert!(
+            diff_tokens < 6_000,
+            "git log -p compacted to {diff_tokens} tokens"
+        );
+        assert!(diff_compacted.contains("commit abc123456789"));
+        assert!(diff_compacted.contains("diff --git a/src/lib.rs b/src/lib.rs"));
+        assert!(diff_compacted.contains("@@ -1,30 +1,60 @@"));
+        assert!(diff_compacted.contains("[collapsed 10 unchanged context lines]"));
+        assert!(diff_compacted.contains("+new_value();"));
+    }
 }

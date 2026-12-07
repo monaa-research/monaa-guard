@@ -2,6 +2,7 @@
 #![deny(clippy::unwrap_used)]
 #![deny(clippy::expect_used)]
 
+pub mod cli;
 pub mod cloud_shim;
 pub mod compactor;
 pub mod doctor;
@@ -10,6 +11,7 @@ pub mod license;
 pub mod mcp;
 pub mod policy;
 pub mod scaffold;
+pub mod stats;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

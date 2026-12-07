@@ -1,8 +1,9 @@
 target/
+/target/
+.agents/
 .monaa/
 *.worm.jsonl
 .env
 .env.*
 .mcpregistry_*
-.DS_Store
 .DS_Store

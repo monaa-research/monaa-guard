@@ -7,16 +7,19 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+use monaa_guard::cli::{
+    render_proxy_startup_crest, run_savings_cli, stderr_colors_enabled, SavingsCliOptions,
+};
 use monaa_guard::cloud_shim::CloudGuardClient;
-use monaa_guard::compactor::{default_savings_path, load_savings_ledger, render_savings_receipt};
 use monaa_guard::doctor::run_doctor_check;
 use monaa_guard::license::{
     load_persisted_cert, resolve_cloud_base_url, save_persisted_cert, UPGRADE_CTA_MESSAGE,
 };
-use monaa_guard::mcp::{run_standalone_mcp_server, run_stdio_proxy, ClientShimState};
+use monaa_guard::mcp::{run_standalone_mcp_server, run_stdio_proxy_with_shards, ClientShimState};
 use monaa_guard::now_epoch_ms;
 use monaa_guard::policy::{GuardPolicy, LocalWireGuard};
 use monaa_guard::scaffold::init_prototype;
+use monaa_guard::stats::resolve_shards_dir;
 
 const DEFAULT_CERT_PATH: &str = ".monaa/license.json";
 
@@ -27,6 +30,9 @@ const DEFAULT_CERT_PATH: &str = ".monaa/license.json";
     about = "Apache-2.0 Prototype-Builder & Thin MCP 2026-07-28 Client Shim"
 )]
 struct Cli {
+    /// Override wire-delta shard directory (default: ~/.monaa/shards)
+    #[arg(long, global = true, value_name = "DIR")]
+    shards_dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Commands,
 }
@@ -48,10 +54,21 @@ enum Commands {
     },
     /// Persist and remotely verify a MONAA_LICENSE_CERT against monaa.tech/v1/guard/*
     Activate { cert: String },
-    /// Print shareable token savings receipt card + 17.8x cloud M-PrefixLock multiplier preview
+    /// Print borderless M-crest wire-delta telemetry & WORM SHA-256 receipts
+    #[command(visible_alias = "stats")]
     Savings {
+        /// Verify every per-PID shard SHA-256 receipt (exits 2 on tampering)
+        #[arg(long)]
+        verify: bool,
+        /// Emit machine-readable JSON rollup instead of ANSI report
         #[arg(long)]
         json: bool,
+        /// Show per-server / per-PID shard breakdown
+        #[arg(long)]
+        shards: bool,
+        /// Reset shards directory and write a fresh sealed zero baseline shard
+        #[arg(long)]
+        reset: bool,
     },
     /// Issue & save a free 7-day cloud trial cert (7 days from first cloud hit + Day-1 MONAA Native Model priority)
     Trial {
@@ -107,7 +124,11 @@ async fn main() -> ExitCode {
                 pending_notifications: Vec::new(),
                 savings_path_override: None,
             };
-            if let Err(e) = run_stdio_proxy(&upstream, state).await {
+            eprintln!(
+                "{}",
+                render_proxy_startup_crest(&upstream, stderr_colors_enabled())
+            );
+            if let Err(e) = run_stdio_proxy_with_shards(&upstream, state, cli.shards_dir).await {
                 eprintln!("proxy exited with error: {e}");
                 return ExitCode::FAILURE;
             }
@@ -149,41 +170,22 @@ async fn main() -> ExitCode {
                 }
             }
         }
-        Commands::Savings { json } => {
-            let path = default_savings_path();
-            let ledger = load_savings_ledger(&path);
-            let receipt = render_savings_receipt(&ledger);
-            if json {
-                match serde_json::to_string_pretty(&serde_json::json!({
-                    "savings_path": path.display().to_string(),
-                    "responses_compacted": ledger.responses_compacted,
-                    "total_raw_bytes": ledger.total_raw_bytes,
-                    "total_compacted_bytes": ledger.total_compacted_bytes,
-                    "total_bytes_saved": ledger.total_bytes_saved,
-                    "total_tokens_saved": ledger.total_tokens_saved,
-                    "total_bloat_lines_stripped": ledger.total_bloat_lines_stripped,
-                    "total_loop_echoes_collapsed": ledger.total_loop_echoes_collapsed,
-                    "reduction_percent": receipt.reduction_percent,
-                    "local_usd_display": receipt.local_usd_display,
-                    "cloud_extra_usd_display": receipt.cloud_extra_usd_display,
-                    "markdown_badge": receipt.markdown_badge,
-                })) {
-                    Ok(out) => {
-                        println!("{out}");
-                        ExitCode::SUCCESS
-                    }
-                    Err(e) => {
-                        eprintln!("savings serialization failed: {e}");
-                        ExitCode::FAILURE
-                    }
-                }
-            } else {
-                println!(
-                    "{}\n\nMarkdown Badge (paste in README / PR):\n{}",
-                    receipt.terminal_card, receipt.markdown_badge
-                );
-                ExitCode::SUCCESS
-            }
+        Commands::Savings {
+            verify,
+            json,
+            shards,
+            reset,
+        } => {
+            let shards_dir = resolve_shards_dir(cli.shards_dir.as_deref());
+            run_savings_cli(
+                &shards_dir,
+                SavingsCliOptions {
+                    verify,
+                    json,
+                    shards,
+                    reset,
+                },
+            )
         }
         Commands::Trial { email, github } => {
             match CloudGuardClient::request_cloud_trial(&cloud_base, &email, &github).await {

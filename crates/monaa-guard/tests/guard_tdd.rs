@@ -29,6 +29,9 @@ use monaa_guard::policy::{
     FREE_DAILY_CALL_CAP, PROMO_EXPIRES_AT_MS,
 };
 use monaa_guard::scaffold::init_prototype;
+use monaa_guard::stats::{
+    verify_and_rollup, write_shard_atomic, ShardSeedCounters, WireShard, WireStats,
+};
 
 type DynResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 const BASE_NOW_MS: u64 = 1_795_000_000_000;
@@ -1419,17 +1422,36 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
             > 0
     );
 
-    // 7. savings report reads persisted ledger
+    // 7. savings report reads persisted ledger & expanded RollupReport fields
     assert_eq!(lines[6]["id"], 7);
-    assert_eq!(
-        lines[6]["result"]["structuredContent"]["responses_compacted"],
-        1
-    );
+    let report_sc = &lines[6]["result"]["structuredContent"];
+    assert_eq!(report_sc["responses_compacted"], 1);
+    assert!(report_sc["total_tokens_saved"].as_u64().unwrap_or(0) > 0);
+    assert!(report_sc["direct_saved_tokens"].as_u64().unwrap_or(0) > 0);
+    assert!(report_sc["replay_saved_tokens"].as_u64().is_some());
     assert!(
-        lines[6]["result"]["structuredContent"]["total_tokens_saved"]
+        report_sc["total_session_saved_tokens"]
             .as_u64()
             .unwrap_or(0)
-            > 0
+            >= report_sc["direct_saved_tokens"].as_u64().unwrap_or(0)
+    );
+    assert!(
+        report_sc["effective_quota_multiplier"]
+            .as_f64()
+            .unwrap_or(0.0)
+            >= 1.0
+    );
+    assert!(
+        report_sc["api_cost_avoided_uncached_usd"]
+            .as_f64()
+            .unwrap_or(0.0)
+            >= 0.0
+    );
+    assert!(
+        report_sc["api_cost_avoided_cached_usd"]
+            .as_f64()
+            .unwrap_or(0.0)
+            >= 0.0
     );
 
     // 8. doctor BYOK custody check
@@ -1528,6 +1550,188 @@ fn t14_inspect_policy_returns_public_rules_and_zero_secrets() -> DynResult<()> {
     let bad_resp =
         handle_standalone_mcp_request(&mut wg, &bad_req).ok_or("missing error response")?;
     assert_eq!(bad_resp["error"]["code"], -32602);
+
+    Ok(())
+}
+
+#[test]
+fn t15_wire_stats_multi_shard_demo_verify_shards_and_tamper() -> DynResult<()> {
+    let dir = TempDir::new("t15_multi_shard")?;
+    let shards_dir = dir.path.join("shards");
+    let savings_path = dir.path.join("savings.json");
+
+    // Seed 3 realistic per-PID proxy shards using WireStats atomic counters + sealed WORM receipts
+    let fs_stats = WireStats::new(
+        41011,
+        1_796_400_001_000,
+        "@modelcontextprotocol/server-filesystem",
+    );
+    for idx in 0..14 {
+        let mut raw = String::from("ok: src/lib.rs\nok: crates/monaa-guard/src/stats.rs\n");
+        for j in 0..45 {
+            raw.push_str(&format!("node_modules/pkg_{idx}/dep_{j}/index.js\n"));
+        }
+        let comp = "ok: src/lib.rs\nok: crates/monaa-guard/src/stats.rs\n";
+        fs_stats.record_turn_payload(raw.as_bytes(), comp.as_bytes(), 45, 3);
+    }
+    fs_stats.record_block();
+    fs_stats.record_block();
+    let fs_shard_path = fs_stats.flush_atomic(&shards_dir, 1_796_400_045_000)?;
+
+    let gh_stats = WireStats::new(
+        41012,
+        1_796_400_002_500,
+        "@modelcontextprotocol/server-github",
+    );
+    for _ in 0..9 {
+        let raw = "build log line ok\n".repeat(40);
+        let comp = "build log line ok\n[monaa-guard] collapsed 39 repeated lines\n";
+        gh_stats.record_turn_payload(raw.as_bytes(), comp.as_bytes(), 0, 39);
+    }
+    gh_stats.record_block();
+    gh_stats.flush_atomic(&shards_dir, 1_796_400_048_000)?;
+
+    let pg_shard = WireShard::sealed(
+        41013,
+        1_796_400_004_000,
+        1_796_400_050_000,
+        "postgres-mcp",
+        ShardSeedCounters {
+            turns_observed: 6,
+            raw_bytes_in: 48_000,
+            compacted_bytes_out: 21_600,
+            raw_tokens_in: 12_000,
+            compacted_tokens_out: 5_400,
+            replay_tokens_saved: 128_700,
+            threats_blocked: 0,
+            bloat_lines_stripped: 180,
+            loop_echoes_collapsed: 42,
+        },
+    );
+    write_shard_atomic(&shards_dir, &pg_shard)?;
+
+    let rollup = verify_and_rollup(&shards_dir)?;
+    assert!(rollup.verified);
+    assert_eq!(rollup.shard_count, 3);
+    assert_eq!(rollup.turns_observed, 29);
+    assert_eq!(rollup.threats_blocked, 3);
+    assert!(rollup.replay_saved_tokens > rollup.direct_saved_tokens);
+
+    let bin = env!("CARGO_BIN_EXE_monaa-guard");
+    let stats_json_out = std::process::Command::new(bin)
+        .args(["--shards-dir"])
+        .arg(&shards_dir)
+        .args(["stats", "--verify", "--json", "--shards"])
+        .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
+        .output()?;
+    assert!(stats_json_out.status.success());
+    let parsed: Value = serde_json::from_slice(&stats_json_out.stdout)?;
+    assert_eq!(parsed["verified"], true);
+    assert_eq!(parsed["shard_count"], 3);
+    assert_eq!(parsed["turns_observed"], 29);
+    assert_eq!(parsed["threats_blocked"], 3);
+    assert_eq!(parsed["direct_saved_tokens"], rollup.direct_saved_tokens);
+    assert_eq!(parsed["replay_saved_tokens"], rollup.replay_saved_tokens);
+    assert_eq!(
+        parsed["total_session_saved_tokens"],
+        rollup.total_session_saved_tokens
+    );
+    assert_eq!(
+        parsed["effective_quota_multiplier"],
+        rollup.effective_quota_multiplier
+    );
+    assert_eq!(
+        parsed["api_cost_avoided_cached_usd"],
+        rollup.api_cost_avoided_cached_usd
+    );
+    assert_eq!(
+        parsed["api_cost_avoided_uncached_usd"],
+        rollup.api_cost_avoided_uncached_usd
+    );
+    assert_eq!(parsed["shards"].as_array().map(Vec::len), Some(3));
+
+    // Default `savings` (no --shards, clean verified) hides raw temp directory paths, emits 0 ANSI on pipe, and shows Hero range
+    let default_out = std::process::Command::new(bin)
+        .args(["--shards-dir"])
+        .arg(&shards_dir)
+        .args(["savings", "--verify"])
+        .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
+        .output()?;
+    assert!(default_out.status.success());
+    let default_txt = String::from_utf8_lossy(&default_out.stdout);
+    assert!(!default_txt.contains('\x1b'));
+    assert!(!default_txt.contains(&shards_dir.display().to_string()));
+    assert!(!default_txt.contains('◢'));
+    assert!(!default_txt.contains('╌'));
+    assert!(!default_txt.contains('▏'));
+    assert!(!default_txt.contains('╭'));
+    assert!(default_txt.contains("▟██▛"));
+    assert!(default_txt.contains("WORM VERIFIED"));
+    assert!(default_txt.contains("QUOTA"));
+    assert!(default_txt.contains("TOKENS SAVED"));
+    let expected_usd_range = format!(
+        "${:.2}–${:.2} AVOIDED",
+        rollup.api_cost_avoided_cached_usd, rollup.api_cost_avoided_uncached_usd
+    );
+    assert!(default_txt.contains(&expected_usd_range));
+
+    // Also verify NO_COLOR=1 explicitly emits zero ANSI escapes
+    let no_color_out = std::process::Command::new(bin)
+        .args(["--shards-dir"])
+        .arg(&shards_dir)
+        .args(["stats", "--verify"])
+        .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
+        .env("NO_COLOR", "1")
+        .output()?;
+    assert!(no_color_out.status.success());
+    assert!(!no_color_out.stdout.contains(&0x1b));
+    assert!(default_txt.contains("WIRE DENSITY"));
+    assert!(default_txt.contains("CONTEXT COMPACTION"));
+    assert!(default_txt.contains("THREAT & REPLAY SHIELD"));
+    assert!(default_txt.contains("MCP SERVER BREAKDOWN"));
+    assert!(default_txt.contains("server-filesystem"));
+    assert!(default_txt.contains("M-ReceiptWORM  sha256:"));
+
+    // `--shards` also renders the micro-bars and optional shard store footer
+    let rendered_out = std::process::Command::new(bin)
+        .args(["--shards-dir"])
+        .arg(&shards_dir)
+        .args(["stats", "--verify", "--shards"])
+        .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
+        .output()?;
+    assert!(rendered_out.status.success());
+    let rendered = String::from_utf8_lossy(&rendered_out.stdout);
+    assert!(rendered.contains("Shard Store"));
+    assert!(rendered.contains("M-ReceiptWORM  sha256:"));
+
+    // Tamper 1 shard -> `--verify` must exit status 2
+    let orig_raw = fs::read_to_string(&fs_shard_path)?;
+    let tampered = orig_raw.replace("\"turns_observed\": 14", "\"turns_observed\": 999");
+    fs::write(&fs_shard_path, tampered)?;
+
+    let tamper_out = std::process::Command::new(bin)
+        .args(["--shards-dir"])
+        .arg(&shards_dir)
+        .args(["savings", "--verify"])
+        .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
+        .output()?;
+    assert_eq!(tamper_out.status.code(), Some(2));
+    let tamper_txt = String::from_utf8_lossy(&tamper_out.stdout);
+    assert!(tamper_txt.contains("TAMPER DETECTED"));
+
+    // `--reset` clears tampered shards and produces clean verified 0-turn baseline
+    let reset_out = std::process::Command::new(bin)
+        .args(["--shards-dir"])
+        .arg(&shards_dir)
+        .args(["savings", "--reset"])
+        .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
+        .output()?;
+    assert!(reset_out.status.success());
+
+    let post_reset = verify_and_rollup(&shards_dir)?;
+    assert!(post_reset.verified);
+    assert_eq!(post_reset.shard_count, 1);
+    assert_eq!(post_reset.turns_observed, 0);
 
     Ok(())
 }

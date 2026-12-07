@@ -17,12 +17,8 @@ pub struct DoctorReport {
     pub mode_summary: String,
 }
 
-/// Benchmarks local wire firewall checks (`<50 us`) and verifies 100% local BYOK key custody.
-pub fn run_doctor_check(
-    iterations: usize,
-    cloud_endpoint: String,
-    mode_summary: String,
-) -> DoctorReport {
+/// Runs `iterations` local wire policy checks and returns `(p50_us, p99_us)` latencies.
+pub fn measure_wire_latencies_us(iterations: usize) -> (u64, u64) {
     let iters = iterations.max(100);
     let mut latencies_ns = Vec::with_capacity(iters);
 
@@ -46,10 +42,23 @@ pub fn run_doctor_check(
     let p50_idx = iters / 2;
     let p99_idx = ((iters * 99) / 100).min(iters.saturating_sub(1));
     let ns_to_us = |ns: u64| ns.div_ceil(1_000).max(1);
+    (
+        ns_to_us(latencies_ns[p50_idx]),
+        ns_to_us(latencies_ns[p99_idx]),
+    )
+}
+
+/// Benchmarks local wire firewall checks (`<50 us`) and verifies 100% local BYOK key custody.
+pub fn run_doctor_check(
+    iterations: usize,
+    cloud_endpoint: String,
+    mode_summary: String,
+) -> DoctorReport {
+    let (p50_latency_us, p99_latency_us) = measure_wire_latencies_us(iterations);
 
     DoctorReport {
-        p50_latency_us: ns_to_us(latencies_ns[p50_idx]),
-        p99_latency_us: ns_to_us(latencies_ns[p99_idx]),
+        p50_latency_us,
+        p99_latency_us,
         byok_key_custody_local_only: true,
         outbound_llm_keys_transmitted: 0,
         metadata_only_cloud_shim: true,
