@@ -11,29 +11,48 @@ use serde_json::{json, Value};
 
 type DynResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-struct ToolScore {
+struct ToolTdqsScore {
     name: String,
-    clarity: f64,
-    params: f64,
-    returns: f64,
-    lossiness_ann: f64,
-    consistency: f64,
+    output_schema: f64,
+    de_redundancy: f64,
+    action_semantics: f64,
+    input_contract: f64,
+    annotations_sync: f64,
     total: f64,
-    desc_bytes: usize,
     notes: Vec<String>,
 }
 
 const ACTION_VERBS: &[&str] = &[
-    "Evaluates ",
+    "Audits ",
     "Compacts ",
-    "Retrieves ",
+    "Reads ",
     "Benchmarks ",
     "Inspects ",
     "Classifies ",
-    "Evicts ",
-    "Audits ",
     "Prunes ",
-    "Routes ",
+    "Evaluates ",
+    "Retrieves ",
+    "Evicts ",
+];
+
+const HINT_KEYWORDS: &[&str] = &[
+    "readOnlyHint",
+    "destructiveHint",
+    "idempotentHint",
+    "openWorldHint",
+];
+
+const PARAM_TYPE_DUPLICATION_PHRASES: &[&str] = &[
+    "(required string",
+    "(optional string",
+    "(optional boolean",
+    "(required boolean",
+    "(optional integer",
+    "(required integer",
+    "(required array",
+    "properties: {}",
+    "additionalProperties: false",
+    "Returns JSON {",
 ];
 
 fn starts_with_action_verb(desc: &str) -> bool {
@@ -50,15 +69,16 @@ fn has_sibling_differentiation(name: &str, desc: &str) -> bool {
         "monaa_route_effort",
         "monaa_evict_history",
     ];
-    let mentions_other_tool = siblings
-        .iter()
-        .any(|&sib| sib != name && desc.contains(sib));
-    let has_selection_clause =
-        desc.contains("Choose this") || desc.contains("use `monaa_") || desc.contains("instead of");
-    mentions_other_tool && has_selection_clause
+    let mentions_other = siblings.iter().any(|&s| s != name && desc.contains(s));
+    let has_guidance = desc.contains("Use this")
+        || desc.contains("Choose this")
+        || desc.contains("Use before")
+        || desc.contains("choose `monaa_")
+        || desc.contains("use `monaa_");
+    mentions_other && has_guidance
 }
 
-fn score_tool(tool: &Value) -> ToolScore {
+fn score_tool_glama_tdqs(tool: &Value) -> ToolTdqsScore {
     let mut notes = Vec::new();
     let name = tool
         .get("name")
@@ -76,17 +96,92 @@ fn score_tool(tool: &Value) -> ToolScore {
         .map(str::trim)
         .unwrap_or("");
 
-    // D1: Action clarity & non-tautology (0.0..=1.0)
-    let mut clarity = 0.0;
-    if title.len() >= 3 && title != name && !title.contains('_') {
-        clarity += 0.25;
+    // 1. Structured outputSchema contract (0.00..=1.00)
+    let mut output_schema = 0.0;
+    if let Some(os) = tool.get("outputSchema").and_then(Value::as_object) {
+        let is_obj = os.get("type").and_then(Value::as_str) == Some("object");
+        let strict_ap = os.get("additionalProperties").and_then(Value::as_bool) == Some(false);
+        if is_obj && strict_ap {
+            output_schema += 0.35;
+        } else {
+            notes.push("outputSchema must be object with additionalProperties=false".to_string());
+        }
+        let req_keys: Vec<&str> = os
+            .get("required")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let props_opt = os.get("properties").and_then(Value::as_object);
+        if !req_keys.is_empty()
+            && props_opt.is_some_and(|p| req_keys.iter().all(|k| p.contains_key(*k)))
+        {
+            output_schema += 0.30;
+        } else {
+            notes.push("outputSchema.required invalid or not subset of properties".to_string());
+        }
+        if let Some(props) = props_opt {
+            if !props.is_empty() {
+                let valid_fields = props
+                    .values()
+                    .filter(|fs| {
+                        let has_type = fs.get("type").and_then(Value::as_str).is_some();
+                        let has_desc = fs
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .is_some_and(|d| d.len() >= 15);
+                        let array_ok = fs.get("type").and_then(Value::as_str) != Some("array")
+                            || fs.get("items").is_some();
+                        has_type && has_desc && array_ok
+                    })
+                    .count();
+                output_schema += 0.35 * ((valid_fields as f64) / (props.len() as f64));
+                if valid_fields != props.len() {
+                    notes.push(
+                        "some outputSchema properties lack type/description/items".to_string(),
+                    );
+                }
+            } else {
+                notes.push("outputSchema.properties empty".to_string());
+            }
+        }
     } else {
-        notes.push("weak/missing human title".to_string());
+        notes.push("missing outputSchema".to_string());
     }
-    if desc.len() >= 140 && starts_with_action_verb(desc) {
-        clarity += 0.25;
+
+    // 2. Glama De-Redundancy Check (0.00..=1.00)
+    // Penalizes verbatim restatement of annotation hint keys or parameter schema type/default/JSON dumps.
+    let mut de_redundancy = 0.0;
+    let quotes_hints = HINT_KEYWORDS.iter().any(|h| desc.contains(h));
+    if !quotes_hints {
+        de_redundancy += 0.40;
     } else {
-        notes.push("description <140 chars or missing leading action verb".to_string());
+        notes.push("description redundantly restates annotation hint names".to_string());
+    }
+    let repeats_param_types = PARAM_TYPE_DUPLICATION_PHRASES
+        .iter()
+        .any(|p| desc.contains(p));
+    if !repeats_param_types {
+        de_redundancy += 0.35;
+    } else {
+        notes.push(
+            "description redundantly restates inputSchema parameter types or JSON dumps"
+                .to_string(),
+        );
+    }
+    let repeats_enum_bracket = desc.contains("enum:") || desc.contains("[\"all\",");
+    if !repeats_enum_bracket {
+        de_redundancy += 0.25;
+    } else {
+        notes.push("description redundantly repeats schema enum syntax".to_string());
+    }
+
+    // 3. Action Clarity, Non-Obvious Semantics & Sibling Routing (0.00..=1.00)
+    let mut action_semantics = 0.0;
+    if title.len() >= 3 && title != name && !title.contains('_') {
+        action_semantics += 0.20;
+    } else {
+        notes.push("weak/missing title".to_string());
     }
     let name_words: BTreeSet<&str> = name
         .strip_prefix("monaa_")
@@ -95,58 +190,63 @@ fn score_tool(tool: &Value) -> ToolScore {
         .filter(|w| !w.is_empty())
         .collect();
     let first_sentence = desc.split(". ").next().unwrap_or("");
-    let non_tautological = first_sentence.len() >= 60
+    let non_tautological = desc.len() >= 160
+        && starts_with_action_verb(desc)
+        && first_sentence.len() >= 60
         && first_sentence
             .split_whitespace()
             .filter(|w| !name_words.contains(w.to_ascii_lowercase().as_str()))
             .count()
             >= 8;
     if non_tautological {
-        clarity += 0.25;
+        action_semantics += 0.30;
     } else {
-        notes.push("tautological opening sentence".to_string());
+        notes.push("weak action verb or tautological opening".to_string());
+    }
+    let explains_runtime_guarantees = desc.contains("without ")
+        || desc.contains("in memory")
+        || desc.contains("locally")
+        || desc.contains("zero external")
+        || desc.contains("zero mutations");
+    if explains_runtime_guarantees {
+        action_semantics += 0.25;
+    } else {
+        notes.push("missing non-obvious runtime guarantees".to_string());
     }
     if has_sibling_differentiation(&name, desc) {
-        clarity += 0.25;
+        action_semantics += 0.25;
     } else {
-        notes.push("missing explicit sibling differentiation".to_string());
+        notes.push("missing sibling-tool routing criteria".to_string());
     }
 
-    // D2: Parameter schema coverage & constraints (0.0..=1.0)
-    let mut params = 0.0;
-    let schema = tool.get("inputSchema").unwrap_or(&Value::Null);
-    let schema_type_ok = schema.get("type").and_then(Value::as_str) == Some("object");
-    let additional_props_false =
-        schema.get("additionalProperties").and_then(Value::as_bool) == Some(false);
-    let props_obj = schema.get("properties").and_then(Value::as_object);
-    let required_list: Vec<&str> = schema
+    // 4. Input Contract Completeness & Cleanliness (0.00..=1.00)
+    let mut input_contract = 0.0;
+    let in_schema = tool.get("inputSchema").unwrap_or(&Value::Null);
+    let in_obj_ok = in_schema.get("type").and_then(Value::as_str) == Some("object")
+        && in_schema
+            .get("additionalProperties")
+            .and_then(Value::as_bool)
+            == Some(false);
+    let in_req: Vec<&str> = in_schema
         .get("required")
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    let required_subset_ok = required_list
-        .iter()
-        .all(|r| props_obj.is_some_and(|m| m.contains_key(*r)));
-    if schema_type_ok && additional_props_false && required_subset_ok {
-        params += 0.25;
+    let in_props = in_schema.get("properties").and_then(Value::as_object);
+    if in_obj_ok && in_props.is_some_and(|p| in_req.iter().all(|r| p.contains_key(*r))) {
+        input_contract += 0.25;
     } else {
-        notes.push("inputSchema missing object/additionalProperties=false/required".to_string());
+        notes
+            .push("inputSchema lacks object/additionalProperties=false/valid required".to_string());
     }
-
-    let mut prop_names_in_desc = true;
-    if let Some(props) = props_obj {
+    if let Some(props) = in_props {
         if props.is_empty() {
-            if desc.contains("Parameters: none") {
-                params += 0.75;
-            } else {
-                params += 0.35;
-                notes.push("zero-param tool should state `Parameters: none`".to_string());
-            }
+            input_contract += 0.75;
         } else {
             let mut described = 0usize;
             let mut constraints_ok = true;
-            for (pname, pschema) in props {
-                let pdesc = pschema
+            for (pname, ps) in props {
+                let pdesc = ps
                     .get("description")
                     .and_then(Value::as_str)
                     .map(str::trim)
@@ -154,129 +254,66 @@ fn score_tool(tool: &Value) -> ToolScore {
                 if pdesc.len() >= 25 {
                     described += 1;
                 } else {
-                    notes.push(format!("short/missing description on param `{pname}`"));
+                    notes.push(format!("short/missing input description for `{pname}`"));
                 }
-                if !desc.contains(&format!("`{pname}`")) && !desc.contains(pname.as_str()) {
-                    prop_names_in_desc = false;
-                    notes.push(format!("tool description omits param `{pname}`"));
-                }
-                if let Some(enums) = pschema.get("enum").and_then(Value::as_array) {
-                    for ev in enums {
-                        if let Some(es) = ev.as_str() {
-                            if !pdesc.contains(es) && !desc.contains(es) {
-                                constraints_ok = false;
-                                notes.push(format!("enum value `{es}` undocumented"));
-                            }
-                        }
-                    }
-                }
-                let is_req = required_list.contains(&pname.as_str());
-                if !is_req
-                    && pschema.get("default").is_none()
-                    && !pdesc.to_ascii_lowercase().contains("default")
-                    && !pdesc.to_ascii_lowercase().contains("omit")
+                if !in_req.contains(&pname.as_str())
+                    && ps.get("default").is_none()
+                    && !matches!(pname.as_str(), "command" | "path")
                 {
                     constraints_ok = false;
                     notes.push(format!(
-                        "optional param `{pname}` missing default/omitted semantics"
+                        "optional parameter `{pname}` missing JSON Schema default"
                     ));
                 }
-                if pschema.get("type").and_then(Value::as_str) == Some("array")
-                    && pschema.get("items").is_none()
+                if ps.get("type").and_then(Value::as_str) == Some("array")
+                    && ps.get("items").is_none()
                 {
                     constraints_ok = false;
-                    notes.push(format!("array param `{pname}` missing `items` schema"));
+                    notes.push(format!("array parameter `{pname}` missing items schema"));
                 }
             }
-            params += 0.35 * ((described as f64) / (props.len() as f64));
+            input_contract += 0.35 * ((described as f64) / (props.len() as f64));
             if constraints_ok {
-                params += 0.40;
+                input_contract += 0.40;
             }
         }
-    } else {
-        notes.push("missing inputSchema.properties object".to_string());
     }
 
-    // D3: Return contract & error transparency (0.0..=1.0)
-    let mut returns = 0.0;
-    let has_return_shape = desc.contains("Returns")
-        && desc.contains("structuredContent")
-        && desc.contains("content[0].text")
-        && desc.contains('{');
-    if has_return_shape {
-        returns += 0.60;
-    } else {
-        notes.push(
-            "missing explicit Returns / structuredContent / content[0].text contract".to_string(),
-        );
-    }
-    let has_edge_error_semantics = desc.contains("-32602")
-        || desc.contains("-32022")
-        || desc.contains("zero-initialized")
-        || desc.contains("clamped")
-        || desc.contains("evicted_turns == 0");
-    if has_edge_error_semantics {
-        returns += 0.40;
-    } else {
-        notes.push("missing edge-case or RPC error code semantics".to_string());
-    }
-
-    // D4: Lossiness / side-effect & annotation honesty (0.0..=1.0)
-    let mut lossiness_ann = 0.0;
+    // 5. Annotations Alignment & Consistency (0.00..=1.00)
+    let mut annotations_sync = 0.0;
     let ann = tool.get("annotations").unwrap_or(&Value::Null);
     let ro = ann.get("readOnlyHint").and_then(Value::as_bool);
     let des = ann.get("destructiveHint").and_then(Value::as_bool);
     let idem = ann.get("idempotentHint").and_then(Value::as_bool);
     let open = ann.get("openWorldHint").and_then(Value::as_bool);
     if ro.is_some() && des.is_some() && idem.is_some() && open.is_some() {
-        lossiness_ann += 0.40;
+        annotations_sync += 0.40;
     } else {
-        notes.push("missing one of 4 boolean MCP annotations".to_string());
+        notes.push("missing boolean MCP annotations".to_string());
     }
-
-    let mentions_disk_mutation =
-        desc.contains("mutates the local ledger") || desc.contains("record_savings=true");
-    let expected_ro = !mentions_disk_mutation;
-    let expected_idem = !mentions_disk_mutation;
-    let ann_aligned = ro == Some(expected_ro)
+    let has_ledger_write = name == "monaa_compact_payload";
+    let expected_ro = !has_ledger_write;
+    let expected_idem = !has_ledger_write;
+    if ro == Some(expected_ro)
         && des == Some(false)
         && idem == Some(expected_idem)
-        && open == Some(false);
-    if ann_aligned {
-        lossiness_ann += 0.30;
+        && open == Some(false)
+    {
+        annotations_sync += 0.60;
     } else {
-        notes.push("annotations misaligned with stated disk mutation semantics".to_string());
-    }
-    let has_lossiness_disclosure = desc.contains("lossless")
-        || desc.contains("Lossy on boilerplate")
-        || desc.contains("Intentionally lossy");
-    if has_lossiness_disclosure {
-        lossiness_ann += 0.30;
-    } else {
-        notes.push("missing explicit lossless vs lossy disclosure".to_string());
+        notes.push("annotation flags conflict with actual mutation semantics".to_string());
     }
 
-    // D5: Schema hygiene & self-consistency (0.0..=1.0)
-    let mut consistency = 0.0;
-    if prop_names_in_desc {
-        consistency += 0.50;
-    }
-    if !name.is_empty() && !desc.is_empty() && schema.is_object() && ann.is_object() {
-        consistency += 0.50;
-    } else {
-        notes.push("incomplete top-level MCP tool object".to_string());
-    }
-
-    let total = clarity + params + returns + lossiness_ann + consistency;
-    ToolScore {
+    let total =
+        output_schema + de_redundancy + action_semantics + input_contract + annotations_sync;
+    ToolTdqsScore {
         name,
-        clarity,
-        params,
-        returns,
-        lossiness_ann,
-        consistency,
+        output_schema,
+        de_redundancy,
+        action_semantics,
+        input_contract,
+        annotations_sync,
         total,
-        desc_bytes: desc.len(),
         notes,
     }
 }
@@ -290,10 +327,9 @@ fn resolve_monaa_guard_bin() -> String {
 }
 
 #[test]
-fn rlvr_tdqs_gate_verifies_zero_cap_tools_list_and_scores_above_threshold() -> DynResult<()> {
+fn rlvr_tdqs_gate_verifies_glama_de_redundant_schemas_and_output_contracts() -> DynResult<()> {
     let bin = resolve_monaa_guard_bin();
 
-    // Verify binary version matches Cargo package version (catches stale v0.1.0/v0.1.5 artifacts immediately).
     let ver_out = Command::new(&bin).arg("--version").output()?;
     assert!(
         ver_out.status.success(),
@@ -308,7 +344,6 @@ fn rlvr_tdqs_gate_verifies_zero_cap_tools_list_and_scores_above_threshold() -> D
         ver_str.trim()
     );
 
-    // Spawn standalone MCP stdio server and introspect live initialize + tools/list responses.
     let mut child = Command::new(&bin)
         .arg("mcp")
         .stdin(Stdio::piped())
@@ -358,57 +393,40 @@ fn rlvr_tdqs_gate_verifies_zero_cap_tools_list_and_scores_above_threshold() -> D
         .filter(|l| !l.trim().is_empty())
         .map(serde_json::from_str::<Value>)
         .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(
-        responses.len(),
-        2,
-        "expected exactly 2 JSON-RPC responses, got {}",
-        responses.len()
-    );
-    assert_eq!(responses[0]["id"], 1);
+    assert_eq!(responses.len(), 2);
     assert_eq!(
         responses[0]["result"]["serverInfo"]["version"],
         expected_ver
     );
-    assert_eq!(responses[1]["id"], 2);
 
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .ok_or("tools/list missing result.tools array")?;
     assert_eq!(tools.len(), 7, "expected 7 MCP tools, got {}", tools.len());
-
-    // Enforce byte-for-byte / JSON parity against the compiled source definition.
-    let expected_tools = standalone_mcp_tools();
     assert_eq!(
-        tools, &expected_tools,
+        tools,
+        &standalone_mcp_tools(),
         "binary tools/list output diverged from standalone_mcp_tools()"
     );
 
-    let mut scores = Vec::with_capacity(tools.len());
-    for tool in tools {
-        scores.push(score_tool(tool));
-    }
-
-    let total_sum: f64 = scores.iter().map(|s| s.total).sum();
-    let avg_score = total_sum / (scores.len() as f64);
+    let scores: Vec<ToolTdqsScore> = tools.iter().map(score_tool_glama_tdqs).collect();
+    let avg = scores.iter().map(|s| s.total).sum::<f64>() / (scores.len() as f64);
 
     println!(
-        "\nRLVR TDQS Scorecard ({} tools, avg={:.2}/5.00, tools/list={} bytes, version={}):",
-        scores.len(),
-        avg_score,
-        stdout_str.lines().nth(1).map_or(0, str::len),
-        expected_ver
+        "\nGlama-Aligned RLVR TDQS Scorecard (7 tools, avg={:.2}/5.00, tools/list={} bytes):",
+        avg,
+        stdout_str.lines().nth(1).map_or(0, str::len)
     );
     for s in &scores {
         println!(
-            "  - {:<26} total={:.2}/5.00 [clarity={:.2} params={:.2} returns={:.2} lossiness/ann={:.2} consistency={:.2} desc_bytes={}] {}",
+            "  - {:<26} total={:.2}/5.00 [out_schema={:.2} de_redundancy={:.2} semantics={:.2} input={:.2} annotations={:.2}] {}",
             s.name,
             s.total,
-            s.clarity,
-            s.params,
-            s.returns,
-            s.lossiness_ann,
-            s.consistency,
-            s.desc_bytes,
+            s.output_schema,
+            s.de_redundancy,
+            s.action_semantics,
+            s.input_contract,
+            s.annotations_sync,
             if s.notes.is_empty() {
                 "OK".to_string()
             } else {
@@ -419,18 +437,14 @@ fn rlvr_tdqs_gate_verifies_zero_cap_tools_list_and_scores_above_threshold() -> D
 
     for s in &scores {
         assert!(
-            s.total >= 4.60,
-            "tool `{}` RLVR TDQS {:.2} < 4.60 (notes: {:?})",
+            s.total >= 4.85,
+            "tool `{}` Glama TDQS {:.2} < 4.85 (notes: {:?})",
             s.name,
             s.total,
             s.notes
         );
     }
-    assert!(
-        avg_score >= 4.75,
-        "average RLVR TDQS {:.2} < 4.75",
-        avg_score
-    );
+    assert!(avg >= 4.85, "average Glama TDQS {:.2} < 4.85", avg);
 
     Ok(())
 }

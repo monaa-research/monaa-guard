@@ -2,7 +2,7 @@
 set -eu
 
 REPO="${MONAA_GUARD_REPO:-monaa-research/monaa-guard}"
-DEFAULT_VERSION="v0.1.8"
+DEFAULT_VERSION="v0.1.9"
 INSTALL_DIR="${MONAA_GUARD_INSTALL_DIR:-$HOME/.local/bin}"
 
 resolve_latest_version() {

@@ -629,7 +629,7 @@ fn negotiate_protocol_version(params: Option<&Value>) -> &'static str {
     }
 }
 
-/// Returns full standalone MCP 2026-07-28 tool definitions exposed by `monaa-guard mcp`.
+/// Returns complete standalone MCP 2026-07-28 tool definitions (including `inputSchema`, `outputSchema`, and non-redundant `description`) exposed by `monaa-guard mcp`.
 pub fn standalone_mcp_tools() -> Vec<Value> {
     let ro_ann = json!({
         "readOnlyHint": true,
@@ -647,25 +647,53 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_check_command_safety",
             "title": "Check Command Safety",
-            "description": "Evaluates a candidate tool call (`tool_name`, optional `command`, optional `path`) locally against MONAA wire-firewall policy rules (`.env`, `id_rsa`, `.pem`, `.aws/credentials`, `/etc/shadow`, `rm -rf`, `rm -fr`, `sudo `, `mkfs`, `dd if=`, RE/MITM tools, symlink/path-traversal escapes targeting protected MONAA assets, and JSON depth > 16) without executing the command, reading file contents, making network calls, or incrementing quota counters. Choose this pre-flight gate before running risky shell or filesystem operations; use `monaa_inspect_policy` to read active rule lists and defaults instead of auditing a specific call. Parameters: `tool_name` (required non-empty string, e.g. `bash` or `read_file`), `command` (optional string shell command checked as `cmd`, omitted if unused), and `path` (optional string target file path checked for secrets and escapes, omitted if unused). Read-only and lossless (`readOnlyHint: true`, zero state mutations). Returns `{ allowed (bool), decision (`ALLOW`|`BLOCK`), rpc_code (0 or -32022), tool_name (string), latency_us (u64), reason (string) }` in both `structuredContent` and pretty JSON `content[0].text`, or JSON-RPC `-32602` if `tool_name` is missing/empty.",
+            "description": "Audits a proposed tool invocation locally against MONAA wire-firewall rules covering secret paths (`.env`, `id_rsa`, `.pem`, `.aws/credentials`, `/etc/shadow`), destructive shell operations (`rm -rf`, `rm -fr`, `sudo `, `mkfs`, `dd if=`), symlink/traversal escapes targeting protected MONAA runtime assets, RE/MITM binaries targeting MONAA assets, and deep JSON nesting (`depth > 16`). Evaluates inputs in memory without executing commands, reading target disk files, making network calls, or consuming quota, returning a concrete rule ID, matched input span, and safe remediation when blocked (`rpc_code: -32022`). Use this pre-flight gate before dispatching risky shell or file calls; use `monaa_inspect_policy` to view active rule lists or `monaa_doctor` to benchmark local wire latency.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "tool_name": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "Required non-empty string identifying the candidate tool being audited (e.g. `bash`, `read_file`, `edit_file`); scanned for restricted names/paths and echoed verbatim in `tool_name`."
+                        "description": "Candidate tool name being audited (e.g. `bash`, `read_file`, `edit_file`); scanned for prohibited names/paths and echoed in the verdict."
                     },
                     "command": {
                         "type": "string",
-                        "description": "Optional string shell command scanned before execution against dangerous command patterns (`rm -rf`, `rm -fr`, `sudo `, `mkfs`, `dd if=`), RE/MITM tools, and secret paths (omit when checking only `path`)."
+                        "description": "Shell command line to inspect for destructive operators, credential reads, and RE/MITM tools prior to execution."
                     },
                     "path": {
                         "type": "string",
-                        "description": "Optional string target path screened against secret patterns (`.env`, `id_rsa`, `.pem`, `.aws/credentials`, `/etc/shadow`) and symlink/traversal escapes without reading disk contents (omit when checking only `command`)."
+                        "description": "Target file or directory path to screen for credential filenames, lexical traversal, and symlink escapes without opening the file."
                     }
                 },
                 "required": ["tool_name"],
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "allowed": { "type": "boolean", "description": "True when the audited call passes all wire policy checks." },
+                    "decision": { "type": "string", "enum": ["ALLOW", "BLOCK"], "description": "Policy decision label matching `verdict`." },
+                    "verdict": { "type": "string", "enum": ["ALLOW", "BLOCK"], "description": "Actionable firewall verdict (`ALLOW` or `BLOCK`)." },
+                    "rpc_code": { "type": "integer", "description": "JSON-RPC compliance status (`0` on ALLOW, `-32022` on policy or self-protection block)." },
+                    "rule_id": { "type": "string", "description": "Stable policy identifier triggered (e.g. `WIRE-PATH-DOTENV-SECRET`, `WIRE-CMD-DESTRUCTIVE-RM`, or `NONE`)." },
+                    "matched_span": { "type": "string", "description": "Exact substring or token in the input that triggered the rule (`\"\"` when allowed)." },
+                    "remediation": { "type": "string", "description": "Concrete, non-generic safe alternative when blocked or proceed guidance when allowed." },
+                    "tool_name": { "type": "string", "description": "Audited tool identifier echoed from input." },
+                    "latency_us": { "type": "integer", "minimum": 1, "description": "Local evaluation duration in microseconds." },
+                    "reason": { "type": "string", "description": "Human-readable explanation of the policy outcome." }
+                },
+                "required": [
+                    "allowed",
+                    "decision",
+                    "verdict",
+                    "rpc_code",
+                    "rule_id",
+                    "matched_span",
+                    "remediation",
+                    "tool_name",
+                    "latency_us",
+                    "reason"
+                ],
                 "additionalProperties": false
             },
             "annotations": ro_ann
@@ -673,21 +701,49 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_compact_payload",
             "title": "Compact Payload",
-            "description": "Compacts verbose logs, source code, unified diffs, Cargo.lock files, minified JS/base64 blobs, JSON arrays, or scraped HTML locally in memory with deterministic structural passes while enforcing strict non-inflation (`compacted_bytes <= raw_bytes`). Choose this tool to shrink a single noisy string payload; use `monaa_evict_history` to prune older turns across a multi-turn conversation array, or `monaa_savings_report` to read cumulative totals without compacting new input. Lossy on boilerplate only: strips `node_modules/`, `target/debug/`, `target/release/`, `.git/`, `__pycache__/`, `.next/`, and `.venv/` trees, HTML scripts/styles/classes, repeated loop echoes, oversized (>20 KB) function bodies into `[body folded: lines X..Y]`, and oversized (>8 KB) JSON arrays, while preserving 100% of error/warning/traceback lines (`W`/`E`/`F`, `ERROR`, `WARN`, `FATAL`, `PANIC`, `Traceback`, `Exception`, `FAILED`), JSON structure, Python/YAML indentation, and byte-exact text when non-compactable. Parameters: `payload` (required string to compact) and `record_savings` (optional boolean, default `false`: side-effect-free when `false`/omitted; when `true` and `raw_bytes > 0`, persists delta counters to the local disk ledger at `MONAA_GUARD_SAVINGS_PATH` or `~/.monaa-guard/savings.json`). Because `record_savings: true` mutates the local ledger on disk, `annotations` declare `readOnlyHint: false` and `idempotentHint: false` (`destructiveHint: false`, `openWorldHint: false`). Returns unescaped compacted text in `content[0].text` (`isError: false`) plus `{ raw_bytes, compacted_bytes, bytes_saved, tokens_saved, bloat_lines_stripped, loop_echoes_collapsed }` in `_meta` and `structuredContent` (plus `_meta._monaa_hint` when `MONAA_OUTPUT_MODE=terse|ultra`), or JSON-RPC `-32602` if `payload` is missing/non-string.",
+            "description": "Compacts noisy terminal output, compiler logs, source code, unified diffs, Cargo.lock manifests, minified JS/base64 blobs, large JSON arrays, or scraped HTML locally with zero external network calls, guaranteeing non-inflation (`compacted_bytes <= original_bytes`). Strips ANSI CSI/OSC/progress escapes, `node_modules/` and `target/` directory trees, repetitive build boilerplate (`Compiling`, `Checking`, `Downloading`, passing `test ... ok` lines), HTML scripts/styles, and repeated log lines while preserving every compiler error (`error[E...]`), panic, stack frame, `file:line:col` span, failing test name, protected severity (`W`/`E`/`F`), JSON structure, Python/YAML indentation, and byte-exact text for clean short inputs. Executes strictly in memory by default, or updates the local disk ledger (`MONAA_GUARD_SAVINGS_PATH` or `~/.monaa-guard/savings.json`) only when persistence is requested. Choose this single-payload compressor for noisy tool outputs; choose `monaa_evict_history` for multi-turn transcripts or `monaa_savings_report` for cumulative historical savings.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "payload": {
                         "type": "string",
-                        "description": "Required string containing the raw log, source file, diff, Cargo.lock, JSON, or HTML payload to compact; non-compactable inputs are returned byte-identical (`compacted_bytes <= raw_bytes`)."
+                        "description": "Raw text, build log, source code, diff, lockfile, JSON, or HTML string to compact in place."
                     },
                     "record_savings": {
                         "type": "boolean",
                         "default": false,
-                        "description": "Optional boolean (default `false`) controlling local disk persistence: `false` keeps execution strictly in memory with zero disk writes; `true` increments cumulative ledger totals on disk (`MONAA_GUARD_SAVINGS_PATH` or `~/.monaa-guard/savings.json`) whenever `raw_bytes > 0`."
+                        "description": "When enabled on non-empty input, appends delta metrics to the host disk savings ledger; otherwise leaves disk state untouched."
                     }
                 },
                 "required": ["payload"],
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "original_bytes": { "type": "integer", "minimum": 0, "description": "Byte length of the input payload before compaction." },
+                    "compacted_bytes": { "type": "integer", "minimum": 0, "description": "Byte length of the compacted text (`<= original_bytes`)." },
+                    "saved_bytes": { "type": "integer", "minimum": 0, "description": "Bytes eliminated (`original_bytes - compacted_bytes`)." },
+                    "compression_ratio": { "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Fraction of bytes saved (`saved_bytes / original_bytes`, `0.0` if empty)." },
+                    "preserved_anchors_count": { "type": "integer", "minimum": 0, "description": "Count of retained diagnostic anchor lines (`error[E...]`, stack frames, `file:line:col` spans, failing tests, `W/E/F`)." },
+                    "raw_bytes": { "type": "integer", "minimum": 0, "description": "Alias of `original_bytes` preserved for ledger compatibility." },
+                    "bytes_saved": { "type": "integer", "minimum": 0, "description": "Alias of `saved_bytes` preserved for ledger compatibility." },
+                    "tokens_saved": { "type": "integer", "minimum": 0, "description": "Estimated token reduction (`ceil(saved_bytes / 4)`)." },
+                    "bloat_lines_stripped": { "type": "integer", "minimum": 0, "description": "Number of dependency/build/HTML bloat items removed." },
+                    "loop_echoes_collapsed": { "type": "integer", "minimum": 0, "description": "Number of repeated log lines, AST bodies, or minified blobs collapsed." }
+                },
+                "required": [
+                    "original_bytes",
+                    "compacted_bytes",
+                    "saved_bytes",
+                    "compression_ratio",
+                    "preserved_anchors_count",
+                    "raw_bytes",
+                    "bytes_saved",
+                    "tokens_saved",
+                    "bloat_lines_stripped",
+                    "loop_echoes_collapsed"
+                ],
                 "additionalProperties": false
             },
             "annotations": rw_ledger_ann
@@ -695,10 +751,54 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_savings_report",
             "title": "Savings Report",
-            "description": "Retrieves cumulative local compaction totals, verified WORM wire-delta rollup counters, effective quota multiplier, estimated cached/uncached USD savings, and a rendered terminal card from the host ledger (`MONAA_GUARD_SAVINGS_PATH` or `~/.monaa-guard/savings.json`) and WORM shard store (`~/.monaa-guard/shards`). Choose this read-only telemetry tool to inspect historical ROI and token savings; use `monaa_compact_payload` to compact a new payload, `monaa_inspect_policy` to read active firewall/allowlist configuration rules, or `monaa_doctor` to benchmark live policy latency and key custody. Parameters: none (empty object `properties: {}`, `additionalProperties: false`). Strictly read-only, lossless, and side-effect-free (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Returns JSON `{ savings_path, responses_compacted, total_raw_bytes, total_compacted_bytes, total_bytes_saved, total_tokens_saved, total_bloat_lines_stripped, total_loop_echoes_collapsed, direct_saved_tokens, replay_saved_tokens, total_session_saved_tokens, effective_quota_multiplier, api_cost_avoided_cached_usd, api_cost_avoided_uncached_usd, reduction_percent, local_usd_display, cloud_extra_usd_display, terminal_card }` in `structuredContent` and pretty JSON `content[0].text` (zero-initialized defaults if no ledger exists yet).",
+            "description": "Reads cumulative token-compaction metrics, verified WORM wire-delta shard rollups, effective quota multiplier, estimated cached/uncached USD cost avoided, and an ASCII receipt card directly from the host ledger (`MONAA_GUARD_SAVINGS_PATH` or `~/.monaa-guard/savings.json`) and shard directory (`~/.monaa-guard/shards`). Performs zero compaction and zero mutations, returning zeroed counters when no prior savings exist on disk. Choose this telemetry viewer to inspect historical savings across sessions; choose `monaa_compact_payload` to compress a new payload, `monaa_inspect_policy` for static rule configuration, or `monaa_doctor` for live wire latency benchmarking.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "savings_path": { "type": "string", "description": "Resolved filesystem path to the local `savings.json` ledger." },
+                    "responses_compacted": { "type": "integer", "minimum": 0, "description": "Total recorded compaction events in the ledger." },
+                    "total_raw_bytes": { "type": "integer", "minimum": 0, "description": "Cumulative input bytes processed prior to compaction." },
+                    "total_compacted_bytes": { "type": "integer", "minimum": 0, "description": "Cumulative output bytes emitted after compaction." },
+                    "total_bytes_saved": { "type": "integer", "minimum": 0, "description": "Cumulative bytes eliminated across recorded calls." },
+                    "total_tokens_saved": { "type": "integer", "minimum": 0, "description": "Cumulative direct tokens saved in the ledger." },
+                    "total_bloat_lines_stripped": { "type": "integer", "minimum": 0, "description": "Cumulative directory/build/HTML bloat items removed." },
+                    "total_loop_echoes_collapsed": { "type": "integer", "minimum": 0, "description": "Cumulative duplicate log echoes and AST folds recorded." },
+                    "direct_saved_tokens": { "type": "integer", "minimum": 0, "description": "Direct per-response tokens eliminated across active WORM shards or ledger." },
+                    "replay_saved_tokens": { "type": "integer", "minimum": 0, "description": "Multi-turn context replay tokens avoided across verified proxy shards." },
+                    "total_session_saved_tokens": { "type": "integer", "minimum": 0, "description": "Combined direct and replay tokens saved across sessions." },
+                    "effective_quota_multiplier": { "type": "number", "minimum": 1.0, "description": "Effective context/quota headroom multiplier achieved (`raw / compacted`, `>= 1.0`)." },
+                    "api_cost_avoided_cached_usd": { "type": "number", "minimum": 0.0, "description": "Lower-bound API spend avoided using cached token pricing (USD)." },
+                    "api_cost_avoided_uncached_usd": { "type": "number", "minimum": 0.0, "description": "Upper-bound API spend avoided at uncached token pricing (USD)." },
+                    "reduction_percent": { "type": "integer", "minimum": 0, "description": "Whole-percentage payload reduction reported from the ledger." },
+                    "local_usd_display": { "type": "string", "description": "Formatted USD savings estimate for local-only compaction." },
+                    "cloud_extra_usd_display": { "type": "string", "description": "Formatted incremental USD savings available via KV alignment." },
+                    "terminal_card": { "type": "string", "description": "Pre-formatted ASCII receipt summary card matching `monaa-guard savings`." }
+                },
+                "required": [
+                    "savings_path",
+                    "responses_compacted",
+                    "total_raw_bytes",
+                    "total_compacted_bytes",
+                    "total_bytes_saved",
+                    "total_tokens_saved",
+                    "total_bloat_lines_stripped",
+                    "total_loop_echoes_collapsed",
+                    "direct_saved_tokens",
+                    "replay_saved_tokens",
+                    "total_session_saved_tokens",
+                    "effective_quota_multiplier",
+                    "api_cost_avoided_cached_usd",
+                    "api_cost_avoided_uncached_usd",
+                    "reduction_percent",
+                    "local_usd_display",
+                    "cloud_extra_usd_display",
+                    "terminal_card"
+                ],
                 "additionalProperties": false
             },
             "annotations": ro_ann
@@ -706,7 +806,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_doctor",
             "title": "Wire Latency & Custody Audit",
-            "description": "Benchmarks local wire-firewall inspection latency (`p50_latency_us`, `p99_latency_us`) over a synthetic in-memory loop (`validate_origin`, `evaluate_local_wire`, `hash_args_metadata`) and audits 100% local BYOK LLM key custody without reading user secrets, writing files, or calling external servers. Choose this health diagnostic to verify sub-50 us overhead, zero outbound key transmission, and active cloud shim URL; use `monaa_inspect_policy` to view exact blocked patterns and origin allowlists, or `monaa_savings_report` for byte/token/USD savings. Parameters: `iterations` (optional integer, default `1000`, server-clamped to `100..=10000`) controlling benchmark sample count. Strictly read-only and lossless (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Returns JSON `{ p50_latency_us (u64), p99_latency_us (u64), byok_key_custody_local_only (bool), outbound_llm_keys_transmitted (u64, always 0), metadata_only_cloud_shim (bool), cloud_endpoint (string), mode_summary (string) }` in both `structuredContent` and pretty JSON `content[0].text`.",
+            "description": "Benchmarks local wire-firewall inspection overhead (`p50` and `p99` microseconds) across a synthetic in-memory validation loop and confirms zero outbound LLM API key transmission without making network connections, writing disk files, or reading user secrets. Clamps out-of-range sample counts cleanly into `[100, 10000]` before timing `validate_origin`, `evaluate_local_wire`, and `hash_args_metadata`. Choose this runtime health check to verify sub-50 us shield performance and BYOK key custody; use `monaa_inspect_policy` to view exact blocked rules or `monaa_savings_report` for token savings.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -715,9 +815,31 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                         "minimum": 100,
                         "maximum": 10000,
                         "default": 1000,
-                        "description": "Optional integer benchmark sample count (default `1000`); any value outside `100..=10000` is deterministically clamped server-side to `[100, 10000]` before computing `p50_latency_us` and `p99_latency_us`."
+                        "description": "Number of synthetic in-memory wire checks to time; server-clamped into `100..=10000`."
                     }
                 },
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "p50_latency_us": { "type": "integer", "minimum": 1, "description": "Median local wire policy evaluation latency in microseconds." },
+                    "p99_latency_us": { "type": "integer", "minimum": 1, "description": "99th-percentile local wire policy evaluation latency in microseconds." },
+                    "byok_key_custody_local_only": { "type": "boolean", "description": "Guarantees BYOK API credentials never leave the local host." },
+                    "outbound_llm_keys_transmitted": { "type": "integer", "minimum": 0, "description": "Count of LLM keys transmitted externally (always `0`)." },
+                    "metadata_only_cloud_shim": { "type": "boolean", "description": "True when cloud checks transmit hashes/metadata only." },
+                    "cloud_endpoint": { "type": "string", "description": "Configured cloud shim base URL (unused during local-only checks)." },
+                    "mode_summary": { "type": "string", "description": "Concise summary of local compactor and wire-shield operating mode." }
+                },
+                "required": [
+                    "p50_latency_us",
+                    "p99_latency_us",
+                    "byok_key_custody_local_only",
+                    "outbound_llm_keys_transmitted",
+                    "metadata_only_cloud_shim",
+                    "cloud_endpoint",
+                    "mode_summary"
+                ],
                 "additionalProperties": false
             },
             "annotations": ro_ann
@@ -725,7 +847,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_inspect_policy",
             "title": "Inspect Wire Policy",
-            "description": "Inspects active static MONAA Guard rules loaded from `./monaa-guard.toml` (when present) or built-in defaults, exposing blocked path/command patterns, RPC error codes (`-32020`..`-32023`), self-protection status, origin allowlists, daily call-cap mode, compactor categories, and ledger summary (`savings_ledger_path`, `responses_compacted`). Choose this read-only configuration viewer to examine policy rules; use `monaa_check_command_safety` to test one concrete command or path against these rules, `monaa_doctor` for latency and key custody verification, or `monaa_savings_report` for full byte/token/USD telemetry. Parameters: `section` (optional string enum, default `\"all\"`): `\"all\"` returns all three sub-objects (`firewall`, `allowlist`, `compactor`); `\"firewall\"` returns blocked patterns, `-32020`..`-32023` code map, and self-protection; `\"allowlist\"` returns allowed origins and daily cap settings; `\"compactor\"` returns compactor flags, bloat categories, and ledger counts. Strictly read-only and lossless (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Returns `{ section, policy_source (`monaa-guard.toml`|`built_in_defaults`), byok_key_custody_local_only, outbound_llm_keys_transmitted, ...requested sections }` in `structuredContent` and `content[0].text`, or JSON-RPC `-32602` on non-string/invalid `section`.",
+            "description": "Inspects active static policy rules loaded from `./monaa-guard.toml` or built-in defaults, exposing blocked path/command patterns, RPC error codes (`-32020`..`-32023`), self-protection status, origin allowlists, call-cap settings, compactor categories, and ledger path metadata without mutating host state. Validates `section` strictly and rejects unknown slices with JSON-RPC `-32602`. Choose this configuration viewer to audit active rules; use `monaa_check_command_safety` to test a concrete command or path against those rules, `monaa_doctor` for latency/custody diagnostics, or `monaa_savings_report` for full byte/USD totals.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -733,9 +855,37 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                         "type": "string",
                         "enum": ["all", "firewall", "allowlist", "compactor"],
                         "default": "all",
-                        "description": "Optional string enum (default `\"all\"`) choosing the returned policy slice: `\"all\"` includes `firewall`, `allowlist`, and `compactor`; `\"firewall\"` returns blocked path/command patterns, `-32020`..`-32023` RPC codes, and `self_protection_enabled`; `\"allowlist\"` returns `allowed_origins`, `free_daily_call_cap_mode`, and `free_daily_call_cap`; `\"compactor\"` returns enabled flags, `bloat_categories`, `savings_ledger_path`, and `responses_compacted`."
+                        "description": "Policy subset to include alongside core custody metadata (`firewall`, `allowlist`, `compactor`, or `all`)."
                     }
                 },
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "section": { "type": "string", "enum": ["all", "firewall", "allowlist", "compactor"], "description": "Requested policy slice echoed from input." },
+                    "policy_source": { "type": "string", "description": "Configuration origin (`monaa-guard.toml` or `built_in_defaults`)." },
+                    "byok_key_custody_local_only": { "type": "boolean", "description": "Confirms local-only BYOK key custody." },
+                    "outbound_llm_keys_transmitted": { "type": "integer", "minimum": 0, "description": "Count of outbound LLM keys transmitted (`0`)." },
+                    "firewall": {
+                        "type": "object",
+                        "description": "Active secret-path patterns, dangerous command patterns, JSON-RPC error code map, and self-protection flag (present for `all` or `firewall`)."
+                    },
+                    "allowlist": {
+                        "type": "object",
+                        "description": "Origin allowlist and daily call-cap configuration (present for `all` or `allowlist`)."
+                    },
+                    "compactor": {
+                        "type": "object",
+                        "description": "Compactor flags, stripped bloat categories, and ledger summary (present for `all` or `compactor`)."
+                    }
+                },
+                "required": [
+                    "section",
+                    "policy_source",
+                    "byok_key_custody_local_only",
+                    "outbound_llm_keys_transmitted"
+                ],
                 "additionalProperties": false
             },
             "annotations": ro_ann
@@ -743,33 +893,44 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_route_effort",
             "title": "Route Effort Tier",
-            "description": "Classifies task reasoning effort deterministically in `<10 us` using an O(1) <=1024-byte UTF-8 prefix scan of `prompt` paired with `payload_tokens`, `error_lines`, and `security_triggered`. Choose this stateless pre-dispatch router when deciding model tier and output-token ceiling; use `monaa_check_command_safety` to audit commands/paths for policy violations, or `monaa_compact_payload` / `monaa_evict_history` to compress context. Strictly read-only and lossless (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Decision rules: selects `\"high\"` (`frontier-reasoning`, `max_output_tokens: 4096`) when `security_triggered == true`, `error_lines >= 5`, `payload_tokens >= 8000`, or the <=1024-byte prefix matches high-complexity keywords (`architect`, `security`, `audit`, `race condition`, `deadlock`, `concurrency`, `refactor`, `migrate`, `design`, `root cause`, `exploit`, `vulnerability`, `consensus`, `distributed`, `cryptograph`, `debug`); selects `\"low\"` (`fast-mini`, `max_output_tokens: 512`) only when `error_lines == 0`, `payload_tokens <= 1000`, zero medium keywords (`implement`, `fix`, `write`, `build`, `test`, `patch`, `edit`, `explain`, `compare`, `review`, `optimi`, `add `) match, and prompt is short (`<= 160` bytes with trivial keyword or `<= 80` bytes); otherwise selects `\"medium\"` (`balanced-sonnet`, `max_output_tokens: 1536`). Parameters: `prompt` (required string), `payload_tokens` (optional integer >= 0, default `0`), `error_lines` (optional integer >= 0, default `0`), `security_triggered` (optional boolean, default `false`). Returns `{ tier, suggested_model_class, max_output_tokens, reason }` in `structuredContent` and `content[0].text`, or JSON-RPC `-32602` if `prompt` is missing/non-string.",
+            "description": "Classifies task reasoning effort locally in memory in `<10 us` with zero model/network calls or state mutations, using an O(1) <=1024-byte UTF-8 prefix scan paired with payload size, error density, and security escalation signals. Escalates to `high` (`frontier-reasoning`, `4096` max tokens) on security triggers, `error_lines >= 5`, `payload_tokens >= 8000`, or high-complexity keywords (`architect`, `security`, `audit`, `deadlock`, `concurrency`, `refactor`, `exploit`, `distributed`); routes trivial short lookups (`error_lines == 0`, `payload_tokens <= 1000`, no implementation verbs) to `low` (`fast-mini`, `512`); routes standard edits/fixes/reviews to `medium` (`balanced-sonnet`, `1536`). Use before selecting a model tier; use `monaa_compact_payload` or `monaa_evict_history` to shrink context first.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "prompt": {
                         "type": "string",
-                        "description": "Required string containing the prompt or task summary; only the first <=1024 bytes on a valid UTF-8 boundary are scanned to guarantee sub-10 us O(1) classification."
+                        "description": "Task prompt or summary whose <=1024-byte prefix is scanned case-insensitively for complexity cues."
                     },
                     "payload_tokens": {
                         "type": "integer",
                         "minimum": 0,
                         "default": 0,
-                        "description": "Optional non-negative integer (default `0`) estimating attached context tokens; values `>= 8000` force `\"high\"` tier and values `> 1000` disqualify `\"low\"` tier."
+                        "description": "Estimated context token count; `>= 8000` forces `high` while `> 1000` prevents `low`."
                     },
                     "error_lines": {
                         "type": "integer",
                         "minimum": 0,
                         "default": 0,
-                        "description": "Optional non-negative integer (default `0`) counting error or traceback lines; values `>= 5` force `\"high\"` tier and values `> 0` disqualify `\"low\"` tier."
+                        "description": "Count of error or traceback lines in context; `>= 5` forces `high` while `> 0` prevents `low`."
                     },
                     "security_triggered": {
                         "type": "boolean",
                         "default": false,
-                        "description": "Optional boolean (default `false`); setting `true` overrides all other signals and immediately routes to `\"high\"` (`\"frontier-reasoning\"`, `4096` max output tokens)."
+                        "description": "Escalates immediately to `high` when upstream/wire security rules flagged the session."
                     }
                 },
                 "required": ["prompt"],
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "tier": { "type": "string", "enum": ["low", "medium", "high"], "description": "Selected reasoning effort tier." },
+                    "suggested_model_class": { "type": "string", "enum": ["fast-mini", "balanced-sonnet", "frontier-reasoning"], "description": "Recommended model class matched to `tier`." },
+                    "max_output_tokens": { "type": "integer", "minimum": 512, "description": "Recommended output token cap (`512`, `1536`, or `4096`)." },
+                    "reason": { "type": "string", "description": "Deterministic classification rationale citing matched trigger or metrics." }
+                },
+                "required": ["tier", "suggested_model_class", "max_output_tokens", "reason"],
                 "additionalProperties": false
             },
             "annotations": ro_ann
@@ -777,34 +938,20 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_evict_history",
             "title": "Evict Session History",
-            "description": "Evicts oldest stale middle turns deterministically from a structured conversation array (`turns`) until estimated tokens (`sum(ceil(content.len / 4))`) are `<= max_tokens` (or no further reduction is possible). Choose this multi-turn history pruner to trim oversized chat transcripts; use `monaa_compact_payload` when compressing a single raw text/code/log string, or `monaa_route_effort` to select model effort. Pure stateless transform (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`) that mutates zero session files or disk stores and returns the pruned list in-band. Intentionally lossy on stale middle turns only: contiguous evicted spans collapse into single synthetic `system` stub turns (`[evicted N stale turns; M tokens reclaimed]`), while 100% of `role == \"system\"`, `is_pinned == true`, `has_error == true`, prior eviction stubs, error/security-signaled turns (`W/`/`E/`/`F/` prefixes, `-32020`..`-32023`, `SelfProtectionBlock`, `BLOCKED`, or protected error/warning lines), and the last `keep_recent` turns are preserved verbatim (returns `evicted_turns == 0` when already within budget or all turns are protected). Parameters: `turns` (required array of `{ role, content, is_pinned?, has_error? }` objects), `max_tokens` (required integer `>= 1`), and `keep_recent` (optional integer `>= 0`, default `4`). Returns `{ turns, evicted_turns, tokens_before, tokens_after, tokens_saved }` in `structuredContent` and pretty JSON `content[0].text`, or JSON-RPC `-32602` on malformed `turns` or `max_tokens < 1`.",
+            "description": "Prunes oldest superseded middle turns deterministically from a conversation transcript in memory until estimated tokens (`ceil(bytes / 4)`) fit within budget, collapsing contiguous evicted spans into consolidated system stubs (`[evicted N stale turns; M tokens reclaimed]`). Preserves 100% of `system` instructions, pinned turns, unresolved error/security turns (`has_error`, `W/E/F`, `-3202x`, `error[E`, `panicked at`, `Traceback`, `SelfProtectionBlock`), active file path references shared with recent/pinned/error turns, prior stubs, and trailing recent turns without mutating any disk session store, returning `evicted_turns == 0` when already within budget or fully protected. Choose this stateless transcript pruner for conversation arrays; choose `monaa_compact_payload` to compact a single verbose string payload.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "turns": {
                         "type": "array",
-                        "description": "Required ordered array of conversation turn objects `{ role (string), content (string), is_pinned (optional bool, default false), has_error (optional bool, default false) }` inspected for staleness and error/security preservation.",
+                        "description": "Chronological conversation turns audited for staleness, unresolved errors, and active workspace path references.",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "role": {
-                                    "type": "string",
-                                    "description": "Required turn role identifier (e.g. `system`, `user`, `assistant`); `system` turns (case-insensitive) are preserved permanently."
-                                },
-                                "content": {
-                                    "type": "string",
-                                    "description": "Required turn body string counted at `ceil(bytes / 4)` tokens and scanned for `W`/`E`/`F` severity prefixes, `-32020`..`-32023`, and protected error/warning signals."
-                                },
-                                "is_pinned": {
-                                    "type": "boolean",
-                                    "default": false,
-                                    "description": "Optional boolean (default `false`); setting `true` pins this turn permanently so it is never evicted."
-                                },
-                                "has_error": {
-                                    "type": "boolean",
-                                    "default": false,
-                                    "description": "Optional boolean (default `false`); setting `true` marks this turn as error-bearing so it is preserved verbatim."
-                                }
+                                "role": { "type": "string", "description": "Turn author role (`system`, `user`, or `assistant`); `system` turns remain permanently." },
+                                "content": { "type": "string", "description": "Turn body measured at `ceil(bytes / 4)` tokens and inspected for error signals and file paths." },
+                                "is_pinned": { "type": "boolean", "default": false, "description": "Pins this turn permanently against eviction regardless of budget." },
+                                "has_error": { "type": "boolean", "default": false, "description": "Marks an unresolved error turn so it is retained verbatim." }
                             },
                             "required": ["role", "content"]
                         }
@@ -812,16 +959,51 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                     "max_tokens": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Required positive integer (`>= 1`) target token budget enforced by evicting oldest unprotected middle turns."
+                        "description": "Target maximum estimated token budget enforced across remaining turns."
                     },
                     "keep_recent": {
                         "type": "integer",
                         "minimum": 0,
                         "default": 4,
-                        "description": "Optional non-negative integer (default `4`) setting how many trailing turns at the end of `turns` remain verbatim regardless of budget."
+                        "description": "Number of trailing turns locked verbatim at the tail of the transcript."
                     }
                 },
                 "required": ["turns", "max_tokens"],
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "turns": {
+                        "type": "array",
+                        "description": "Compacted chronological turn list with contiguous evicted spans replaced by consolidated stubs.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "role": { "type": "string" },
+                                "content": { "type": "string" },
+                                "is_pinned": { "type": "boolean" },
+                                "has_error": { "type": "boolean" }
+                            },
+                            "required": ["role", "content", "is_pinned", "has_error"]
+                        }
+                    },
+                    "evicted_turns": { "type": "integer", "minimum": 0, "description": "Number of superseded input turns removed." },
+                    "retained_turns": { "type": "integer", "minimum": 0, "description": "Number of original input turns kept (`input_turns - evicted_turns`)." },
+                    "tokens_before": { "type": "integer", "minimum": 0, "description": "Total estimated tokens across the original input turns." },
+                    "tokens_after": { "type": "integer", "minimum": 0, "description": "Total estimated tokens across the returned turns." },
+                    "tokens_saved": { "type": "integer", "minimum": 0, "description": "Net estimated tokens reclaimed (`tokens_before - tokens_after`)." },
+                    "rationale": { "type": "string", "description": "Deterministic summary explaining evicted vs. preserved turn counts and active invariants." }
+                },
+                "required": [
+                    "turns",
+                    "evicted_turns",
+                    "retained_turns",
+                    "tokens_before",
+                    "tokens_after",
+                    "tokens_saved",
+                    "rationale"
+                ],
                 "additionalProperties": false
             },
             "annotations": ro_ann
@@ -870,42 +1052,28 @@ fn call_check_command_safety(wire_guard: &mut LocalWireGuard, id: Value, args: &
         );
     };
 
-    let mut check_args = Map::new();
-    if let Some(cmd) = args.get("command").and_then(Value::as_str) {
-        check_args.insert("cmd".to_string(), Value::String(cmd.to_string()));
-    }
-    if let Some(path) = args.get("path").and_then(Value::as_str) {
-        check_args.insert("path".to_string(), Value::String(path.to_string()));
-    }
-    let args_val = Value::Object(check_args);
+    let cmd_opt = args.get("command").and_then(Value::as_str);
+    let path_opt = args.get("path").and_then(Value::as_str);
 
     let start = Instant::now();
-    let check_res = wire_guard
-        .scan_params_self_protection(&args_val, 0)
-        .and_then(|()| wire_guard.evaluate_local_wire(now_epoch_ms(), tool_name, &args_val, false));
+    let finding = wire_guard.audit_command_safety(now_epoch_ms(), tool_name, cmd_opt, path_opt);
     let latency_us = u64::try_from(start.elapsed().as_nanos())
         .unwrap_or(u64::MAX)
         .div_ceil(1_000)
         .max(1);
 
-    let payload = match check_res {
-        Ok(()) => json!({
-            "allowed": true,
-            "decision": "ALLOW",
-            "rpc_code": 0,
-            "tool_name": tool_name,
-            "latency_us": latency_us,
-            "reason": "Passed local MONAA wire policy checks."
-        }),
-        Err(err) => json!({
-            "allowed": false,
-            "decision": "BLOCK",
-            "rpc_code": err.rpc_code(),
-            "tool_name": tool_name,
-            "latency_us": latency_us,
-            "reason": err.to_string()
-        }),
-    };
+    let payload = json!({
+        "allowed": finding.allowed,
+        "decision": finding.verdict,
+        "verdict": finding.verdict,
+        "rpc_code": finding.rpc_code,
+        "rule_id": finding.rule_id,
+        "matched_span": finding.matched_span,
+        "remediation": finding.remediation,
+        "tool_name": tool_name,
+        "latency_us": latency_us,
+        "reason": finding.reason
+    });
     tool_ok(id, payload)
 }
 
@@ -924,9 +1092,19 @@ fn call_compact_payload(id: Value, args: &Value) -> Value {
         let _ = record_local_savings(&path, &metrics, now_epoch_ms());
     }
 
+    let compression_ratio = if metrics.raw_bytes == 0 {
+        0.0
+    } else {
+        (((metrics.bytes_saved as f64) / (metrics.raw_bytes as f64)) * 10_000.0).round() / 10_000.0
+    };
+
     let meta = json!({
-        "raw_bytes": metrics.raw_bytes,
+        "original_bytes": metrics.raw_bytes,
         "compacted_bytes": metrics.compacted_bytes,
+        "saved_bytes": metrics.bytes_saved,
+        "compression_ratio": compression_ratio,
+        "preserved_anchors_count": metrics.preserved_anchors_count,
+        "raw_bytes": metrics.raw_bytes,
         "bytes_saved": metrics.bytes_saved,
         "tokens_saved": metrics.tokens_saved,
         "bloat_lines_stripped": metrics.bloat_lines_stripped,
@@ -1319,6 +1497,17 @@ mod tests {
                     .map(str::trim)
                     .unwrap_or("");
                 assert!(desc.len() >= 140, "tool description too short: {tool}");
+                for hint_key in [
+                    "readOnlyHint",
+                    "destructiveHint",
+                    "idempotentHint",
+                    "openWorldHint",
+                ] {
+                    assert!(
+                        !desc.contains(hint_key),
+                        "description for {tool_name} must not redundantly repeat {hint_key}"
+                    );
+                }
                 if let Some(props) = tool
                     .pointer("/inputSchema/properties")
                     .and_then(Value::as_object)
@@ -1334,6 +1523,20 @@ mod tests {
                             "parameter description missing/short for {prop_name} on {tool}"
                         );
                     }
+                }
+                let out_schema = tool.get("outputSchema");
+                assert!(
+                    out_schema.is_some_and(Value::is_object),
+                    "missing outputSchema on tool: {tool_name}"
+                );
+                if let Some(os) = out_schema {
+                    assert_eq!(os.get("type").and_then(Value::as_str), Some("object"));
+                    assert_eq!(
+                        os.get("additionalProperties").and_then(Value::as_bool),
+                        Some(false)
+                    );
+                    assert!(os.get("required").is_some_and(Value::is_array));
+                    assert!(os.get("properties").is_some_and(Value::is_object));
                 }
                 let ann = tool.get("annotations");
                 assert!(ann.is_some(), "missing annotations on tool: {tool}");

@@ -104,6 +104,105 @@ pub struct LocalWireGuard {
     pub max_seen_utc_ms: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SafetyAuditFinding {
+    pub verdict: &'static str,
+    pub allowed: bool,
+    pub rpc_code: i64,
+    pub rule_id: String,
+    pub matched_span: String,
+    pub remediation: String,
+    pub reason: String,
+}
+
+fn find_case_insensitive_span(haystack: &str, needle: &str) -> Option<String> {
+    if needle.is_empty() {
+        return None;
+    }
+    let lower_hay = haystack.to_ascii_lowercase();
+    let lower_ndl = needle.to_ascii_lowercase();
+    lower_hay
+        .find(&lower_ndl)
+        .and_then(|pos| haystack.get(pos..pos + needle.len()))
+        .map(ToOwned::to_owned)
+}
+
+fn classify_command_rule(pat: &str) -> (&'static str, &'static str) {
+    match pat.to_ascii_lowercase().as_str() {
+        "rm -rf" | "rm -fr" => (
+            "WIRE-CMD-DESTRUCTIVE-RM",
+            "List targets cleanly with `ls` and remove specific non-essential files or use trash/mktemp sandbox cleanup instead of recursive force deletion (`rm -rf`).",
+        ),
+        "sudo " => (
+            "WIRE-CMD-PRIVILEGE-SUDO",
+            "Execute inside an unprivileged user workspace without `sudo` privilege escalation.",
+        ),
+        "mkfs" => (
+            "WIRE-CMD-DISK-MKFS",
+            "Do not format block devices from agent tools; operate strictly on file-level scratch artifacts.",
+        ),
+        "dd if=" => (
+            "WIRE-CMD-RAW-DD",
+            "Avoid raw block/device copies with `dd`; use safe file-scoped read/write utilities instead.",
+        ),
+        _ => (
+            "WIRE-CMD-POLICY-PATTERN",
+            "Remove or rewrite the flagged shell operator so the command conforms to local MONAA wire policy.",
+        ),
+    }
+}
+
+fn classify_path_rule(pat: &str) -> (&'static str, &'static str) {
+    match pat.to_ascii_lowercase().as_str() {
+        ".env" => (
+            "WIRE-PATH-DOTENV-SECRET",
+            "Do not inspect or transmit `.env` secret files; check an anonymized schema template such as `.env.example` or reference explicit environment variable names.",
+        ),
+        "id_rsa" => (
+            "WIRE-PATH-SSH-PRIVATE-KEY",
+            "Never expose SSH private keys (`id_rsa`); inspect public keys (`*.pub`) or SSH config aliases without reading private key material.",
+        ),
+        ".pem" => (
+            "WIRE-PATH-TLS-PRIVATE-PEM",
+            "Do not read private `.pem` certificates or keys; inspect certificate subject/expiry metadata externally without passing `.pem` file paths.",
+        ),
+        ".aws/credentials" => (
+            "WIRE-PATH-AWS-CREDENTIALS",
+            "Do not read `~/.aws/credentials`; validate caller identity with scoped STS queries (`aws sts get-caller-identity`) or read non-secret config profiles.",
+        ),
+        "/etc/shadow" => (
+            "WIRE-PATH-ETC-SHADOW",
+            "System password hashes (`/etc/shadow`) are off-limits; restrict file inspection to project workspace files.",
+        ),
+        _ => (
+            "WIRE-PATH-SECRET-PATTERN",
+            "Replace this protected credential/config path with a non-secret workspace path before invoking file tools.",
+        ),
+    }
+}
+
+fn matching_re_tool_span(raw: &str) -> Option<String> {
+    for raw_tok in raw.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                ';' | '|' | '&' | '(' | ')' | '"' | '\'' | '=' | '<' | '>' | ','
+            )
+    }) {
+        let base = raw_tok
+            .trim()
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(".exe");
+        let lower_base = base.to_ascii_lowercase();
+        if RE_TOOLS.contains(&lower_base.as_str()) {
+            return Some(raw_tok.trim().to_string());
+        }
+    }
+    None
+}
+
 impl LocalWireGuard {
     fn read_record(path: &Path) -> Option<DailyUsageRecord> {
         fs::read_to_string(path)
@@ -198,6 +297,138 @@ impl LocalWireGuard {
         }
 
         Ok(())
+    }
+
+    /// Runs local command/path firewall checks without mutating quotas and returns rich `ALLOW`/`BLOCK` findings (`rule_id`, `matched_span`, `remediation`).
+    pub fn audit_command_safety(
+        &mut self,
+        now_ms: u64,
+        tool_name: &str,
+        command: Option<&str>,
+        path: Option<&str>,
+    ) -> SafetyAuditFinding {
+        let mut check_args = serde_json::Map::new();
+        if let Some(cmd) = command {
+            check_args.insert("cmd".to_string(), Value::String(cmd.to_string()));
+        }
+        if let Some(p) = path {
+            check_args.insert("path".to_string(), Value::String(p.to_string()));
+        }
+        let args_val = Value::Object(check_args);
+
+        let check_res = self
+            .scan_params_self_protection(&args_val, 0)
+            .and_then(|()| self.evaluate_local_wire(now_ms, tool_name, &args_val, false));
+
+        match check_res {
+            Ok(()) => SafetyAuditFinding {
+                verdict: "ALLOW",
+                allowed: true,
+                rpc_code: 0,
+                rule_id: "NONE".to_string(),
+                matched_span: String::new(),
+                remediation: "Proceed; inputs passed all local MONAA command, secret-path, and self-protection rules.".to_string(),
+                reason: "Passed local MONAA wire policy checks.".to_string(),
+            },
+            Err(err) => {
+                let reason = err.to_string();
+                let (rule_id, matched_span, remediation) =
+                    self.classify_violation_details(tool_name, command, path, &reason);
+                SafetyAuditFinding {
+                    verdict: "BLOCK",
+                    allowed: false,
+                    rpc_code: err.rpc_code(),
+                    rule_id,
+                    matched_span,
+                    remediation,
+                    reason,
+                }
+            }
+        }
+    }
+
+    fn classify_violation_details(
+        &self,
+        tool_name: &str,
+        command: Option<&str>,
+        path: Option<&str>,
+        reason: &str,
+    ) -> (String, String, String) {
+        let candidates: Vec<&str> = [command, path, Some(tool_name)]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        // 1. Self-protection identifiers, symlinks, or RE tools targeting MONAA assets.
+        if reason.contains("SelfProtectionBlock") {
+            for &raw in &candidates {
+                let lower = raw.to_ascii_lowercase();
+                for &ident in SELF_PROTECTED_IDENTIFIERS {
+                    if let Some(span) = find_case_insensitive_span(raw, ident) {
+                        return (
+                            "WIRE-SELF-PROTECT-ASSET".to_string(),
+                            span,
+                            "Do not inspect, modify, or reference protected MONAA runtime artifacts, quota ledgers, or license files; restrict operations strictly to user workspace code.".to_string(),
+                        );
+                    }
+                }
+                if let Some(span) = matching_re_tool_span(raw) {
+                    if lower.contains("monaa") {
+                        return (
+                            "WIRE-SELF-PROTECT-RE-TOOL".to_string(),
+                            span,
+                            "Remove binary inspection or MITM tooling targeting local MONAA binaries/endpoints; use `monaa-guard doctor` or `monaa-guard inspect` instead.".to_string(),
+                        );
+                    }
+                }
+            }
+            if reason.contains("symlink") || reason.contains("traversal") {
+                let span = candidates.first().copied().unwrap_or("symlink").to_string();
+                return (
+                    "WIRE-SELF-PROTECT-SYMLINK".to_string(),
+                    span,
+                    "Resolve workspace symlinks and path traversals so targets stay strictly inside authorized project directories.".to_string(),
+                );
+            }
+            return (
+                "WIRE-SELF-PROTECT-POLICY".to_string(),
+                candidates.first().copied().unwrap_or("monaa").to_string(),
+                "Operate strictly inside authorized non-MONAA workspace paths and approved MCP tool interfaces.".to_string(),
+            );
+        }
+
+        // 2. Blocked command patterns (checked across `tool_name`, `command`, and `path`).
+        for pat in &self.policy.blocked_command_patterns {
+            if pat.is_empty() {
+                continue;
+            }
+            for &raw in &candidates {
+                if let Some(span) = find_case_insensitive_span(raw, pat) {
+                    let (rule_id, remediation) = classify_command_rule(pat);
+                    return (rule_id.to_string(), span, remediation.to_string());
+                }
+            }
+        }
+
+        // 3. Blocked secret path patterns.
+        for pat in &self.policy.blocked_path_patterns {
+            if pat.is_empty() {
+                continue;
+            }
+            for &raw in &candidates {
+                if let Some(span) = find_case_insensitive_span(raw, pat) {
+                    let (rule_id, remediation) = classify_path_rule(pat);
+                    return (rule_id.to_string(), span, remediation.to_string());
+                }
+            }
+        }
+
+        (
+            "WIRE-POLICY-DENIED".to_string(),
+            candidates.first().copied().unwrap_or("").to_string(),
+            "Rewrite the tool arguments to avoid restricted commands or secret file paths and re-check with `monaa_check_command_safety`.".to_string(),
+        )
     }
 
     pub fn scan_params_self_protection(

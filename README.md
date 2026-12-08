@@ -6,7 +6,7 @@
 [![Glama MCP Server](https://glama.ai/mcp/servers/monaa-research/monaa-guard/badges/score.svg)](https://glama.ai/mcp/servers/monaa-research/monaa-guard)
 [![M8ven Verified](https://m8ven.ai/badge/mcp/monaa-research/monaa-guard?variant=verified)](https://m8ven.ai/mcp/monaa-research/monaa-guard?s=readme)
 [![Monaa Guard MCP on mcprush](https://mcprush.com/badge/monaa-guard-mcp/score.svg)](https://mcprush.com/to/monaa-guard-mcp?ref=badge)
-[![Release v0.1.8](https://img.shields.io/badge/release-v0.1.8-0EA5E9?style=flat-square)](https://github.com/monaa-research/monaa-guard/releases/tag/v0.1.8)
+[![Release v0.1.9](https://img.shields.io/badge/release-v0.1.9-0EA5E9?style=flat-square)](https://github.com/monaa-research/monaa-guard/releases/tag/v0.1.9)
 [![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-10B981?style=flat-square)](./LICENSE)
 [![Pure Safe Rust](https://img.shields.io/badge/Pure%20Safe%20Rust-forbid%20unsafe__code-F97316?style=flat-square)](./crates/monaa-guard/src/lib.rs)
 [![100% BYOK](https://img.shields.io/badge/100%25%20BYOK-0%20Keys%20Sent-10B981?style=flat-square)](#free-local-vs-178x-cloud)
@@ -22,18 +22,18 @@ Cut local MCP token bloat **40%–65% free forever**—or unlock **17.8x KV-cach
 
 Measured with `tiktoken` (`o200k_base`) via `monaa-guard mcp` (`monaa_compact_payload` + `tools/list`):
 
-- **82.9% clean code/diff/lock reduction** (`5.83x`; `77.7%` net of the **4,190-token** zero-cap RLVR TDQS `5.00/5.00` 7-tool `tools/list` schema)
-- **`6/6` GitHub Models `8,000`-token Free API survival** (vs. uncompacted raw payloads)
+- **76.4% clean code/diff/lock reduction** (`4.24x`; `68.7%` net of the **`4,566`-token** zero-cap Glama TDQS `5.00/5.00` 7-tool `tools/list` schema w/ `outputSchema`)
+- **`6/6` GitHub Models `8,000`-token Free API survival** (vs. `1/6` raw payloads)
 - **`3.5x–3.7x` Claude Free 5h window turns** across multi-turn code/diff sessions
 - **`6–9 us` p50–p99 local latency** with **`100%` Python/YAML 4/8-space indentation preservation** and strict `compacted <= raw` non-inflation
 
 | Workload (`./bench.sh`) | Raw (`o200k_base`) | Compacted (`o200k_base`) | Reduction |
 | --- | --- | --- | --- |
 | `Cargo.lock` (`[[package]]` collapse) | `15,299` tok | `1,718` tok | **`88.8%`** |
-| `crates/monaa-guard/src/mcp.rs` (AST skeleton fold) | `16,778` tok | `2,407` tok | **`85.7%`** |
-| `git log -p -n 5` (diff context + hunk budget, pre-tag) | `45,440` tok | `6,190` tok | **`86.4%`** |
-| `README.md + server.json` (non-inflation proof) | `3,585` tok | `3,585` tok | **`0.0%`** |
-| **Noisy `find .` tree & cold `cargo test -v`** (separate) | `365,193` / `53,194` tok | `813` / `4,572` tok | **`99.8%`** / **`91.4%`** |
+| `crates/monaa-guard/src/mcp.rs` (AST skeleton fold) | `18,140` tok | `2,436` tok | **`86.6%`** |
+| `git log -p -n 5` (diff context + hunk budget, pre-tag) | `22,028` tok | `6,188` tok | **`71.9%`** |
+| `README.md + server.json` (non-inflation proof) | `3,579` tok | `3,579` tok | **`0.0%`** |
+| **Noisy `find .` tree & cold `cargo test -v`** (separate) | `366,947` / `54,000` tok | `1,286` / `3,844` tok | **`99.6%`** / **`92.9%`** |
 
 ---
 
@@ -61,7 +61,7 @@ Install and set up https://github.com/monaa-research/monaa-guard in this project
 ```
 
 What happens in ~10 seconds:
-1. Resolves the latest release (`v0.1.8`) and downloads the **SHA-256 verified** Rust binary for macOS, Linux, or Windows (`x86_64` / `arm64`, zero Python dependencies).
+1. Resolves the latest release (`v0.1.9`) and downloads the **SHA-256 verified** Rust binary for macOS, Linux, or Windows (`x86_64` / `arm64`, zero Python dependencies).
 2. Wires `.mcp.json` and `.claude/settings.json` (`PreToolUse` / `PostToolUse` hooks) — your LLM API keys stay `100%` on your machine (`0` keys transmitted).
 3. Blocks `.env` reads, `rm -rf`, symlink escapes, and reverse-engineering attempts in **`27 µs`** locally before any tool executes.
 

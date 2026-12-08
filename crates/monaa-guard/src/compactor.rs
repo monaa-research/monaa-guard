@@ -44,6 +44,8 @@ pub struct CompactionMetrics {
     pub tokens_saved: u64,
     pub bloat_lines_stripped: u64,
     pub loop_echoes_collapsed: u64,
+    #[serde(default)]
+    pub preserved_anchors_count: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +249,14 @@ enum LargePayloadKind {
 }
 
 fn detect_large_payload_kind(raw: &str) -> LargePayloadKind {
+    let build_progress_hits = raw
+        .lines()
+        .take(250)
+        .filter(|l| is_build_progress_boilerplate_line(l.trim_start()))
+        .count();
+    if build_progress_hits >= 3 {
+        return LargePayloadKind::GenericText;
+    }
     if raw.starts_with("diff --git ")
         || raw.contains("\ndiff --git ")
         || ((raw.starts_with("commit ") || raw.contains("\ncommit ")) && raw.contains("\n@@ "))
@@ -1413,6 +1423,160 @@ pub(crate) fn is_protected_error_or_warn_line(line: &str) -> bool {
     .any(|kw| line.contains(kw))
 }
 
+fn has_file_line_col_span(line: &str) -> bool {
+    const EXTS: &[&str] = &[
+        "rs", "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "go", "c", "cc", "cpp", "h", "hpp",
+        "java", "kt", "swift", "rb", "toml", "yaml", "yml", "json", "sh", "sql",
+    ];
+    let bytes = line.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b != b'.' || idx + 1 >= bytes.len() {
+            continue;
+        }
+        let Some(colon1_rel) = bytes[idx + 1..].iter().position(|&c| c == b':') else {
+            continue;
+        };
+        if colon1_rel == 0 || colon1_rel > 6 {
+            continue;
+        }
+        let ext = &line[idx + 1..idx + 1 + colon1_rel];
+        if !EXTS.iter().any(|&e| ext.eq_ignore_ascii_case(e)) {
+            continue;
+        }
+        let mut p = idx + 1 + colon1_rel + 1;
+        let line_digits_start = p;
+        while p < bytes.len() && bytes[p].is_ascii_digit() {
+            p += 1;
+        }
+        if p == line_digits_start || p >= bytes.len() || bytes[p] != b':' {
+            continue;
+        }
+        p += 1;
+        let col_digits_start = p;
+        while p < bytes.len() && bytes[p].is_ascii_digit() {
+            p += 1;
+        }
+        if p > col_digits_start {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` when `line` contains an actionable error, panic, stack frame, `file:line:col` span, or failing test anchor.
+pub fn is_actionable_anchor_line(line: &str) -> bool {
+    if is_protected_error_or_warn_line(line) {
+        return true;
+    }
+    let trimmed = line.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("error[e")
+        || lower.starts_with("error:")
+        || lower.contains(": error:")
+        || lower.contains("panicked at")
+        || lower.starts_with("caused by:")
+        || trimmed.starts_with("--> ")
+        || lower.starts_with("failures:")
+        || (lower.starts_with("test ") && trimmed.ends_with("FAILED"))
+        || (trimmed.starts_with("File \"") && line.contains(", line "))
+        || (lower.starts_with("at ") && line.contains(':') && line.contains('('))
+    {
+        return true;
+    }
+    has_file_line_col_span(trimmed)
+}
+
+/// Counts actionable anchor lines (`error[E...]`, stack frames, `file:line:col` spans, failing tests, protected severities).
+pub fn count_preserved_anchors(text: &str) -> u64 {
+    u64::try_from(
+        text.lines()
+            .filter(|l| is_actionable_anchor_line(l))
+            .count(),
+    )
+    .unwrap_or(u64::MAX)
+}
+
+fn strip_ansi_and_cr_progress(raw: &str) -> String {
+    let mut ansi_clean = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+                // CSI sequence: `\x1b[` + parameter bytes `0x30..=0x3F` + intermediate `0x20..=0x2F` + final `0x40..=0x7E`
+                let mut j = i + 2;
+                while j < bytes.len() && !(0x40..=0x7e).contains(&bytes[j]) {
+                    j += 1;
+                }
+                i = if j < bytes.len() { j + 1 } else { bytes.len() };
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i + 1] == b']' {
+                // OSC sequence terminated by BEL (`\x07`) or ST (`\x1b\\`)
+                let mut j = i + 2;
+                while j < bytes.len() {
+                    if bytes[j] == 0x07 {
+                        j += 1;
+                        break;
+                    }
+                    if bytes[j] == 0x1b && j + 1 < bytes.len() && bytes[j + 1] == b'\\' {
+                        j += 2;
+                        break;
+                    }
+                    j += 1;
+                }
+                i = j;
+                continue;
+            }
+            // Short 2-byte ESC sequence
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        let ch_len = raw[i..].chars().next().map_or(1, char::len_utf8);
+        ansi_clean.push_str(&raw[i..i + ch_len]);
+        i += ch_len;
+    }
+
+    if !ansi_clean.contains('\r') {
+        return ansi_clean;
+    }
+    // Resolve terminal `\r` spinner overwrites inside single lines while keeping `\r\n` intact.
+    let mut lines_out = Vec::new();
+    for seg in ansi_clean.split('\n') {
+        let no_tail_cr = seg.strip_suffix('\r').unwrap_or(seg);
+        if let Some((_, last_frame)) = no_tail_cr.rsplit_once('\r') {
+            lines_out.push(last_frame.to_string());
+        } else {
+            lines_out.push(no_tail_cr.to_string());
+        }
+    }
+    let mut joined = lines_out.join("\n");
+    if ansi_clean.ends_with('\n') && !joined.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
+}
+
+fn is_build_progress_boilerplate_line(trimmed: &str) -> bool {
+    if is_actionable_anchor_line(trimmed) {
+        return false;
+    }
+    [
+        "Compiling ",
+        "Checking ",
+        "Downloading ",
+        "Downloaded ",
+        "Fetching ",
+        "Updating crates.io",
+        "Fresh ",
+        "Locking ",
+        "Blocking waiting for file lock",
+    ]
+    .iter()
+    .any(|prefix| trimmed.starts_with(prefix))
+        || (trimmed.starts_with("test ") && trimmed.ends_with(" ... ok"))
+}
+
 fn match_duration_at(bytes: &[u8], pos: usize) -> Option<usize> {
     if !is_token_boundary(bytes, pos.checked_sub(1)) || !bytes[pos].is_ascii_digit() {
         return None;
@@ -1567,8 +1731,19 @@ fn is_homogeneous_json_array(items: &[Value]) -> bool {
     max_kind.saturating_mul(10) >= items.len().saturating_mul(8)
 }
 
-/// Deterministically compacts verbose text blocks (bloat paths, HTML, JSON arrays, minified bundles, log timestamps, and >20KB skeletons).
-pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
+/// Deterministically compacts verbose text blocks (bloat paths, ANSI noise, build boilerplate, HTML, JSON arrays, minified bundles, log timestamps, and >20KB skeletons).
+pub fn compact_text_payload(raw_input: &str) -> (String, u64, u64) {
+    if raw_input.len() < 48 && !raw_input.contains('\x1b') {
+        return (raw_input.to_string(), 0, 0);
+    }
+
+    let cleaned_cow: std::borrow::Cow<'_, str> =
+        if raw_input.contains('\x1b') || raw_input.contains('\r') {
+            std::borrow::Cow::Owned(strip_ansi_and_cr_progress(raw_input))
+        } else {
+            std::borrow::Cow::Borrowed(raw_input)
+        };
+    let raw = cleaned_cow.as_ref();
     if raw.len() < 48 {
         return (raw.to_string(), 0, 0);
     }
@@ -1576,7 +1751,7 @@ pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
     let trimmed_start = raw.trim_start();
     if raw.len() > STRUCTURED_BLOB_THRESHOLD_BYTES && looks_like_scraped_html(trimmed_start) {
         let (html_cleaned, html_stripped) = strip_scraped_html(raw);
-        if html_stripped > 0 && html_cleaned.len() < raw.len() {
+        if html_stripped > 0 && html_cleaned.len() < raw_input.len() {
             return (html_cleaned, html_stripped, 0);
         }
     }
@@ -1594,7 +1769,7 @@ pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
                 serde_json::to_string(&parsed_json)
             };
             if let Ok(s) = serialized {
-                if (b > 0 || l > 0) && s.len() < raw.len() {
+                if (b > 0 || l > 0) && s.len() < raw_input.len() {
                     return (s, b, l);
                 }
             }
@@ -1612,7 +1787,7 @@ pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
         if folded_lines > 0 {
             let (final_skel, min_folded) = fold_minified_lines_in_text(&skeleton);
             let total_folded = folded_lines.saturating_add(min_folded);
-            if final_skel.len() < raw.len() {
+            if final_skel.len() < raw_input.len() {
                 return (final_skel, 0, total_folded);
             }
         }
@@ -1621,6 +1796,7 @@ pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
     let preserve_indent = has_structured_indentation(raw);
     let mut out_lines: Vec<String> = Vec::new();
     let mut bloat_run: u64 = 0;
+    let mut build_boilerplate_buf: Vec<String> = Vec::new();
     let mut bloat_total: u64 = 0;
     let mut loop_collapsed: u64 = 0;
     let mut prev_line: Option<String> = None;
@@ -1641,6 +1817,18 @@ pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
             *run = 0;
         }
     };
+
+    let flush_build_boilerplate =
+        |out: &mut Vec<String>, buf: &mut Vec<String>, b_tot: &mut u64| {
+            if buf.len() >= 2 {
+                let n = buf.len();
+                out.push(format!("[compacted {n} build progress lines]"));
+                *b_tot = b_tot.saturating_add(u64::try_from(n).unwrap_or(0));
+                buf.clear();
+            } else if let Some(single) = buf.pop() {
+                out.push(single);
+            }
+        };
 
     let flush_repeats = |out: &mut Vec<String>,
                          exact_rep: &mut u64,
@@ -1665,7 +1853,9 @@ pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
 
     for (line_idx, raw_line) in raw.lines().enumerate() {
         let line_no = line_idx + 1;
-        if is_bloat_line(raw_line) {
+        let anchor_protected = is_actionable_anchor_line(raw_line);
+        if !anchor_protected && is_bloat_line(raw_line) {
+            flush_build_boilerplate(&mut out_lines, &mut build_boilerplate_buf, &mut bloat_total);
             flush_repeats(
                 &mut out_lines,
                 &mut exact_repeat_run,
@@ -1680,7 +1870,22 @@ pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
         flush_bloat(&mut out_lines, &mut bloat_run);
 
         let trimmed_line = raw_line.trim_end_matches('\r');
-        if is_minified_bundle_line(trimmed_line) {
+        if is_build_progress_boilerplate_line(trimmed_line.trim_start()) {
+            flush_repeats(
+                &mut out_lines,
+                &mut exact_repeat_run,
+                &mut similar_repeat_run,
+                similar_start_line,
+                similar_end_line,
+            );
+            build_boilerplate_buf.push(collapse_horizontal_spaces(trimmed_line, preserve_indent));
+            prev_line = None;
+            prev_dedup_key = None;
+            continue;
+        }
+        flush_build_boilerplate(&mut out_lines, &mut build_boilerplate_buf, &mut bloat_total);
+
+        if !anchor_protected && is_minified_bundle_line(trimmed_line) {
             flush_repeats(
                 &mut out_lines,
                 &mut exact_repeat_run,
@@ -1726,7 +1931,7 @@ pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
         }
         blank_run = 0;
 
-        if is_protected_error_or_warn_line(&cleaned) {
+        if is_actionable_anchor_line(&cleaned) {
             flush_repeats(
                 &mut out_lines,
                 &mut exact_repeat_run,
@@ -1795,6 +2000,7 @@ pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
         out_lines.push(cleaned);
     }
 
+    flush_build_boilerplate(&mut out_lines, &mut build_boilerplate_buf, &mut bloat_total);
     flush_bloat(&mut out_lines, &mut bloat_run);
     flush_repeats(
         &mut out_lines,
@@ -1816,8 +2022,8 @@ pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
     } else {
         joined_raw.trim().to_string()
     };
-    if joined.len() >= raw.len() {
-        (raw.to_string(), 0, 0)
+    if joined.len() >= raw_input.len() {
+        (raw_input.to_string(), 0, 0)
     } else {
         (joined, bloat_total, loop_collapsed)
     }
@@ -1903,7 +2109,7 @@ fn compact_json_value(val: &mut Value, bloat_stripped: &mut u64, loop_collapsed:
     }
 }
 
-/// Compacts raw text without ever inflating byte length and computes deterministic token savings metrics.
+/// Compacts raw text without ever inflating byte length and computes deterministic token savings and preserved anchor metrics.
 pub fn compact_text_with_metrics(raw: &str) -> (String, CompactionMetrics) {
     let raw_bytes = u64::try_from(raw.len()).unwrap_or(u64::MAX);
     let (candidate, bloat, loops) = compact_text_payload(raw);
@@ -1916,6 +2122,7 @@ pub fn compact_text_with_metrics(raw: &str) -> (String, CompactionMetrics) {
     let compacted_bytes = u64::try_from(final_text.len()).unwrap_or(raw_bytes);
     let bytes_saved = raw_bytes.saturating_sub(compacted_bytes);
     let tokens_saved = bytes_saved.div_ceil(BYTES_PER_TOKEN);
+    let preserved_anchors_count = count_preserved_anchors(&final_text);
     let metrics = CompactionMetrics {
         raw_bytes,
         compacted_bytes,
@@ -1923,6 +2130,7 @@ pub fn compact_text_with_metrics(raw: &str) -> (String, CompactionMetrics) {
         tokens_saved,
         bloat_lines_stripped,
         loop_echoes_collapsed,
+        preserved_anchors_count,
     };
     (final_text, metrics)
 }
@@ -1963,6 +2171,7 @@ pub fn compact_upstream_response(body: &mut Value) -> CompactionMetrics {
             tokens_saved: 0,
             bloat_lines_stripped: 0,
             loop_echoes_collapsed: 0,
+            preserved_anchors_count: 0,
         };
     }
 
@@ -1976,6 +2185,7 @@ pub fn compact_upstream_response(body: &mut Value) -> CompactionMetrics {
         tokens_saved,
         bloat_lines_stripped,
         loop_echoes_collapsed,
+        preserved_anchors_count: 0,
     }
 }
 
