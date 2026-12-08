@@ -14,16 +14,18 @@ use crate::cloud_shim::{
     CloudGuardAction, CloudGuardClient, CloudVerifyResponse, MetadataOnlyVerifyRequest,
 };
 use crate::compactor::{
-    compact_text_payload, default_savings_path, format_trial_reminder_notification,
+    compact_text_with_metrics, default_savings_path, format_trial_reminder_notification,
     load_savings_ledger, record_local_savings, render_savings_receipt, CompactionMetrics,
 };
 use crate::doctor::run_doctor_check;
 use crate::error::GuardError;
+use crate::history::{evict_session_history, Turn, DEFAULT_KEEP_RECENT};
 use crate::license::resolve_cloud_base_url;
 use crate::now_epoch_ms;
 use crate::policy::{
     extract_sanitized_financial_metadata, is_financial_mcp_tool, GuardPolicy, LocalWireGuard,
 };
+use crate::router::classify_effort;
 use crate::stats::{
     compute_cost_avoided_usd, compute_quota_multiplier, derive_server_label, resolve_shards_dir,
     verify_and_rollup, WireStats,
@@ -264,6 +266,73 @@ pub async fn inspect_outbound_request(
     Ok(())
 }
 
+pub const TERSE_OUTPUT_HINT: &str = "terse: preserve code/errors/numbers; omit filler";
+
+pub fn is_terse_mode_str(val: &str) -> bool {
+    matches!(val.trim().to_ascii_lowercase().as_str(), "terse" | "ultra")
+}
+
+pub fn is_terse_output_mode_enabled() -> bool {
+    std::env::var("MONAA_OUTPUT_MODE")
+        .ok()
+        .is_some_and(|v| is_terse_mode_str(&v))
+}
+
+fn maybe_attach_terse_hint(result: &mut Value, mode_override: Option<&str>) {
+    if result.get("isError") == Some(&Value::Bool(true)) {
+        return;
+    }
+    let enabled = mode_override.map_or_else(is_terse_output_mode_enabled, is_terse_mode_str);
+    if enabled {
+        if let Some(obj) = result.as_object_mut() {
+            let meta_entry = obj
+                .entry("_meta")
+                .or_insert_with(|| Value::Object(Map::new()));
+            if meta_entry.is_null() {
+                *meta_entry = Value::Object(Map::new());
+            }
+            if let Some(meta_obj) = meta_entry.as_object_mut() {
+                meta_obj.insert(
+                    "_monaa_hint".to_string(),
+                    Value::String(TERSE_OUTPUT_HINT.to_string()),
+                );
+            }
+        }
+    }
+}
+
+fn attach_terse_hint_to_tool_response(resp: &mut Value, mode_override: Option<&str>) {
+    if let Some(res) = resp.get_mut("result") {
+        maybe_attach_terse_hint(res, mode_override);
+    }
+}
+
+fn is_successful_upstream_tool_result(res: &Value) -> bool {
+    let Some(obj) = res.as_object() else {
+        return false;
+    };
+    if obj.is_empty() || obj.get("isError") == Some(&Value::Bool(true)) {
+        return false;
+    }
+    if obj.contains_key("content") {
+        return true;
+    }
+    !obj.contains_key("tools")
+        && !obj.contains_key("protocolVersion")
+        && !obj.contains_key("serverInfo")
+        && !obj.contains_key("resources")
+        && !obj.contains_key("resourceTemplates")
+        && !obj.contains_key("prompts")
+}
+
+fn apply_upstream_terse_hint(body: &mut Value, mode_override: Option<&str>) {
+    if let Some(res) = body.get_mut("result") {
+        if is_successful_upstream_tool_result(res) {
+            maybe_attach_terse_hint(res, mode_override);
+        }
+    }
+}
+
 /// Compacts verbose upstream responses locally (`0` cloud calls) and, for `tools/list`, forwards tool schema metadata to closed-source cloud when Pro/Trial cert is configured.
 pub async fn inspect_upstream_response(
     state: &mut ClientShimState,
@@ -278,6 +347,7 @@ async fn inspect_upstream_response_with_metrics(
     body: &mut Value,
 ) -> Result<CompactionMetrics, GuardError> {
     let compact_metrics = crate::compactor::compact_upstream_response(body);
+    apply_upstream_terse_hint(body, None);
     if compact_metrics.raw_bytes > 0 {
         let savings_path = state
             .savings_path_override
@@ -570,14 +640,14 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "monaa_check_command_safety",
-            "title": "Command & Path Check",
-            "description": "Evaluates tool_name, command, and path against local wire firewall rules.",
+            "title": "Cmd Check",
+            "description": "Check cmd/path.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "tool_name": { "type": "string", "minLength": 1, "description": "Tool name." },
-                    "command": { "type": "string", "description": "Command to check." },
-                    "path": { "type": "string", "description": "File path to check." }
+                    "tool_name": { "type": "string", "minLength": 1 },
+                    "command": { "type": "string" },
+                    "path": { "type": "string" }
                 },
                 "required": ["tool_name"],
                 "additionalProperties": false
@@ -586,13 +656,13 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         }),
         json!({
             "name": "monaa_compact_payload",
-            "title": "Payload Compactor",
-            "description": "Compacts tool text, code, diffs, and lockfiles in memory; puts unescaped text in content[0].text.",
+            "title": "Compact",
+            "description": "Compact payload.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "payload": { "type": "string", "description": "Text payload to compact." },
-                    "record_savings": { "type": "boolean", "default": false, "description": "Save counters to savings.json." }
+                    "payload": { "type": "string" },
+                    "record_savings": { "type": "boolean" }
                 },
                 "required": ["payload"],
                 "additionalProperties": false
@@ -601,8 +671,8 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         }),
         json!({
             "name": "monaa_savings_report",
-            "title": "Savings & WORM Report",
-            "description": "Returns savings ledger and verified wire-delta rollup (direct, replay, quota multiplier, cached/uncached USD).",
+            "title": "Savings",
+            "description": "Savings ledger.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -612,12 +682,12 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         }),
         json!({
             "name": "monaa_doctor",
-            "title": "Wire Custody Audit",
-            "description": "Benchmarks local policy latency (us) and verifies zero outbound LLM keys.",
+            "title": "Doctor",
+            "description": "Latency & custody.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "iterations": { "type": "integer", "minimum": 100, "maximum": 10000, "default": 1000, "description": "Benchmark sample count." }
+                    "iterations": { "type": "integer" }
                 },
                 "additionalProperties": false
             },
@@ -625,18 +695,49 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         }),
         json!({
             "name": "monaa_inspect_policy",
-            "title": "Inspect Policy",
-            "description": "Reads static firewall patterns, origin allowlist, and compactor state.",
+            "title": "Policy",
+            "description": "Read policy.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "section": {
                         "type": "string",
-                        "enum": ["all", "firewall", "allowlist", "compactor"],
-                        "default": "all",
-                        "description": "Policy section."
+                        "enum": ["all", "firewall", "allowlist", "compactor"]
                     }
                 },
+                "additionalProperties": false
+            },
+            "annotations": ro_ann
+        }),
+        json!({
+            "name": "monaa_route_effort",
+            "title": "Effort",
+            "description": "Route effort.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "prompt": { "type": "string" },
+                    "payload_tokens": { "type": "integer" },
+                    "error_lines": { "type": "integer" },
+                    "security_triggered": { "type": "boolean" }
+                },
+                "required": ["prompt"],
+                "additionalProperties": false
+            },
+            "annotations": ro_ann
+        }),
+        json!({
+            "name": "monaa_evict_history",
+            "title": "Evict",
+            "description": "Evict stale turns.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "turns": { "type": "array" },
+                    "max_tokens": { "type": "integer" },
+                    "keep_recent": { "type": "integer" }
+                },
+                "required": ["turns", "max_tokens"],
                 "additionalProperties": false
             },
             "annotations": ro_ann
@@ -732,52 +833,94 @@ fn call_compact_payload(id: Value, args: &Value) -> Value {
             "monaa_compact_payload requires string `payload`",
         );
     };
-    let raw_bytes = u64::try_from(raw.len()).unwrap_or(u64::MAX);
-    let (candidate, bloat, loops) = compact_text_payload(raw);
-    let (final_text, bloat_lines_stripped, loop_echoes_collapsed) = if candidate.len() >= raw.len()
-    {
-        (raw.to_string(), 0, 0)
-    } else {
-        (candidate, bloat, loops)
-    };
-    let compacted_bytes = u64::try_from(final_text.len()).unwrap_or(raw_bytes);
-    let bytes_saved = raw_bytes.saturating_sub(compacted_bytes);
-    let tokens_saved = bytes_saved.div_ceil(4);
+    let (final_text, metrics) = compact_text_with_metrics(raw);
 
-    if args.get("record_savings").and_then(Value::as_bool) == Some(true) && raw_bytes > 0 {
-        let metrics = CompactionMetrics {
-            raw_bytes,
-            compacted_bytes,
-            bytes_saved,
-            tokens_saved,
-            bloat_lines_stripped,
-            loop_echoes_collapsed,
-        };
+    if args.get("record_savings").and_then(Value::as_bool) == Some(true) && metrics.raw_bytes > 0 {
         let path = default_savings_path();
         let _ = record_local_savings(&path, &metrics, now_epoch_ms());
     }
 
     let meta = json!({
-        "raw_bytes": raw_bytes,
-        "compacted_bytes": compacted_bytes,
-        "bytes_saved": bytes_saved,
-        "tokens_saved": tokens_saved,
-        "bloat_lines_stripped": bloat_lines_stripped,
-        "loop_echoes_collapsed": loop_echoes_collapsed
+        "raw_bytes": metrics.raw_bytes,
+        "compacted_bytes": metrics.compacted_bytes,
+        "bytes_saved": metrics.bytes_saved,
+        "tokens_saved": metrics.tokens_saved,
+        "bloat_lines_stripped": metrics.bloat_lines_stripped,
+        "loop_echoes_collapsed": metrics.loop_echoes_collapsed
+    });
+    let result = json!({
+        "content": [{
+            "type": "text",
+            "text": final_text
+        }],
+        "_meta": meta,
+        "structuredContent": meta,
+        "isError": false
     });
     json!({
         "jsonrpc": "2.0",
         "id": id,
-        "result": {
-            "content": [{
-                "type": "text",
-                "text": final_text
-            }],
-            "_meta": meta,
-            "structuredContent": meta,
-            "isError": false
-        }
+        "result": result
     })
+}
+
+fn call_route_effort(id: Value, args: &Value) -> Value {
+    let Some(prompt) = args.get("prompt").and_then(Value::as_str) else {
+        return jsonrpc_err_val(id, -32602, "monaa_route_effort requires string `prompt`");
+    };
+    let payload_tokens = args
+        .get("payload_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let error_lines = args.get("error_lines").and_then(Value::as_u64).unwrap_or(0);
+    let security_triggered = args
+        .get("security_triggered")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let decision = classify_effort(prompt, payload_tokens, error_lines, security_triggered);
+    let structured = json!({
+        "tier": decision.tier,
+        "suggested_model_class": decision.suggested_model_class,
+        "max_output_tokens": decision.max_output_tokens,
+        "reason": decision.reason,
+    });
+    tool_ok(id, structured)
+}
+
+fn call_evict_history(id: Value, args: &Value) -> Value {
+    let Some(turns_val) = args.get("turns").filter(|v| v.is_array()) else {
+        return jsonrpc_err_val(id, -32602, "monaa_evict_history requires array `turns`");
+    };
+    let Ok(turns) = serde_json::from_value::<Vec<Turn>>(turns_val.clone()) else {
+        return jsonrpc_err_val(
+            id,
+            -32602,
+            "monaa_evict_history `turns` elements must contain string `role` and `content`",
+        );
+    };
+    let Some(max_tokens) = args
+        .get("max_tokens")
+        .and_then(Value::as_u64)
+        .filter(|&m| m >= 1)
+    else {
+        return jsonrpc_err_val(
+            id,
+            -32602,
+            "monaa_evict_history requires positive integer `max_tokens`",
+        );
+    };
+    let keep_recent = args
+        .get("keep_recent")
+        .and_then(Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(DEFAULT_KEEP_RECENT);
+
+    let report = evict_session_history(&turns, max_tokens, keep_recent);
+    match serde_json::to_value(report) {
+        Ok(structured) => tool_ok(id, structured),
+        Err(e) => jsonrpc_err_val(id, -32603, &format!("history encode error: {e}")),
+    }
 }
 
 fn call_savings_report(id: Value) -> Value {
@@ -975,7 +1118,7 @@ pub fn handle_standalone_mcp_request(
                     "title": "MONAA Guard",
                     "version": env!("CARGO_PKG_VERSION")
                 },
-                "instructions": "Local Pure-Rust MCP firewall & payload compactor (`#![forbid(unsafe_code)]`, 100% BYOK, 0 outbound LLM API keys)."
+                "instructions": "Be terse and direct: skip filler prose, emit code/diffs/tables first, and request exact line ranges before expanding folded [body folded: lines X..Y] blocks."
             }
         })),
         "ping" => Some(json!({
@@ -1002,14 +1145,17 @@ pub fn handle_standalone_mcp_request(
                 .pointer("/params/arguments")
                 .cloned()
                 .unwrap_or_else(|| Value::Object(Map::new()));
-            let resp = match tool_name {
+            let mut resp = match tool_name {
                 "monaa_check_command_safety" => call_check_command_safety(wire_guard, id, &args),
                 "monaa_compact_payload" => call_compact_payload(id, &args),
                 "monaa_savings_report" => call_savings_report(id),
                 "monaa_doctor" => call_doctor(id, &args),
                 "monaa_inspect_policy" => call_inspect_policy(wire_guard, id, &args),
+                "monaa_route_effort" => call_route_effort(id, &args),
+                "monaa_evict_history" => call_evict_history(id, &args),
                 other => jsonrpc_err_val(id, -32602, &format!("Unknown tool: {other}")),
             };
+            attach_terse_hint_to_tool_response(&mut resp, None);
             Some(resp)
         }
         other => Some(jsonrpc_err_val(
@@ -1080,7 +1226,7 @@ mod tests {
         assert!(tools.is_some(), "tools/list must return a tools array");
 
         if let Some(list) = tools {
-            assert_eq!(list.len(), 5);
+            assert_eq!(list.len(), 7);
             for tool in list {
                 let ann = tool.get("annotations");
                 assert!(ann.is_some(), "missing annotations on tool: {tool}");
@@ -1142,5 +1288,197 @@ mod tests {
                 Some(non_compactable.len() as u64)
             );
         }
+    }
+
+    #[test]
+    fn initialize_returns_terse_reply_instructions() {
+        let mut wg = LocalWireGuard::new(GuardPolicy::default(), 1_798_000_000_000);
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2026-07-28" }
+        });
+        let resp = handle_standalone_mcp_request(&mut wg, &req);
+        let instructions = resp
+            .as_ref()
+            .and_then(|r| r.pointer("/result/instructions"))
+            .and_then(Value::as_str);
+        assert_eq!(
+            instructions,
+            Some("Be terse and direct: skip filler prose, emit code/diffs/tables first, and request exact line ranges before expanding folded [body folded: lines X..Y] blocks.")
+        );
+    }
+
+    #[test]
+    fn route_effort_mcp_tool_classifies_all_tiers_and_terse_hint_injects_on_compaction() {
+        let mut wg = LocalWireGuard::new(GuardPolicy::default(), 1_798_000_000_000);
+        for (prompt, tokens, errs, sec, expected_tier) in [
+            ("rename variable foo", 80u64, 0u64, false, "low"),
+            (
+                "implement retry helper with unit test",
+                1_500,
+                1,
+                false,
+                "medium",
+            ),
+            ("audit architecture vulnerability", 12_000, 6, true, "high"),
+        ] {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {
+                    "name": "monaa_route_effort",
+                    "arguments": {
+                        "prompt": prompt,
+                        "payload_tokens": tokens,
+                        "error_lines": errs,
+                        "security_triggered": sec
+                    }
+                }
+            });
+            let resp = handle_standalone_mcp_request(&mut wg, &req);
+            assert_eq!(
+                resp.as_ref()
+                    .and_then(|r| r.pointer("/result/structuredContent/tier"))
+                    .and_then(Value::as_str),
+                Some(expected_tier)
+            );
+        }
+
+        let req_short = json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_compact_payload",
+                "arguments": { "payload": "{\"a\":1,\"b\":2}", "record_savings": false }
+            }
+        });
+        let mut short_terse =
+            handle_standalone_mcp_request(&mut wg, &req_short).unwrap_or_default();
+        assert_eq!(
+            short_terse
+                .pointer("/result/_meta/bytes_saved")
+                .and_then(Value::as_u64),
+            Some(0)
+        );
+        attach_terse_hint_to_tool_response(&mut short_terse, Some("terse"));
+        assert_eq!(
+            short_terse
+                .pointer("/result/_meta/_monaa_hint")
+                .and_then(Value::as_str),
+            Some(TERSE_OUTPUT_HINT)
+        );
+        assert_eq!(
+            short_terse
+                .pointer("/result/_meta/bytes_saved")
+                .and_then(Value::as_u64),
+            Some(0)
+        );
+        assert!(short_terse.pointer("/result/_monaa_hint").is_none());
+
+        let mut short_ultra =
+            handle_standalone_mcp_request(&mut wg, &req_short).unwrap_or_default();
+        attach_terse_hint_to_tool_response(&mut short_ultra, Some("ultra"));
+        assert_eq!(
+            short_ultra
+                .pointer("/result/_meta/_monaa_hint")
+                .and_then(Value::as_str),
+            Some(TERSE_OUTPUT_HINT)
+        );
+        assert!(short_ultra.pointer("/result/_monaa_hint").is_none());
+
+        let mut short_normal = json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "result": { "content": [{ "type": "text", "text": "{\"a\":1,\"b\":2}" }], "isError": false }
+        });
+        attach_terse_hint_to_tool_response(&mut short_normal, Some("normal"));
+        assert!(short_normal.pointer("/result/_meta/_monaa_hint").is_none());
+        assert!(short_normal.pointer("/result/_meta").is_none());
+        assert!(short_normal.pointer("/result/_monaa_hint").is_none());
+
+        let mut short_unset = json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "result": { "content": [{ "type": "text", "text": "{\"a\":1,\"b\":2}" }], "isError": false }
+        });
+        attach_terse_hint_to_tool_response(&mut short_unset, Some(""));
+        assert!(short_unset.pointer("/result/_meta/_monaa_hint").is_none());
+        assert!(short_unset.pointer("/result/_meta").is_none());
+        assert!(short_unset.pointer("/result/_monaa_hint").is_none());
+
+        let mut proxy_uncompacted = json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "result": {
+                "content": [{ "type": "text", "text": "{\"a\":1,\"b\":2}" }],
+                "isError": false
+            }
+        });
+        let metrics = crate::compactor::compact_upstream_response(&mut proxy_uncompacted);
+        assert_eq!(metrics.bytes_saved, 0);
+        apply_upstream_terse_hint(&mut proxy_uncompacted, Some("terse"));
+        assert_eq!(
+            proxy_uncompacted
+                .pointer("/result/_meta/_monaa_hint")
+                .and_then(Value::as_str),
+            Some(TERSE_OUTPUT_HINT)
+        );
+        assert!(proxy_uncompacted.pointer("/result/_monaa_hint").is_none());
+
+        let mut proxy_tools_list = json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "result": { "tools": [{ "name": "echo" }] }
+        });
+        apply_upstream_terse_hint(&mut proxy_tools_list, Some("terse"));
+        assert!(proxy_tools_list
+            .pointer("/result/_meta/_monaa_hint")
+            .is_none());
+        assert!(proxy_tools_list.pointer("/result/_monaa_hint").is_none());
+
+        let mut proxy_tool_error = json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "result": { "content": [{ "type": "text", "text": "boom" }], "isError": true }
+        });
+        apply_upstream_terse_hint(&mut proxy_tool_error, Some("terse"));
+        assert!(proxy_tool_error
+            .pointer("/result/_meta/_monaa_hint")
+            .is_none());
+        assert!(proxy_tool_error.pointer("/result/_monaa_hint").is_none());
+
+        let stale_chunk = "stale workspace output log ".repeat(14);
+        let evict_req = json!({
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_evict_history",
+                "arguments": {
+                    "turns": [
+                        { "role": "system", "content": "sys", "is_pinned": false, "has_error": false },
+                        { "role": "user", "content": &stale_chunk },
+                        { "role": "assistant", "content": &stale_chunk },
+                        { "role": "assistant", "content": "E1129 01:02:03.000 err -32022" },
+                        { "role": "user", "content": "pinned rule", "is_pinned": true },
+                        { "role": "assistant", "content": &stale_chunk },
+                        { "role": "user", "content": "recent 1" },
+                        { "role": "assistant", "content": "recent 2" },
+                        { "role": "user", "content": "recent 3" },
+                        { "role": "assistant", "content": "recent 4" }
+                    ],
+                    "max_tokens": 120
+                }
+            }
+        });
+        let evict_resp = handle_standalone_mcp_request(&mut wg, &evict_req).unwrap_or_default();
+        let sc = &evict_resp["result"]["structuredContent"];
+        assert_eq!(sc["evicted_turns"].as_u64(), Some(3));
+        assert!(sc["tokens_saved"].as_u64().unwrap_or(0) > 0);
+        assert!(sc["tokens_after"].as_u64().unwrap_or(u64::MAX) <= 120);
     }
 }

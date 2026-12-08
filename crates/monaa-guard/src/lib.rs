@@ -7,9 +7,13 @@ pub mod cloud_shim;
 pub mod compactor;
 pub mod doctor;
 pub mod error;
+pub mod history;
+pub mod hook;
+pub mod init;
 pub mod license;
 pub mod mcp;
 pub mod policy;
+pub mod router;
 pub mod scaffold;
 pub mod stats;
 

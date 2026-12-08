@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (e.g. v0.1.3)'
+        description: 'Release tag to publish (e.g. v0.1.5)'
         required: true
-        default: 'v0.1.3'
+        default: 'v0.1.5'
 
 permissions:
   contents: write
@@ -155,7 +155,7 @@ jobs:
                   for fn in (bin_name, "LICENSE", "README.md"):
                       zf.write(stage_arch / fn, arcname=fn)
 
-          # 2. Stage .mcpb bundle matching v0.1.0 layout + v0.1.3 5-tool manifest
+          # 2. Stage .mcpb bundle matching v0.1.0 layout + v0.1.5 7-tool manifest
           (stage_mcpb / "server").mkdir(parents=True, exist_ok=True)
           mcpb_bin = stage_mcpb / "server" / bin_name
           shutil.copy2(bin_src, mcpb_bin)
@@ -170,7 +170,7 @@ jobs:
               "name": "monaa-guard",
               "display_name": "MONAA Guard",
               "version": version,
-              "description": "Pure-Rust MCP wire firewall & local token compactor: 71.9% code/diff cut, 6-9us latency, .env block.",
+              "description": "Pure-Rust MCP firewall, compactor, hooks & history evictor: 7 tools, 600-tok schema, .env block.",
               "author": {
                   "name": "MONAA Research",
                   "url": "https://monaa.tech/guard",
@@ -211,6 +211,14 @@ jobs:
                   {
                       "name": "monaa_inspect_policy",
                       "description": "Reads static firewall patterns, origin allowlist, and compactor state.",
+                  },
+                  {
+                      "name": "monaa_route_effort",
+                      "description": "Classifies prompt effort tier (low|medium|high) in <10 us locally.",
+                  },
+                  {
+                      "name": "monaa_evict_history",
+                      "description": "Evicts oldest stale middle turns while keeping system, pinned, error/W-E-F/-32022, and recent turns.",
                   },
               ],
               "tools_generated": False,

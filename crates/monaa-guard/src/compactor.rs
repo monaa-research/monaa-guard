@@ -30,6 +30,9 @@ const BLOAT_PATH_MARKERS: &[&str] = &[
 
 const BYTES_PER_TOKEN: u64 = 4;
 const SKELETON_THRESHOLD_BYTES: usize = 20_000;
+const STRUCTURED_BLOB_THRESHOLD_BYTES: usize = 8_000;
+const MINIFIED_LINE_THRESHOLD_BYTES: usize = 2_000;
+const JSON_ARRAY_FOLD_THRESHOLD: usize = 10;
 const DIFF_STAGE2_CAP_BYTES: usize = 19_500;
 const FOLD_BODY_MIN_LINES: usize = 12;
 
@@ -917,10 +920,685 @@ fn fold_python_code_skeleton(raw: &str) -> (String, u64) {
     (out.join("\n"), collapsed)
 }
 
-/// Deterministically compacts verbose text blocks (bloat paths, loop echoes, whitespace, and >20KB skeletons).
+fn looks_like_scraped_html(trimmed_start: &str) -> bool {
+    let bytes = trimmed_start.as_bytes();
+    if bytes.len() < 2 || bytes[0] != b'<' {
+        return false;
+    }
+    let next = bytes[1];
+    if !(next.is_ascii_alphabetic() || next == b'!' || next == b'/') {
+        return false;
+    }
+    let head_len = trimmed_start.len().min(512);
+    let mut safe_end = head_len;
+    while safe_end > 0 && !trimmed_start.is_char_boundary(safe_end) {
+        safe_end -= 1;
+    }
+    let head_lower = trimmed_start[..safe_end].to_ascii_lowercase();
+    head_lower.starts_with("<!doctype")
+        || head_lower.starts_with("<html")
+        || head_lower.contains("<script")
+        || head_lower.contains("<style")
+        || head_lower.contains("<svg")
+        || head_lower.contains("<noscript")
+        || head_lower.contains("<!--")
+        || head_lower.contains("<body")
+        || head_lower.contains("<div")
+}
+
+fn find_matching_quote(bytes: &[u8], start: usize, quote: u8) -> usize {
+    let mut i = start;
+    while i < bytes.len() {
+        if bytes[i] == quote {
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn strip_html_tag_attributes(tag: &str, stripped_count: &mut u64) -> String {
+    let bytes = tag.as_bytes();
+    if bytes.len() <= 2 || bytes[1] == b'/' || bytes[1] == b'!' || bytes[1] == b'?' {
+        return tag.to_string();
+    }
+    let mut out = String::with_capacity(tag.len());
+    let mut i = 1usize;
+    out.push('<');
+
+    // Copy tag name verbatim.
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' && bytes[i] != b'/'
+    {
+        i += 1;
+    }
+    out.push_str(&tag[1..i]);
+
+    while i < bytes.len() {
+        if bytes[i] == b'>' {
+            out.push('>');
+            break;
+        }
+        if bytes[i] == b'/' {
+            out.push('/');
+            i += 1;
+            continue;
+        }
+        let ws_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'>' {
+            out.push('>');
+            break;
+        }
+        if bytes[i] == b'/' {
+            out.push('/');
+            i += 1;
+            continue;
+        }
+
+        let name_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'>'
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        let attr_name = &tag[name_start..i];
+        let mut val_end = i;
+
+        let mut scan = i;
+        while scan < bytes.len() && bytes[scan].is_ascii_whitespace() {
+            scan += 1;
+        }
+        if scan < bytes.len() && bytes[scan] == b'=' {
+            scan += 1;
+            while scan < bytes.len() && bytes[scan].is_ascii_whitespace() {
+                scan += 1;
+            }
+            if scan < bytes.len() && (bytes[scan] == b'"' || bytes[scan] == b'\'') {
+                val_end = find_matching_quote(bytes, scan + 1, bytes[scan]);
+            } else {
+                while scan < bytes.len()
+                    && !bytes[scan].is_ascii_whitespace()
+                    && bytes[scan] != b'>'
+                {
+                    scan += 1;
+                }
+                val_end = scan;
+            }
+        }
+
+        if attr_name.eq_ignore_ascii_case("class") || attr_name.eq_ignore_ascii_case("style") {
+            *stripped_count = stripped_count.saturating_add(1);
+            i = val_end;
+            continue;
+        }
+
+        if ws_start < name_start {
+            out.push(' ');
+        }
+        out.push_str(&tag[name_start..val_end]);
+        i = val_end;
+    }
+
+    out
+}
+
+fn find_tag_close_gt(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    let mut in_quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            if b == q {
+                in_quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            in_quote = Some(b);
+        } else if b == b'>' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn strip_scraped_html(raw: &str) -> (String, u64) {
+    let lower = raw.to_ascii_lowercase();
+    let lower_bytes = lower.as_bytes();
+    let mut stage1 = String::with_capacity(raw.len() / 2);
+    let mut stripped: u64 = 0;
+    let mut i = 0usize;
+
+    while i < raw.len() {
+        if lower_bytes[i] != b'<' {
+            let next_lt = lower[i..]
+                .find('<')
+                .map_or(raw.len(), |rel| i.saturating_add(rel));
+            stage1.push_str(&raw[i..next_lt]);
+            i = next_lt;
+            continue;
+        }
+
+        if lower[i..].starts_with("<!--") {
+            stripped = stripped.saturating_add(1);
+            if let Some(end_rel) = lower[i + 4..].find("-->") {
+                i = i + 4 + end_rel + 3;
+            } else {
+                break;
+            }
+            continue;
+        }
+
+        let mut matched_block: Option<(&str, usize)> = None;
+        for (tag_prefix, close_tag) in [
+            ("<script", "</script>"),
+            ("<style", "</style>"),
+            ("<svg", "</svg>"),
+            ("<noscript", "</noscript>"),
+        ] {
+            if lower[i..].starts_with(tag_prefix) {
+                let after = i + tag_prefix.len();
+                let next_ok = lower_bytes
+                    .get(after)
+                    .is_some_and(|&b| b.is_ascii_whitespace() || b == b'>' || b == b'/');
+                if next_ok {
+                    matched_block = Some((close_tag, after));
+                    break;
+                }
+            }
+        }
+
+        if let Some((close_tag, after_name)) = matched_block {
+            stripped = stripped.saturating_add(1);
+            if let Some(open_gt) = find_tag_close_gt(lower_bytes, after_name) {
+                let mut before_gt = open_gt;
+                while before_gt > after_name && lower_bytes[before_gt - 1].is_ascii_whitespace() {
+                    before_gt -= 1;
+                }
+                if before_gt > after_name && lower_bytes[before_gt - 1] == b'/' {
+                    i = open_gt + 1;
+                    continue;
+                }
+                if let Some(end_rel) = lower[open_gt + 1..].find(close_tag) {
+                    i = open_gt + 1 + end_rel + close_tag.len();
+                    continue;
+                }
+            }
+            break;
+        }
+
+        if let Some(gt) = find_tag_close_gt(lower_bytes, i + 1) {
+            let tag_slice = &raw[i..=gt];
+            stage1.push_str(&strip_html_tag_attributes(tag_slice, &mut stripped));
+            i = gt + 1;
+        } else {
+            stage1.push_str(&raw[i..]);
+            break;
+        }
+    }
+
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut blank_run = 0usize;
+    for raw_line in stage1.lines() {
+        let cleaned = collapse_horizontal_spaces(raw_line, false);
+        if cleaned.is_empty() {
+            blank_run += 1;
+            if blank_run > 1 {
+                continue;
+            }
+            out_lines.push(String::new());
+            continue;
+        }
+        blank_run = 0;
+        out_lines.push(cleaned);
+    }
+
+    let joined = out_lines.join("\n").trim().to_string();
+    let (final_html, b64_folded) = fold_inline_base64_data_uris(&joined);
+    (final_html, stripped.saturating_add(b64_folded))
+}
+
+fn is_minified_bundle_line(raw_line: &str) -> bool {
+    let trimmed = raw_line.trim_end_matches('\r');
+    if trimmed.len() <= 600 {
+        return false;
+    }
+    let ws_count = trimmed.bytes().filter(|b| b.is_ascii_whitespace()).count();
+    if trimmed.len() > MINIFIED_LINE_THRESHOLD_BYTES
+        && ws_count.saturating_mul(100) < trimmed.len().saturating_mul(3)
+    {
+        return true;
+    }
+    let semi_count = trimmed.bytes().filter(|&b| b == b';').count();
+    semi_count >= 10 && ws_count.saturating_mul(100) < trimmed.len().saturating_mul(5)
+}
+
+fn is_base64_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')
+}
+
+fn fold_inline_base64_data_uris(line: &str) -> (String, u64) {
+    if !line.contains(";base64,") {
+        return (line.to_string(), 0);
+    }
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0usize;
+    let mut folded = 0u64;
+
+    while i < line.len() {
+        let Some(rel_data) = line[i..].find("data:") else {
+            out.push_str(&line[i..]);
+            break;
+        };
+        let data_start = i + rel_data;
+        out.push_str(&line[i..data_start]);
+
+        let search_limit = line.len().min(data_start + 80);
+        let prefix_slice = &line[data_start..search_limit];
+        if let Some(rel_b64) = prefix_slice.find(";base64,") {
+            let mime = &prefix_slice[5..rel_b64];
+            let valid_mime = !mime.is_empty()
+                && mime.bytes().all(|b| {
+                    !b.is_ascii_whitespace() && !matches!(b, b';' | b'"' | b'\'' | b'<' | b'>')
+                });
+            let b64_start = data_start + rel_b64 + ";base64,".len();
+            let mut b64_end = b64_start;
+            while b64_end < bytes.len() && is_base64_char(bytes[b64_end]) {
+                b64_end += 1;
+            }
+            if valid_mime && b64_end.saturating_sub(b64_start) >= 256 {
+                let blob_len = b64_end.saturating_sub(data_start);
+                out.push_str(&format!("[minified/base64 blob omitted: {blob_len} bytes]"));
+                folded = folded.saturating_add(1);
+                i = b64_end;
+                continue;
+            }
+        }
+        out.push_str("data:");
+        i = data_start + "data:".len();
+    }
+
+    (out, folded)
+}
+
+fn fold_minified_lines_in_text(raw: &str) -> (String, u64) {
+    let mut out: Vec<String> = Vec::new();
+    let mut folded = 0u64;
+    let mut changed = false;
+
+    for line in raw.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if is_minified_bundle_line(trimmed) {
+            out.push(format!(
+                "[minified/base64 blob omitted: {} bytes]",
+                trimmed.len()
+            ));
+            folded = folded.saturating_add(1);
+            changed = true;
+            continue;
+        }
+        let (b64_line, b64_count) = fold_inline_base64_data_uris(trimmed);
+        if b64_count > 0 && b64_line.len() < trimmed.len() {
+            out.push(b64_line);
+            folded = folded.saturating_add(b64_count);
+            changed = true;
+        } else {
+            out.push(trimmed.to_string());
+        }
+    }
+    if !changed {
+        (raw.to_string(), 0)
+    } else {
+        (out.join("\n"), folded)
+    }
+}
+
+fn skip_leading_timestamp(line: &str) -> Option<(usize, usize)> {
+    let bytes = line.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    if bytes[0] == b'[' {
+        let close = line[1..line.len().min(42)].find(']')?;
+        let inner = &line[1..1 + close];
+        if inner.contains(':')
+            && inner.bytes().any(|b| b.is_ascii_digit())
+            && inner.bytes().all(|b| {
+                b.is_ascii_digit()
+                    || matches!(b, b':' | b'-' | b'.' | b'T' | b'Z' | b'+' | b' ' | b'/')
+            })
+        {
+            return Some((0, 1 + close + 1));
+        }
+    }
+    // Google glog: `[IWEF]MMDD HH:MM:SS.uuuuuu <thread_id>` (retains `[IWEF]` severity bit in dedup key).
+    if bytes.len() >= 18
+        && matches!(bytes[0], b'I' | b'W' | b'E' | b'F')
+        && bytes[1..5].iter().all(u8::is_ascii_digit)
+        && bytes[5] == b' '
+        && bytes[6..8].iter().all(u8::is_ascii_digit)
+        && bytes[8] == b':'
+        && bytes[9..11].iter().all(u8::is_ascii_digit)
+        && bytes[11] == b':'
+        && bytes[12..14].iter().all(u8::is_ascii_digit)
+    {
+        let mut idx = 14;
+        if bytes.get(idx) == Some(&b'.') {
+            idx += 1 + bytes[idx + 1..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+        }
+        idx += bytes[idx..].iter().take_while(|&&b| b == b' ').count();
+        idx += bytes[idx..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        return Some((1, idx));
+    }
+    let has_iso_date = bytes.len() >= 19
+        && bytes[0..4].iter().all(u8::is_ascii_digit)
+        && bytes[4] == b'-'
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[7] == b'-'
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+        && (bytes[10] == b' ' || bytes[10] == b'T')
+        && bytes[11..13].iter().all(u8::is_ascii_digit)
+        && bytes[13] == b':'
+        && bytes[14..16].iter().all(u8::is_ascii_digit)
+        && bytes[16] == b':'
+        && bytes[17..19].iter().all(u8::is_ascii_digit);
+    if has_iso_date {
+        let mut idx = 19;
+        if idx < bytes.len() && (bytes[idx] == b'.' || bytes[idx] == b',') {
+            idx += 1;
+            while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+                idx += 1;
+            }
+        }
+        if idx < bytes.len() && bytes[idx] == b'Z' {
+            idx += 1;
+        } else if idx + 6 <= bytes.len()
+            && (bytes[idx] == b'+' || bytes[idx] == b'-')
+            && bytes[idx + 1..idx + 3].iter().all(u8::is_ascii_digit)
+            && bytes[idx + 3] == b':'
+            && bytes[idx + 4..idx + 6].iter().all(u8::is_ascii_digit)
+        {
+            idx += 6;
+        }
+        return Some((0, idx));
+    }
+    let has_hms = bytes.len() >= 8
+        && bytes[0..2].iter().all(u8::is_ascii_digit)
+        && bytes[2] == b':'
+        && bytes[3..5].iter().all(u8::is_ascii_digit)
+        && bytes[5] == b':'
+        && bytes[6..8].iter().all(u8::is_ascii_digit);
+    if has_hms {
+        let mut idx = 8;
+        if idx < bytes.len() && (bytes[idx] == b'.' || bytes[idx] == b',') {
+            idx += 1;
+            while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+                idx += 1;
+            }
+        }
+        return Some((0, idx));
+    }
+    None
+}
+
+fn is_token_boundary(bytes: &[u8], idx: Option<usize>) -> bool {
+    match idx {
+        None => true,
+        Some(pos) => !bytes[pos].is_ascii_alphanumeric() && bytes[pos] != b'_',
+    }
+}
+
+fn is_uuid_at(bytes: &[u8], pos: usize) -> Option<usize> {
+    if pos + 36 > bytes.len() {
+        return None;
+    }
+    let s = &bytes[pos..pos + 36];
+    let hyphens = [8, 13, 18, 23];
+    for (idx, &b) in s.iter().enumerate() {
+        if hyphens.contains(&idx) {
+            if b != b'-' {
+                return None;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return None;
+        }
+    }
+    if is_token_boundary(bytes, pos.checked_sub(1))
+        && is_token_boundary(bytes, (pos + 36 < bytes.len()).then_some(pos + 36))
+    {
+        Some(pos + 36)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn is_protected_error_or_warn_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let bytes = trimmed.as_bytes();
+    let is_glog_wef = bytes.len() >= 14
+        && matches!(bytes[0], b'W' | b'E' | b'F')
+        && bytes[1..5].iter().all(u8::is_ascii_digit)
+        && bytes[5] == b' '
+        && bytes[6..8].iter().all(u8::is_ascii_digit)
+        && bytes[8] == b':'
+        && bytes[9..11].iter().all(u8::is_ascii_digit);
+    if is_glog_wef {
+        return true;
+    }
+    [
+        "ERROR",
+        "WARN",
+        "FATAL",
+        "PANIC",
+        "Traceback",
+        "Exception",
+        "FAILED",
+        "exit status",
+    ]
+    .iter()
+    .any(|kw| line.contains(kw))
+}
+
+fn match_duration_at(bytes: &[u8], pos: usize) -> Option<usize> {
+    if !is_token_boundary(bytes, pos.checked_sub(1)) || !bytes[pos].is_ascii_digit() {
+        return None;
+    }
+    let mut j = pos;
+    while j < bytes.len() && bytes[j].is_ascii_digit() {
+        j += 1;
+    }
+    if j + 1 < bytes.len() && bytes[j] == b'.' && bytes[j + 1].is_ascii_digit() {
+        j += 1;
+        while j < bytes.len() && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+    }
+    for unit in [
+        b"ms".as_slice(),
+        b"us".as_slice(),
+        b"ns".as_slice(),
+        b"s".as_slice(),
+    ] {
+        if j + unit.len() <= bytes.len()
+            && &bytes[j..j + unit.len()] == unit
+            && is_token_boundary(
+                bytes,
+                (j + unit.len() < bytes.len()).then_some(j + unit.len()),
+            )
+        {
+            return Some(j + unit.len());
+        }
+    }
+    None
+}
+
+fn normalize_log_dedup_key(cleaned_line: &str, allow_hex_without_ts: bool) -> (String, bool, bool) {
+    let bytes = cleaned_line.as_bytes();
+    let trimmed_start = cleaned_line.trim_start();
+    let ts_span = skip_leading_timestamp(cleaned_line);
+    let has_ts = ts_span.is_some();
+
+    if !has_ts
+        && (!allow_hex_without_ts
+            || trimmed_start.starts_with('"')
+            || trimmed_start.starts_with('{'))
+    {
+        return (cleaned_line.to_string(), false, false);
+    }
+
+    let mut out = String::with_capacity(cleaned_line.len());
+    let mut normalized = false;
+    let mut i = 0usize;
+
+    if let Some((start, end)) = ts_span {
+        out.push_str(&cleaned_line[..start]);
+        out.push_str("<TS>");
+        i = end;
+        normalized = true;
+    }
+
+    while i < bytes.len() {
+        if let Some(uuid_end) = is_uuid_at(bytes, i) {
+            out.push_str("<HEX>");
+            i = uuid_end;
+            normalized = true;
+            continue;
+        }
+        if is_token_boundary(bytes, i.checked_sub(1))
+            && i + 3 <= bytes.len()
+            && bytes[i] == b'0'
+            && (bytes[i + 1] == b'x' || bytes[i + 1] == b'X')
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j].is_ascii_hexdigit() {
+                j += 1;
+            }
+            if j >= i + 8 && is_token_boundary(bytes, (j < bytes.len()).then_some(j)) {
+                out.push_str("<HEX>");
+                i = j;
+                normalized = true;
+                continue;
+            }
+        }
+        if let Some(dur_end) = match_duration_at(bytes, i) {
+            out.push_str("<DUR>");
+            i = dur_end;
+            normalized = true;
+            continue;
+        }
+        if is_token_boundary(bytes, i.checked_sub(1)) && bytes[i].is_ascii_digit() {
+            let mut j = i;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j - i >= 3 && is_token_boundary(bytes, (j < bytes.len()).then_some(j)) {
+                out.push_str("<NUM>");
+                i = j;
+                normalized = true;
+                continue;
+            }
+        }
+        if is_token_boundary(bytes, i.checked_sub(1)) && bytes[i].is_ascii_hexdigit() {
+            let mut j = i;
+            let mut has_digit = false;
+            let mut has_alpha = false;
+            while j < bytes.len() && bytes[j].is_ascii_hexdigit() {
+                if bytes[j].is_ascii_digit() {
+                    has_digit = true;
+                } else {
+                    has_alpha = true;
+                }
+                j += 1;
+            }
+            let hex_len = j - i;
+            if is_token_boundary(bytes, (j < bytes.len()).then_some(j))
+                && ((hex_len >= 8 && has_digit && has_alpha) || hex_len >= 12)
+            {
+                out.push_str("<HEX>");
+                i = j;
+                normalized = true;
+                continue;
+            }
+        }
+
+        let ch_len = cleaned_line[i..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&cleaned_line[i..i + ch_len]);
+        i += ch_len;
+    }
+
+    (out, normalized, has_ts)
+}
+
+fn json_discriminant(val: &Value) -> u8 {
+    match val {
+        Value::Null => 0,
+        Value::Bool(_) => 1,
+        Value::Number(_) => 2,
+        Value::String(_) => 3,
+        Value::Array(_) => 4,
+        Value::Object(_) => 5,
+    }
+}
+
+fn is_homogeneous_json_array(items: &[Value]) -> bool {
+    if items.len() <= JSON_ARRAY_FOLD_THRESHOLD {
+        return false;
+    }
+    let mut counts = [0usize; 6];
+    for item in items {
+        counts[usize::from(json_discriminant(item))] += 1;
+    }
+    let max_kind = counts.into_iter().max().unwrap_or(0);
+    max_kind.saturating_mul(10) >= items.len().saturating_mul(8)
+}
+
+/// Deterministically compacts verbose text blocks (bloat paths, HTML, JSON arrays, minified bundles, log timestamps, and >20KB skeletons).
 pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
     if raw.len() < 48 {
         return (raw.to_string(), 0, 0);
+    }
+
+    let trimmed_start = raw.trim_start();
+    if raw.len() > STRUCTURED_BLOB_THRESHOLD_BYTES && looks_like_scraped_html(trimmed_start) {
+        let (html_cleaned, html_stripped) = strip_scraped_html(raw);
+        if html_stripped > 0 && html_cleaned.len() < raw.len() {
+            return (html_cleaned, html_stripped, 0);
+        }
+    }
+
+    if raw.len() > STRUCTURED_BLOB_THRESHOLD_BYTES
+        && (trimmed_start.starts_with('[') || trimmed_start.starts_with('{'))
+    {
+        if let Ok(mut parsed_json) = serde_json::from_str::<Value>(raw) {
+            let mut b = 0u64;
+            let mut l = 0u64;
+            compact_json_value(&mut parsed_json, &mut b, &mut l);
+            let serialized = if raw.contains('\n') {
+                serde_json::to_string_pretty(&parsed_json)
+            } else {
+                serde_json::to_string(&parsed_json)
+            };
+            if let Ok(s) = serialized {
+                if (b > 0 || l > 0) && s.len() < raw.len() {
+                    return (s, b, l);
+                }
+            }
+        }
     }
 
     if raw.len() > SKELETON_THRESHOLD_BYTES {
@@ -931,8 +1609,12 @@ pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
             LargePayloadKind::PythonCode => fold_python_code_skeleton(raw),
             LargePayloadKind::GenericText => (raw.to_string(), 0),
         };
-        if skeleton.len() < raw.len() && folded_lines > 0 {
-            return (skeleton, 0, folded_lines);
+        if folded_lines > 0 {
+            let (final_skel, min_folded) = fold_minified_lines_in_text(&skeleton);
+            let total_folded = folded_lines.saturating_add(min_folded);
+            if final_skel.len() < raw.len() {
+                return (final_skel, 0, total_folded);
+            }
         }
     }
 
@@ -942,7 +1624,11 @@ pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
     let mut bloat_total: u64 = 0;
     let mut loop_collapsed: u64 = 0;
     let mut prev_line: Option<String> = None;
-    let mut repeat_run: u64 = 0;
+    let mut prev_dedup_key: Option<String> = None;
+    let mut exact_repeat_run: u64 = 0;
+    let mut similar_repeat_run: u64 = 0;
+    let mut similar_start_line: usize = 0;
+    let mut similar_end_line: usize = 0;
     let mut seen_counts: HashMap<String, u64> = HashMap::new();
     let mut blank_run: u64 = 0;
 
@@ -956,44 +1642,147 @@ pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
         }
     };
 
-    let flush_repeats = |out: &mut Vec<String>, rep: &mut u64| {
-        if *rep > 0 {
-            out.push(format!("[compacted {} repeated loop echo lines]", *rep));
-            *rep = 0;
+    let flush_repeats = |out: &mut Vec<String>,
+                         exact_rep: &mut u64,
+                         sim_rep: &mut u64,
+                         sim_start: usize,
+                         sim_end: usize| {
+        if *exact_rep > 0 {
+            out.push(format!(
+                "[compacted {} repeated loop echo lines]",
+                *exact_rep
+            ));
+            *exact_rep = 0;
+        }
+        if *sim_rep > 0 {
+            out.push(format!(
+                "[repeated {} healthy INFO lines] (lines {sim_start}..{sim_end})",
+                *sim_rep
+            ));
+            *sim_rep = 0;
         }
     };
 
-    for raw_line in raw.lines() {
+    for (line_idx, raw_line) in raw.lines().enumerate() {
+        let line_no = line_idx + 1;
         if is_bloat_line(raw_line) {
-            flush_repeats(&mut out_lines, &mut repeat_run);
+            flush_repeats(
+                &mut out_lines,
+                &mut exact_repeat_run,
+                &mut similar_repeat_run,
+                similar_start_line,
+                similar_end_line,
+            );
             bloat_run = bloat_run.saturating_add(1);
             bloat_total = bloat_total.saturating_add(1);
             continue;
         }
         flush_bloat(&mut out_lines, &mut bloat_run);
 
-        let cleaned = collapse_horizontal_spaces(raw_line, preserve_indent);
+        let trimmed_line = raw_line.trim_end_matches('\r');
+        if is_minified_bundle_line(trimmed_line) {
+            flush_repeats(
+                &mut out_lines,
+                &mut exact_repeat_run,
+                &mut similar_repeat_run,
+                similar_start_line,
+                similar_end_line,
+            );
+            out_lines.push(format!(
+                "[minified/base64 blob omitted: {} bytes]",
+                trimmed_line.len()
+            ));
+            loop_collapsed = loop_collapsed.saturating_add(1);
+            prev_line = None;
+            prev_dedup_key = None;
+            continue;
+        }
+
+        let (b64_folded_line, b64_count) = fold_inline_base64_data_uris(raw_line);
+        let effective_line = if b64_count > 0 && b64_folded_line.len() < raw_line.len() {
+            loop_collapsed = loop_collapsed.saturating_add(b64_count);
+            b64_folded_line
+        } else {
+            raw_line.to_string()
+        };
+
+        let cleaned = collapse_horizontal_spaces(&effective_line, preserve_indent);
         if cleaned.is_empty() {
             blank_run = blank_run.saturating_add(1);
             if blank_run > 1 {
                 continue;
             }
-            flush_repeats(&mut out_lines, &mut repeat_run);
+            flush_repeats(
+                &mut out_lines,
+                &mut exact_repeat_run,
+                &mut similar_repeat_run,
+                similar_start_line,
+                similar_end_line,
+            );
             out_lines.push(String::new());
             prev_line = None;
+            prev_dedup_key = None;
             continue;
         }
         blank_run = 0;
 
+        if is_protected_error_or_warn_line(&cleaned) {
+            flush_repeats(
+                &mut out_lines,
+                &mut exact_repeat_run,
+                &mut similar_repeat_run,
+                similar_start_line,
+                similar_end_line,
+            );
+            prev_line = None;
+            prev_dedup_key = None;
+            out_lines.push(cleaned);
+            continue;
+        }
+
+        let (dedup_key, has_log_norm, has_ts) = normalize_log_dedup_key(&cleaned, !preserve_indent);
         if prev_line.as_deref() == Some(cleaned.as_str()) {
-            repeat_run = repeat_run.saturating_add(1);
+            if similar_repeat_run > 0 {
+                flush_repeats(
+                    &mut out_lines,
+                    &mut exact_repeat_run,
+                    &mut similar_repeat_run,
+                    similar_start_line,
+                    similar_end_line,
+                );
+            }
+            exact_repeat_run = exact_repeat_run.saturating_add(1);
             loop_collapsed = loop_collapsed.saturating_add(1);
             continue;
         }
-        flush_repeats(&mut out_lines, &mut repeat_run);
+        if has_log_norm && prev_dedup_key.as_deref() == Some(dedup_key.as_str()) {
+            if exact_repeat_run > 0 {
+                flush_repeats(
+                    &mut out_lines,
+                    &mut exact_repeat_run,
+                    &mut similar_repeat_run,
+                    similar_start_line,
+                    similar_end_line,
+                );
+            }
+            if similar_repeat_run == 0 {
+                similar_start_line = line_no;
+            }
+            similar_end_line = line_no;
+            similar_repeat_run = similar_repeat_run.saturating_add(1);
+            loop_collapsed = loop_collapsed.saturating_add(1);
+            continue;
+        }
+        flush_repeats(
+            &mut out_lines,
+            &mut exact_repeat_run,
+            &mut similar_repeat_run,
+            similar_start_line,
+            similar_end_line,
+        );
 
-        if !preserve_indent {
-            let count = seen_counts.entry(cleaned.clone()).or_insert(0);
+        if !preserve_indent || has_ts {
+            let count = seen_counts.entry(dedup_key.clone()).or_insert(0);
             *count = count.saturating_add(1);
             if *count > 2 && cleaned.len() >= 16 {
                 loop_collapsed = loop_collapsed.saturating_add(1);
@@ -1002,11 +1791,18 @@ pub fn compact_text_payload(raw: &str) -> (String, u64, u64) {
         }
 
         prev_line = Some(cleaned.clone());
+        prev_dedup_key = Some(dedup_key);
         out_lines.push(cleaned);
     }
 
     flush_bloat(&mut out_lines, &mut bloat_run);
-    flush_repeats(&mut out_lines, &mut repeat_run);
+    flush_repeats(
+        &mut out_lines,
+        &mut exact_repeat_run,
+        &mut similar_repeat_run,
+        similar_start_line,
+        similar_end_line,
+    );
 
     let joined_raw = out_lines.join("\n");
     let joined = if preserve_indent {
@@ -1064,6 +1860,30 @@ fn compact_json_value(val: &mut Value, bloat_stripped: &mut u64, loop_collapsed:
                 }
                 next_items.push(item);
             }
+            if is_homogeneous_json_array(&next_items) {
+                let total = next_items.len();
+                let omitted = total.saturating_sub(4);
+                let end_idx = total.saturating_sub(1);
+                let mut folded: Vec<Value> = Vec::with_capacity(5);
+                folded.extend(next_items.iter().take(3).cloned());
+                let marker = if let Some(Value::Object(first_map)) = next_items.first() {
+                    let mut keys: Vec<&str> = first_map.keys().map(String::as_str).collect();
+                    keys.sort_unstable();
+                    format!(
+                        "[... {omitted} items omitted (indices 3..{end_idx}); exact keys: {{{}}}]",
+                        keys.join(", ")
+                    )
+                } else {
+                    format!("[... {omitted} similar items omitted (indices 3..{end_idx})]")
+                };
+                folded.push(Value::String(marker));
+                if let Some(last) = next_items.last() {
+                    folded.push(last.clone());
+                }
+                next_items = folded;
+                *loop_collapsed =
+                    loop_collapsed.saturating_add(u64::try_from(omitted).unwrap_or(0));
+            }
             if bloat_arr > 0 {
                 next_items.push(Value::String(format!(
                     "[compacted {bloat_arr} bloat entries (node_modules/target/.git)]"
@@ -1081,6 +1901,30 @@ fn compact_json_value(val: &mut Value, bloat_stripped: &mut u64, loop_collapsed:
         }
         _ => {}
     }
+}
+
+/// Compacts raw text without ever inflating byte length and computes deterministic token savings metrics.
+pub fn compact_text_with_metrics(raw: &str) -> (String, CompactionMetrics) {
+    let raw_bytes = u64::try_from(raw.len()).unwrap_or(u64::MAX);
+    let (candidate, bloat, loops) = compact_text_payload(raw);
+    let (final_text, bloat_lines_stripped, loop_echoes_collapsed) = if candidate.len() >= raw.len()
+    {
+        (raw.to_string(), 0, 0)
+    } else {
+        (candidate, bloat, loops)
+    };
+    let compacted_bytes = u64::try_from(final_text.len()).unwrap_or(raw_bytes);
+    let bytes_saved = raw_bytes.saturating_sub(compacted_bytes);
+    let tokens_saved = bytes_saved.div_ceil(BYTES_PER_TOKEN);
+    let metrics = CompactionMetrics {
+        raw_bytes,
+        compacted_bytes,
+        bytes_saved,
+        tokens_saved,
+        bloat_lines_stripped,
+        loop_echoes_collapsed,
+    };
+    (final_text, metrics)
 }
 
 /// Locally compacts verbose upstream MCP stdio payloads without modifying JSON-RPC envelopes or invoking cloud endpoints.
@@ -1365,5 +2209,180 @@ mod tests {
         assert!(diff_compacted.contains("@@ -1,30 +1,60 @@"));
         assert!(diff_compacted.contains("[collapsed 10 unchanged context lines]"));
         assert!(diff_compacted.contains("+new_value();"));
+    }
+
+    #[test]
+    fn scraped_html_strips_scripts_styles_svg_comments_and_attrs_preserving_links() {
+        let mut html = String::from(
+            "<!DOCTYPE html>\n<html>\n<head>\n<script>const x = 1; console.log('huge');</script>\n<style>.btn { color: red; }</style>\n<!-- verbose comment block -->\n</head>\n<body>\n<h1 class=\"hero-title text-4xl\" style=\"margin:0\">MONAA Guard</h1>\n<svg class=\"icon\" viewBox=\"0 0 24 24\"><path d=\"M0 0h24v24\"/></svg>\n<noscript>Please enable JS</noscript>\n<a href=\"https://monaa.tech/guard\" class=\"cta-btn primary\" style=\"background:#000\">Start Trial</a>\n",
+        );
+        for idx in 0..120 {
+            html.push_str(&format!(
+                "<div class=\"card p-4 shadow-md border\" style=\"padding:12px;color:#111\"><!-- item {idx} --><p class=\"copy\">Row {idx} telemetry check</p></div>\n"
+            ));
+        }
+        html.push_str("</body>\n</html>\n");
+        assert!(html.len() > STRUCTURED_BLOB_THRESHOLD_BYTES);
+
+        let (compacted, stripped, _) = compact_text_payload(&html);
+        assert!(stripped > 100);
+        assert!(compacted.len() < html.len());
+        assert!(!compacted.contains("<script"));
+        assert!(!compacted.contains("<style"));
+        assert!(!compacted.contains("<svg"));
+        assert!(!compacted.contains("<noscript"));
+        assert!(!compacted.contains("verbose comment block"));
+        assert!(!compacted.contains("class=\""));
+        assert!(!compacted.contains("style=\""));
+        assert!(compacted.contains("<h1>MONAA Guard</h1>"));
+        assert!(compacted.contains("<a href=\"https://monaa.tech/guard\">Start Trial</a>"));
+        assert!(compacted.contains("Row 0 telemetry check"));
+    }
+
+    #[test]
+    fn homogeneous_json_array_folds_value_and_raw_string_above_threshold() {
+        let items: Vec<Value> = (0..18)
+            .map(|i| {
+                serde_json::json!({
+                    "id": i,
+                    "service": "monaa-guard",
+                    "payload": "x".repeat(520)
+                })
+            })
+            .collect();
+        let raw_arr = serde_json::to_string_pretty(&items).unwrap_or_default();
+        assert!(raw_arr.len() > STRUCTURED_BLOB_THRESHOLD_BYTES);
+
+        let (comp_str, _, folded_count) = compact_text_payload(&raw_arr);
+        assert_eq!(folded_count, 14);
+        assert!(comp_str.contains(
+            "[... 14 items omitted (indices 3..17); exact keys: {id, payload, service}]"
+        ));
+        assert!(comp_str.len() < raw_arr.len());
+        let parsed: Value = serde_json::from_str(&comp_str).unwrap_or(Value::Null);
+        let arr = parsed.as_array();
+        assert_eq!(arr.map(Vec::len), Some(5));
+        assert_eq!(
+            arr.and_then(|a| a.first()).and_then(|v| v["id"].as_u64()),
+            Some(0)
+        );
+        assert_eq!(
+            arr.and_then(|a| a.last()).and_then(|v| v["id"].as_u64()),
+            Some(17)
+        );
+
+        let mut upstream = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "result": {
+                "rows": (0..12).map(|i| serde_json::json!({"row": i, "msg": "row entry"})).collect::<Vec<_>>()
+            }
+        });
+        let metrics = compact_upstream_response(&mut upstream);
+        assert!(metrics.loop_echoes_collapsed >= 8);
+        let rows = upstream.pointer("/result/rows").and_then(Value::as_array);
+        assert_eq!(rows.map(Vec::len), Some(5));
+        assert_eq!(
+            rows.and_then(|r| r.get(3)).and_then(Value::as_str),
+            Some("[... 8 items omitted (indices 3..11); exact keys: {msg, row}]")
+        );
+    }
+
+    #[test]
+    fn minified_js_bundle_line_and_timestamp_log_dedup_work_without_inflating() {
+        let mut js_chunk = String::from("(self.webpackChunk=self.webpackChunk||[]).push([[123],{");
+        for i in 0..220 {
+            js_chunk.push_str(&format!("{i}:(e,t,r)=>{{e.exports=r({i})+t;}},"));
+        }
+        js_chunk.push_str("}]);\n");
+        let semicolon_dense = format!(
+            "const a=1;let b=2;{}\n",
+            (0..80).map(|i| format!("x{i}=y{i}+1;")).collect::<String>()
+        );
+        assert!(semicolon_dense.trim_end().len() > 600);
+        let inline_b64 = format!(
+            "<img src=\"data:image/png;base64,{}\">\n",
+            "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5+/==".repeat(6)
+        );
+        let spaced_long_line = "word ".repeat(450);
+        let payload = format!(
+            "header: app build\n{js_chunk}{semicolon_dense}{inline_b64}{spaced_long_line}\nfooter: ok\n"
+        );
+        let (min_out, _, min_loops) = compact_text_payload(&payload);
+        assert_eq!(min_loops, 3);
+        assert!(min_out.contains(&format!(
+            "[minified/base64 blob omitted: {} bytes]",
+            js_chunk.trim_end().len()
+        )));
+        assert!(min_out.contains(&format!(
+            "[minified/base64 blob omitted: {} bytes]",
+            semicolon_dense.trim_end().len()
+        )));
+        assert!(min_out.contains("[minified/base64 blob omitted:"));
+        assert!(!min_out.contains("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5"));
+        assert!(min_out.contains("word word"));
+        assert!(min_out.contains("footer: ok"));
+
+        let logs = [
+            "2026-12-08 02:14:01.102 INFO daemon heartbeat ok pid=4821 port=8080 bytes=4096 latency=12.4ms req_id=0xdeadbeef0001",
+            "2026-12-08 02:14:02.215 INFO daemon heartbeat ok pid=4822 port=8081 bytes=8192 latency=18.9ms req_id=0xdeadbeef0002",
+            "2026-12-08 02:14:03.330 INFO daemon heartbeat ok pid=4823 port=8082 bytes=16384 latency=9.1ms req_id=0xdeadbeef0003",
+            "2026-12-08 02:14:04.445 INFO daemon heartbeat ok pid=4824 port=8083 bytes=32768 latency=104.2ms req_id=0xdeadbeef0004",
+            "[12:34:56] INFO socket poll trace=a1b2c3d4e5f60718 port=9001 ok",
+            "[12:34:57] INFO socket poll trace=ff00112233445566 port=9002 ok",
+        ]
+        .join("\n");
+        let (log_out, _, log_loops) = compact_text_payload(&logs);
+        assert_eq!(log_loops, 4);
+        assert!(log_out.contains("req_id=0xdeadbeef0001"));
+        assert!(log_out.contains("[repeated 3 healthy INFO lines] (lines 2..4)"));
+        assert!(log_out.contains("trace=a1b2c3d4e5f60718"));
+        assert!(log_out.contains("[repeated 1 healthy INFO lines] (lines 6..6)"));
+
+        // Non-inflation guard stays strict even for short structured text and server.json SHA-256 digests.
+        let short_clean = "def ping():\n    return \"ok\"";
+        let (short_out, b, l) = compact_text_payload(short_clean);
+        assert_eq!(short_out, short_clean);
+        assert_eq!((b, l), (0, 0));
+
+        let readme_server = format!(
+            "{}\n{}",
+            include_str!("../../../README.md"),
+            include_str!("../../../server.json")
+        );
+        let (doc_out, doc_b, doc_l) = compact_text_payload(&readme_server);
+        assert_eq!(doc_out, readme_server);
+        assert_eq!((doc_b, doc_l), (0, 0));
+    }
+
+    #[test]
+    fn google_glog_info_collapses_while_errors_warns_and_tracebacks_stay_verbatim() {
+        let glogs = [
+            "I1128 00:15:30.843856  378519 http_helpers.go:787] URL: https://api.monaa.dev/v1/tick port=18188 dur=11.2ms Trace: 0x3a90a9389e39f036",
+            "I1128 00:15:31.102441  378520 http_helpers.go:787] URL: https://api.monaa.dev/v1/tick port=18189 dur=14.8ms Trace: 0x4b81b049af40a147",
+            "I1128 00:15:32.220190  378521 http_helpers.go:787] URL: https://api.monaa.dev/v1/tick port=18190 dur=19.5ms Trace: 0x5c92c150ba51b258",
+            "E1129 00:15:33.100001  378522 router.go:99] failed upstream handshake trace=0xaaaabbbbccccdddd",
+            "E1129 00:15:34.200002  378523 router.go:99] failed upstream handshake trace=0x1111222233334444",
+            "2026-12-08 02:20:01.100 ERROR connection reset by peer req=0xdeadbeef0001",
+            "2026-12-08 02:20:02.200 ERROR connection reset by peer req=0xdeadbeef0002",
+            "2026-12-08 02:20:03.300 WARN slow disk flush queue=120ms",
+            "2026-12-08 02:20:04.400 WARN slow disk flush queue=240ms",
+            "2026-12-08 02:20:05.500 Traceback (most recent call last): File \"app.py\", line 12",
+            "2026-12-08 02:20:06.600 Traceback (most recent call last): File \"app.py\", line 12",
+        ]
+        .join("\n");
+        let (out, _, collapsed) = compact_text_payload(&glogs);
+        assert_eq!(collapsed, 2);
+        assert!(out.contains("Trace: 0x3a90a9389e39f036"));
+        assert!(out.contains("[repeated 2 healthy INFO lines] (lines 2..3)"));
+        assert!(!out.contains("0x4b81b049af40a147"));
+        // Every warning, error, E-glog, and traceback must remain 100% verbatim.
+        assert!(out.contains("trace=0xaaaabbbbccccdddd"));
+        assert!(out.contains("trace=0x1111222233334444"));
+        assert!(out.contains("req=0xdeadbeef0001"));
+        assert!(out.contains("req=0xdeadbeef0002"));
+        assert!(out.contains("queue=120ms"));
+        assert!(out.contains("queue=240ms"));
+        assert_eq!(out.matches("Traceback (most recent call last)").count(), 2);
     }
 }

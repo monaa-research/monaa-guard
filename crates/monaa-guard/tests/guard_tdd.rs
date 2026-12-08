@@ -64,15 +64,38 @@ fn t1_init_scaffold_creates_spec_tasks_skill_mcp_and_toml() -> DynResult<()> {
     let spec = fs::read_to_string(dir.path.join("SPEC.md"))?;
     let tasks = fs::read_to_string(dir.path.join("TASKS.md"))?;
     let skill = fs::read_to_string(dir.path.join("SKILL.md"))?;
+    let claude = fs::read_to_string(dir.path.join("CLAUDE.md"))?;
     let mcp_json: Value = serde_json::from_str(&fs::read_to_string(dir.path.join(".mcp.json"))?)?;
+    let claude_settings: Value = serde_json::from_str(&fs::read_to_string(
+        dir.path.join(".claude").join("settings.json"),
+    )?)?;
     let toml_raw = fs::read_to_string(dir.path.join("monaa-guard.toml"))?;
 
     assert!(spec.contains("Zero-latency SQLite log analyzer CLI"));
     assert!(tasks.contains("[ ]"));
     assert!(skill.contains("monaa-guard proxy"));
+    assert!(skill.contains("## OUTPUT_BUDGET"));
+    assert!(claude.contains("## OUTPUT_BUDGET"));
+    assert!(claude.contains("output_mode: `terse`"));
     assert_eq!(
         mcp_json["mcpServers"]["monaa-guard"]["command"],
         "monaa-guard"
+    );
+    assert_eq!(
+        claude_settings["hooks"]["PreToolUse"][0]["matcher"],
+        "Bash|Read|Edit|Write"
+    );
+    assert_eq!(
+        claude_settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        "monaa-guard hook pre-tool"
+    );
+    assert_eq!(
+        claude_settings["hooks"]["PostToolUse"][0]["matcher"],
+        "Bash|Read"
+    );
+    assert_eq!(
+        claude_settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"],
+        "monaa-guard hook post-tool"
     );
     assert!(toml_raw.contains("free_daily_call_cap"));
     Ok(())
@@ -1261,6 +1284,7 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
         .arg("mcp")
         .current_dir(&dir.path)
         .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
+        .env("MONAA_OUTPUT_MODE", "terse")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1340,6 +1364,29 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
                 "arguments": { "iterations": 120 }
             }
         }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_route_effort",
+                "arguments": {
+                    "prompt": "implement retry helper with unit test",
+                    "payload_tokens": 1500,
+                    "error_lines": 1,
+                    "security_triggered": false
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_compact_payload",
+                "arguments": { "payload": "{\"a\":1,\"b\":2}", "record_savings": false }
+            }
+        }),
     ];
 
     for req in requests {
@@ -1363,7 +1410,7 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
         .filter(|l| !l.trim().is_empty())
         .map(serde_json::from_str::<Value>)
         .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(lines.len(), 8, "notifications must not emit responses");
+    assert_eq!(lines.len(), 10, "notifications must not emit responses");
 
     // 1. initialize
     assert_eq!(lines[0]["id"], 1);
@@ -1375,18 +1422,22 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
     assert_eq!(lines[1]["id"], 2);
     assert!(lines[1]["result"].is_object());
 
-    // 3. tools/list (5 documented tools + inputSchema + readOnlyHint)
+    // 3. tools/list (7 documented tools + inputSchema + readOnlyHint; never injects _monaa_hint)
     assert_eq!(lines[2]["id"], 3);
+    assert!(lines[2]["result"].get("_monaa_hint").is_none());
+    assert!(lines[2]["result"].pointer("/_meta/_monaa_hint").is_none());
     let tools = lines[2]["result"]["tools"]
         .as_array()
         .ok_or("tools/list missing array")?;
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 7);
     for expected_name in [
         "monaa_check_command_safety",
         "monaa_compact_payload",
         "monaa_savings_report",
         "monaa_doctor",
         "monaa_inspect_policy",
+        "monaa_route_effort",
+        "monaa_evict_history",
     ] {
         let tool = tools
             .iter()
@@ -1421,6 +1472,11 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
             .unwrap_or(0)
             > 0
     );
+    assert_eq!(
+        lines[5]["result"]["_meta"]["_monaa_hint"],
+        "terse: preserve code/errors/numbers; omit filler"
+    );
+    assert!(lines[5]["result"].get("_monaa_hint").is_none());
 
     // 7. savings report reads persisted ledger & expanded RollupReport fields
     assert_eq!(lines[6]["id"], 7);
@@ -1464,6 +1520,151 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
         lines[7]["result"]["structuredContent"]["outbound_llm_keys_transmitted"],
         0
     );
+
+    // 9. monaa_route_effort over stdio
+    assert_eq!(lines[8]["id"], 9);
+    assert_eq!(lines[8]["result"]["structuredContent"]["tier"], "medium");
+    assert_eq!(
+        lines[8]["result"]["structuredContent"]["suggested_model_class"],
+        "balanced-sonnet"
+    );
+    assert_eq!(
+        lines[8]["result"]["_meta"]["_monaa_hint"],
+        "terse: preserve code/errors/numbers; omit filler"
+    );
+    assert!(lines[8]["result"].get("_monaa_hint").is_none());
+
+    // 10. clean 13-byte un-compacted payload (`bytes_saved == 0`) still gets `_meta._monaa_hint` in terse mode
+    assert_eq!(lines[9]["id"], 10);
+    assert_eq!(
+        lines[9]["result"]["content"][0]["text"],
+        "{\"a\":1,\"b\":2}"
+    );
+    assert_eq!(lines[9]["result"]["_meta"]["bytes_saved"], 0);
+    assert_eq!(lines[9]["result"]["_meta"]["tokens_saved"], 0);
+    assert_eq!(
+        lines[9]["result"]["_meta"]["_monaa_hint"],
+        "terse: preserve code/errors/numbers; omit filler"
+    );
+    assert!(lines[9]["result"].get("_monaa_hint").is_none());
+
+    // 11. `MONAA_OUTPUT_MODE=normal` and unset omit `_monaa_hint` completely
+    let short_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "monaa_compact_payload",
+            "arguments": { "payload": "{\"a\":1,\"b\":2}", "record_savings": false }
+        }
+    });
+    let short_line = format!("{}\n", serde_json::to_string(&short_req)?);
+    for mode_opt in [Some("normal"), None] {
+        let mut cmd = Command::new(bin);
+        cmd.arg("mcp")
+            .current_dir(&dir.path)
+            .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        match mode_opt {
+            Some(m) => {
+                cmd.env("MONAA_OUTPUT_MODE", m);
+            }
+            None => {
+                cmd.env_remove("MONAA_OUTPUT_MODE");
+            }
+        }
+        let mut child_mode = cmd.spawn()?;
+        let mut stdin_mode = child_mode
+            .stdin
+            .take()
+            .ok_or("failed opening mode child stdin")?;
+        stdin_mode.write_all(short_line.as_bytes())?;
+        stdin_mode.flush()?;
+        drop(stdin_mode);
+        let out_mode = tokio::task::spawn_blocking(move || child_mode.wait_with_output()).await??;
+        assert!(out_mode.status.success());
+        let resp_val: Value = serde_json::from_str(String::from_utf8(out_mode.stdout)?.trim())?;
+        assert!(
+            resp_val["result"].pointer("/_meta/_monaa_hint").is_none(),
+            "mode={mode_opt:?} must omit _meta._monaa_hint"
+        );
+        assert!(
+            resp_val["result"].get("_monaa_hint").is_none(),
+            "mode={mode_opt:?} must omit top-level _monaa_hint"
+        );
+    }
+
+    // 12. `run_stdio_proxy` (`monaa-guard proxy`) injects `_monaa_hint` on un-compacted upstream tool results in terse mode
+    #[cfg(unix)]
+    {
+        let proxy_shards = dir.path.join("proxy_shards");
+        let upstream_cmd = format!(
+            "env MONAA_OUTPUT_MODE=normal '{}' mcp",
+            bin.replace('\'', "'\\''")
+        );
+        let mut proxy_child = Command::new(bin)
+            .args(["--shards-dir"])
+            .arg(&proxy_shards)
+            .args(["proxy", "--upstream", &upstream_cmd])
+            .current_dir(&dir.path)
+            .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
+            .env("MONAA_OUTPUT_MODE", "terse")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut proxy_stdin = proxy_child
+            .stdin
+            .take()
+            .ok_or("failed opening proxy child stdin")?;
+        let route_proxy_req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_route_effort",
+                "arguments": {
+                    "prompt": "rename variable foo",
+                    "payload_tokens": 80,
+                    "error_lines": 0,
+                    "security_triggered": false
+                }
+            }
+        });
+        let proxy_input = format!("{short_line}{}\n", serde_json::to_string(&route_proxy_req)?);
+        proxy_stdin.write_all(proxy_input.as_bytes())?;
+        proxy_stdin.flush()?;
+        drop(proxy_stdin);
+        let proxy_out =
+            tokio::task::spawn_blocking(move || proxy_child.wait_with_output()).await??;
+        assert!(
+            proxy_out.status.success(),
+            "proxy stderr={}",
+            String::from_utf8_lossy(&proxy_out.stderr)
+        );
+        let proxy_lines: Vec<Value> = String::from_utf8(proxy_out.stdout)?
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(serde_json::from_str::<Value>)
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(proxy_lines.len(), 2);
+        assert_eq!(
+            proxy_lines[0]["result"]["_meta"]["bytes_saved"], 0,
+            "proxy payload must stay un-compacted"
+        );
+        assert_eq!(
+            proxy_lines[0]["result"]["_meta"]["_monaa_hint"],
+            "terse: preserve code/errors/numbers; omit filler"
+        );
+        assert!(proxy_lines[0]["result"].get("_monaa_hint").is_none());
+        assert_eq!(
+            proxy_lines[1]["result"]["_meta"]["_monaa_hint"],
+            "terse: preserve code/errors/numbers; omit filler"
+        );
+        assert!(proxy_lines[1]["result"].get("_monaa_hint").is_none());
+    }
 
     Ok(())
 }
@@ -1732,6 +1933,338 @@ fn t15_wire_stats_multi_shard_demo_verify_shards_and_tamper() -> DynResult<()> {
     assert!(post_reset.verified);
     assert_eq!(post_reset.shard_count, 1);
     assert_eq!(post_reset.turns_observed, 0);
+
+    Ok(())
+}
+
+fn run_hook_bin(
+    bin: &str,
+    subcmd: &str,
+    cwd: &std::path::Path,
+    savings_path: &std::path::Path,
+    mode_opt: Option<&str>,
+    stdin_json: &Value,
+) -> DynResult<std::process::Output> {
+    let mut cmd = std::process::Command::new(bin);
+    cmd.args(["hook", subcmd])
+        .current_dir(cwd)
+        .env("MONAA_GUARD_SAVINGS_PATH", savings_path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    match mode_opt {
+        Some(m) => {
+            cmd.env("MONAA_OUTPUT_MODE", m);
+        }
+        None => {
+            cmd.env_remove("MONAA_OUTPUT_MODE");
+        }
+    }
+    let mut child = cmd.spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let line = serde_json::to_string(stdin_json)?;
+        std::io::Write::write_all(&mut stdin, line.as_bytes())?;
+        std::io::Write::flush(&mut stdin)?;
+    }
+    Ok(child.wait_with_output()?)
+}
+
+#[test]
+fn t16_hook_pre_tool_post_tool_and_claude_settings_scaffold() -> DynResult<()> {
+    let dir = TempDir::new("t16_hook")?;
+    let savings_path = dir.path.join("savings.json");
+    let bin = env!("CARGO_BIN_EXE_monaa-guard");
+
+    // 1. CLI `init` generates `.claude/settings.json` idempotently with PreToolUse & PostToolUse hooks.
+    for _ in 0..2 {
+        let init_out = std::process::Command::new(bin)
+            .args(["init", "Hook CLI scaffold", "--dir"])
+            .arg(&dir.path)
+            .output()?;
+        assert!(
+            init_out.status.success(),
+            "init stderr={}",
+            String::from_utf8_lossy(&init_out.stderr)
+        );
+    }
+    let settings: Value = serde_json::from_str(&fs::read_to_string(
+        dir.path.join(".claude").join("settings.json"),
+    )?)?;
+    assert_eq!(
+        settings["hooks"]["PreToolUse"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        settings["hooks"]["PostToolUse"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        settings["hooks"]["PreToolUse"][0]["matcher"],
+        "Bash|Read|Edit|Write"
+    );
+    assert_eq!(
+        settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        "monaa-guard hook pre-tool"
+    );
+    assert_eq!(settings["hooks"]["PostToolUse"][0]["matcher"], "Bash|Read");
+    assert_eq!(
+        settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"],
+        "monaa-guard hook post-tool"
+    );
+
+    // 2. `pre-tool` blocks `.env` paths & `rm -rf` commands with exit code 2 + stderr reason.
+    for blocked_payload in [
+        json!({
+            "tool_name": "Read",
+            "tool_input": { "file_path": ".env" }
+        }),
+        json!({
+            "tool_name": "Write",
+            "tool_input": { "path": ".env.local", "content": "SECRET=1" }
+        }),
+        json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": "rm -rf /tmp/sensitive" }
+        }),
+        json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": "cat .env" }
+        }),
+    ] {
+        let out = run_hook_bin(
+            bin,
+            "pre-tool",
+            &dir.path,
+            &savings_path,
+            None,
+            &blocked_payload,
+        )?;
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit code 2 for {blocked_payload}, stdout={}, stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("BLOCKED"),
+            "missing BLOCKED reason in stderr: {stderr}"
+        );
+    }
+
+    // 3. `pre-tool` allows clean `src/main.rs` read/edit with exit code 0.
+    let allow_out = run_hook_bin(
+        bin,
+        "pre-tool",
+        &dir.path,
+        &savings_path,
+        None,
+        &json!({
+            "tool_name": "Read",
+            "tool_input": { "file_path": "src/main.rs" }
+        }),
+    )?;
+    assert_eq!(
+        allow_out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&allow_out.stderr)
+    );
+
+    // 4. `post-tool` compacts verbose `tool_response` & emits `_monaa_hint` when terse/ultra.
+    let mut verbose = String::new();
+    for i in 0..32 {
+        verbose.push_str(&format!("workspace/node_modules/dep-{i}/index.js\n"));
+    }
+    verbose.push_str("src/main.rs: ok\n");
+    let raw_len = verbose.len();
+
+    let post_terse = run_hook_bin(
+        bin,
+        "post-tool",
+        &dir.path,
+        &savings_path,
+        Some("terse"),
+        &json!({
+            "tool_name": "Bash",
+            "tool_response": &verbose
+        }),
+    )?;
+    assert_eq!(post_terse.status.code(), Some(0));
+    let terse_json: Value = serde_json::from_str(String::from_utf8(post_terse.stdout)?.trim())?;
+    assert!(terse_json["_meta"]["bytes_saved"].as_u64().unwrap_or(0) > 0);
+    let compacted_resp = terse_json["tool_response"]
+        .as_str()
+        .ok_or("missing compacted tool_response")?;
+    assert!(compacted_resp.len() < raw_len);
+    assert!(compacted_resp.contains("src/main.rs: ok"));
+    assert_eq!(
+        terse_json["_monaa_hint"],
+        "terse: preserve code/errors/numbers; omit filler"
+    );
+    assert_eq!(
+        terse_json["_meta"]["_monaa_hint"],
+        "terse: preserve code/errors/numbers; omit filler"
+    );
+    assert_eq!(
+        terse_json["hookSpecificOutput"]["hookEventName"],
+        "PostToolUse"
+    );
+
+    // 5. `post-tool` in `normal` mode compacts verbose output without `_monaa_hint` and emits nothing on un-compacted short output.
+    let post_normal_verbose = run_hook_bin(
+        bin,
+        "post-tool",
+        &dir.path,
+        &savings_path,
+        Some("normal"),
+        &json!({
+            "tool_name": "Read",
+            "tool_response": &verbose
+        }),
+    )?;
+    assert_eq!(post_normal_verbose.status.code(), Some(0));
+    let normal_json: Value =
+        serde_json::from_str(String::from_utf8(post_normal_verbose.stdout)?.trim())?;
+    assert!(normal_json["_meta"]["bytes_saved"].as_u64().unwrap_or(0) > 0);
+    assert!(normal_json.get("_monaa_hint").is_none());
+    assert!(normal_json["_meta"].get("_monaa_hint").is_none());
+
+    let post_normal_short = run_hook_bin(
+        bin,
+        "post-tool",
+        &dir.path,
+        &savings_path,
+        Some("normal"),
+        &json!({
+            "tool_name": "Read",
+            "tool_response": "fn main() {}"
+        }),
+    )?;
+    assert_eq!(post_normal_short.status.code(), Some(0));
+    assert!(String::from_utf8(post_normal_short.stdout)?
+        .trim()
+        .is_empty());
+
+    let post_terse_short = run_hook_bin(
+        bin,
+        "post-tool",
+        &dir.path,
+        &savings_path,
+        Some("terse"),
+        &json!({
+            "tool_name": "Read",
+            "tool_response": "fn main() {}"
+        }),
+    )?;
+    assert_eq!(post_terse_short.status.code(), Some(0));
+    let short_terse_json: Value =
+        serde_json::from_str(String::from_utf8(post_terse_short.stdout)?.trim())?;
+    assert_eq!(short_terse_json["_meta"]["bytes_saved"], 0);
+    assert_eq!(
+        short_terse_json["_monaa_hint"],
+        "terse: preserve code/errors/numbers; omit filler"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn t17_mcp_evict_history_subprocess_preserves_errors_pinned_recent() -> DynResult<()> {
+    let dir = TempDir::new("t17_evict")?;
+    let savings_path = dir.path.join("savings.json");
+    let bin = env!("CARGO_BIN_EXE_monaa-guard");
+
+    let stale_1 = "old verbose file walk alpha ".repeat(14);
+    let stale_2 = "old verbose build log beta ".repeat(14);
+    let stale_3 = "old redundant check gamma ".repeat(14);
+
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "monaa_evict_history",
+            "arguments": {
+                "turns": [
+                    { "role": "system", "content": "Follow SPEC.md strictly.", "is_pinned": false, "has_error": false },
+                    { "role": "user", "content": &stale_1 },
+                    { "role": "assistant", "content": &stale_2 },
+                    { "role": "assistant", "content": "blocked tool call -32022 on .env", "is_pinned": false, "has_error": false },
+                    { "role": "user", "content": "Pinned decision: keep Rust pure", "is_pinned": true },
+                    { "role": "assistant", "content": &stale_3 },
+                    { "role": "assistant", "content": "Explicit error flag turn", "has_error": true },
+                    { "role": "user", "content": "recent turn 1" },
+                    { "role": "assistant", "content": "recent turn 2" },
+                    { "role": "user", "content": "recent turn 3" },
+                    { "role": "assistant", "content": "recent turn 4" }
+                ],
+                "max_tokens": 90,
+                "keep_recent": 4
+            }
+        }
+    });
+
+    let mut child = std::process::Command::new(bin)
+        .arg("mcp")
+        .current_dir(&dir.path)
+        .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
+        .env("MONAA_OUTPUT_MODE", "terse")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let line = format!("{}\n", serde_json::to_string(&req)?);
+        std::io::Write::write_all(&mut stdin, line.as_bytes())?;
+        std::io::Write::flush(&mut stdin)?;
+    }
+    let out = child.wait_with_output()?;
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let resp: Value = serde_json::from_str(String::from_utf8(out.stdout)?.trim())?;
+    assert_eq!(
+        resp["result"]["_meta"]["_monaa_hint"],
+        "terse: preserve code/errors/numbers; omit filler"
+    );
+    let sc = &resp["result"]["structuredContent"];
+    assert_eq!(sc["evicted_turns"], 3);
+    assert!(sc["tokens_after"].as_u64().unwrap_or(u64::MAX) <= 90);
+    assert!(sc["tokens_saved"].as_u64().unwrap_or(0) > 0);
+    assert!(sc["tokens_before"].as_u64().unwrap_or(0) > sc["tokens_after"].as_u64().unwrap_or(0));
+
+    let contents: Vec<&str> = sc["turns"]
+        .as_array()
+        .ok_or("missing turns array")?
+        .iter()
+        .filter_map(|t| t["content"].as_str())
+        .collect();
+    assert!(contents.contains(&"Follow SPEC.md strictly."));
+    assert!(contents.contains(&"blocked tool call -32022 on .env"));
+    assert!(contents.contains(&"Pinned decision: keep Rust pure"));
+    assert!(contents.contains(&"Explicit error flag turn"));
+    assert!(contents
+        .iter()
+        .any(|c| c.starts_with("[evicted 2 stale turns; ") && c.ends_with(" tokens reclaimed]")));
+    assert!(contents
+        .iter()
+        .any(|c| c.starts_with("[evicted 1 stale turns; ") && c.ends_with(" tokens reclaimed]")));
+    for recent in [
+        "recent turn 1",
+        "recent turn 2",
+        "recent turn 3",
+        "recent turn 4",
+    ] {
+        assert!(contents.contains(&recent));
+    }
+    assert!(!contents.contains(&stale_1.as_str()));
+    assert!(!contents.contains(&stale_2.as_str()));
+    assert!(!contents.contains(&stale_3.as_str()));
 
     Ok(())
 }

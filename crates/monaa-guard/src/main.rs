@@ -12,13 +12,14 @@ use monaa_guard::cli::{
 };
 use monaa_guard::cloud_shim::CloudGuardClient;
 use monaa_guard::doctor::run_doctor_check;
+use monaa_guard::hook::{run_post_tool_cli, run_pre_tool_cli};
+use monaa_guard::init::{init_prototype_with_mode, OutputMode};
 use monaa_guard::license::{
     load_persisted_cert, resolve_cloud_base_url, save_persisted_cert, UPGRADE_CTA_MESSAGE,
 };
 use monaa_guard::mcp::{run_standalone_mcp_server, run_stdio_proxy_with_shards, ClientShimState};
 use monaa_guard::now_epoch_ms;
 use monaa_guard::policy::{GuardPolicy, LocalWireGuard};
-use monaa_guard::scaffold::init_prototype;
 use monaa_guard::stats::resolve_shards_dir;
 
 const DEFAULT_CERT_PATH: &str = ".monaa/license.json";
@@ -38,12 +39,27 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum HookAction {
+    /// Inspect PreToolUse stdin JSON via policy.rs (exit 2 on block, 0 on allow)
+    #[command(name = "pre-tool")]
+    PreTool {
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Compact PostToolUse tool_response and attach _monaa_hint when enabled
+    #[command(name = "post-tool")]
+    PostTool,
+}
+
+#[derive(Subcommand)]
 enum Commands {
-    /// Generate SPEC.md, TASKS.md, SKILL.md, .mcp.json, and monaa-guard.toml for a prototype idea
+    /// Generate SPEC.md, TASKS.md, SKILL.md, CLAUDE.md, .mcp.json, .claude/settings.json, and monaa-guard.toml for a prototype idea
     Init {
         idea: String,
         #[arg(long, default_value = ".")]
         dir: PathBuf,
+        #[arg(long, value_enum, default_value_t = OutputMode::Terse)]
+        output_mode: OutputMode,
     },
     /// Thin MCP 2026-07-28 stdio wrapper (wire checks + metadata-only cloud Pro forwarding)
     Proxy {
@@ -80,6 +96,11 @@ enum Commands {
     Doctor,
     /// Run standalone MCP 2026-07-28 stdio firewall and local payload compactor server
     Mcp,
+    /// Intercept Claude Code / Cursor PreToolUse & PostToolUse stdin JSON hooks
+    Hook {
+        #[command(subcommand)]
+        action: HookAction,
+    },
 }
 
 #[tokio::main]
@@ -88,7 +109,11 @@ async fn main() -> ExitCode {
     let cloud_base = resolve_cloud_base_url();
 
     match cli.command {
-        Commands::Init { idea, dir } => match init_prototype(&idea, &dir) {
+        Commands::Init {
+            idea,
+            dir,
+            output_mode,
+        } => match init_prototype_with_mode(&idea, &dir, output_mode) {
             Ok(report) => {
                 println!(
                     "Initialized prototype scaffold in {} ({} files)",
@@ -239,5 +264,9 @@ async fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        Commands::Hook { action } => match action {
+            HookAction::PreTool { config } => run_pre_tool_cli(config.as_deref()),
+            HookAction::PostTool => run_post_tool_cli(),
+        },
     }
 }
