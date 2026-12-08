@@ -250,6 +250,7 @@ jobs:
       - name: Generate SHA256SUMS.txt and publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           cd dist_all
@@ -261,9 +262,9 @@ jobs:
             echo "Expected 11 release assets, found $COUNT" >&2
             exit 1
           fi
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" * --clobber
-            gh release edit "$RELEASE_TAG" --title "monaa-guard ${RELEASE_TAG}" --latest
+          if gh release view "$RELEASE_TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" * -R "${{ github.repository }}" --clobber
+            gh release edit "$RELEASE_TAG" -R "${{ github.repository }}" --title "monaa-guard ${RELEASE_TAG}" --latest
           else
-            gh release create "$RELEASE_TAG" * --title "monaa-guard ${RELEASE_TAG}" --generate-notes --latest
+            gh release create "$RELEASE_TAG" * -R "${{ github.repository }}" --title "monaa-guard ${RELEASE_TAG}" --generate-notes --latest
           fi
