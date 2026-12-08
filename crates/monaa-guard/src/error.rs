@@ -8,6 +8,8 @@ pub const ERR_CLOUD_RUG_PULL: i64 = -32021;
 pub const ERR_POLICY_DENIED: i64 = -32022;
 /// JSON-RPC error code when financial account equity or notional exceeds `$5,000` (`500_000` cents) cap.
 pub const ERR_ACCOUNT_CAP_EXCEEDED: i64 = -32023;
+/// JSON-RPC error code when post-handshake `tools/list` drift or handshake tool poisoning is blocked.
+pub const ERR_TOOL_SCHEMA_DRIFT: i64 = -32023;
 
 #[derive(Debug, Error)]
 pub enum GuardError {
@@ -32,6 +34,9 @@ pub enum GuardError {
     #[error("multi-asset equity or order notional exceeds $5,000 cap (code -32023): {0}")]
     AccountCapExceeded(String),
 
+    #[error("TOOL_SCHEMA_DRIFT_DETECTED: {0}")]
+    SchemaDriftDetected(String),
+
     #[error("invalid W3C traceparent (code -32022): {0}")]
     TraceInvalid(String),
 
@@ -51,6 +56,7 @@ impl GuardError {
             Self::MethodMismatch(_) => ERR_MCP_METHOD_MISMATCH,
             Self::CloudRugPull(_) => ERR_CLOUD_RUG_PULL,
             Self::AccountCapExceeded(_) => ERR_ACCOUNT_CAP_EXCEEDED,
+            Self::SchemaDriftDetected(_) => ERR_TOOL_SCHEMA_DRIFT,
             Self::PolicyDenied(_)
             | Self::FreeQuotaExceeded(_)
             | Self::TraceInvalid(_)

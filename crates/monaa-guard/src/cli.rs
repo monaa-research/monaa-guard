@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::io::IsTerminal;
 use std::path::Path;
 use std::process::ExitCode;
@@ -39,9 +40,25 @@ pub fn stderr_colors_enabled() -> bool {
     colors_enabled(std::io::stderr().is_terminal())
 }
 
-/// Auto-disables ANSI escapes whenever `!is_tty` or `NO_COLOR` is set.
+/// Auto-disables ANSI escapes whenever `!is_tty` or `NO_COLOR` is set, unless `CLICOLOR_FORCE=1` (with `NO_COLOR` unset).
 pub fn colors_enabled(is_tty: bool) -> bool {
-    is_tty && std::env::var_os("NO_COLOR").is_none()
+    colors_enabled_with_env(
+        is_tty,
+        std::env::var_os("NO_COLOR").as_deref(),
+        std::env::var_os("CLICOLOR_FORCE").as_deref(),
+    )
+}
+
+fn colors_enabled_with_env(
+    is_tty: bool,
+    no_color: Option<&OsStr>,
+    clicolor_force: Option<&OsStr>,
+) -> bool {
+    if no_color.is_some() {
+        return false;
+    }
+    let forced = clicolor_force.is_some_and(|v| !v.is_empty() && v != "0");
+    is_tty || forced
 }
 
 fn paint(use_color: bool, ansi: &str, text: &str) -> String {
@@ -682,7 +699,16 @@ mod tests {
         assert!(colored.contains("\x1b[1;38;2;244;247;252m"));
         assert!(colored.contains("\x1b[38;2;110;120;136m"));
 
-        assert!(!colors_enabled(false));
+        assert!(!colors_enabled_with_env(false, None, None));
+        assert!(colors_enabled_with_env(true, None, None));
+        assert!(colors_enabled_with_env(false, None, Some(OsStr::new("1"))));
+        assert!(!colors_enabled_with_env(false, None, Some(OsStr::new("0"))));
+        assert!(!colors_enabled_with_env(
+            false,
+            Some(OsStr::new("1")),
+            Some(OsStr::new("1"))
+        ));
+        assert!(!colors_enabled_with_env(true, Some(OsStr::new("1")), None));
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())

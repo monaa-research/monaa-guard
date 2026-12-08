@@ -263,8 +263,11 @@ impl LocalWireGuard {
         let mut has_monaa_or_internal = self_protect_check_raw(&tool_lower, tool_name, true)?;
         let mut has_re_tool = contains_re_tool_token(&tool_lower);
 
-        let disk_max =
-            Self::read_record(&self.policy.usage_file_path).map_or(0, |r| r.max_seen_utc_ms);
+        let disk_max = if enforce_free_cap {
+            Self::read_record(&self.policy.usage_file_path).map_or(0, |r| r.max_seen_utc_ms)
+        } else {
+            0
+        };
         let effective_now_ms = now_ms.max(self.max_seen_utc_ms).max(disk_max);
         let advanced_past_cutoff =
             self.max_seen_utc_ms <= PROMO_EXPIRES_AT_MS && effective_now_ms > PROMO_EXPIRES_AT_MS;
@@ -278,7 +281,7 @@ impl LocalWireGuard {
             let _ = self.persist_daily_usage();
         }
 
-        self.check_text_safety(tool_name)?;
+        self.check_patterns_only(tool_name)?;
         self.scan_json_leaves_with_signals(
             args_json,
             0,
@@ -316,9 +319,7 @@ impl LocalWireGuard {
         }
         let args_val = Value::Object(check_args);
 
-        let check_res = self
-            .scan_params_self_protection(&args_val, 0)
-            .and_then(|()| self.evaluate_local_wire(now_ms, tool_name, &args_val, false));
+        let check_res = self.evaluate_local_wire(now_ms, tool_name, &args_val, false);
 
         match check_res {
             Ok(()) => SafetyAuditFinding {
@@ -431,6 +432,42 @@ impl LocalWireGuard {
         )
     }
 
+    /// Scans `params` self-protection while optionally skipping `arguments` (already checked by `evaluate_local_wire`).
+    pub fn scan_params_non_args_self_protection(
+        &self,
+        params: &Value,
+        depth: usize,
+    ) -> Result<(), GuardError> {
+        if depth > 16 {
+            return Err(GuardError::PolicyDenied(
+                "parameter nesting depth exceeded".to_string(),
+            ));
+        }
+        match params {
+            Value::String(s) => check_self_protection_text(s),
+            Value::Array(items) => {
+                for item in items {
+                    self.scan_params_non_args_self_protection(item, depth.saturating_add(1))?;
+                }
+                Ok(())
+            }
+            Value::Object(map) => {
+                for (k, val) in map {
+                    if matches!(
+                        k.as_str(),
+                        "origin" | "mcp_method" | "mcp_name" | "traceparent" | "arguments"
+                    ) {
+                        continue;
+                    }
+                    check_self_protection_text(k)?;
+                    self.scan_params_self_protection(val, depth.saturating_add(1))?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub fn scan_params_self_protection(
         &self,
         params: &Value,
@@ -516,14 +553,20 @@ impl LocalWireGuard {
         }
         match value {
             Value::String(s) => {
-                self.check_text_safety(s)?;
                 let lower = s.to_ascii_lowercase();
-                if contains_re_tool_token(&lower) {
-                    *has_re_tool = true;
-                }
                 if self_protect_check_raw(&lower, s, false)? {
                     *has_monaa_or_internal = true;
                 }
+                if contains_re_tool_token(&lower) {
+                    *has_re_tool = true;
+                    if *has_monaa_or_internal {
+                        return Err(GuardError::PolicyDenied(
+                            "SelfProtectionBlock: reverse-engineering or MITM tool targeting MONAA asset is prohibited"
+                                .to_string(),
+                        ));
+                    }
+                }
+                self.check_patterns_only(s)?;
                 Ok(())
             }
             Value::Array(items) => {
@@ -538,7 +581,14 @@ impl LocalWireGuard {
                 Ok(())
             }
             Value::Object(map) => {
-                for val in map.values() {
+                for (k, val) in map {
+                    if matches!(
+                        k.as_str(),
+                        "origin" | "mcp_method" | "mcp_name" | "traceparent"
+                    ) {
+                        continue;
+                    }
+                    check_self_protection_text(k)?;
                     self.scan_json_leaves_with_signals(
                         val,
                         depth.saturating_add(1),
@@ -552,18 +602,17 @@ impl LocalWireGuard {
         }
     }
 
-    fn check_text_safety(&self, raw: &str) -> Result<(), GuardError> {
-        check_self_protection_text(raw)?;
-        let lower = raw.to_ascii_lowercase();
+    fn check_patterns_only(&self, raw: &str) -> Result<(), GuardError> {
+        let raw_bytes = raw.as_bytes();
         for pat in &self.policy.blocked_command_patterns {
-            if !pat.is_empty() && lower.contains(&pat.to_ascii_lowercase()) {
+            if !pat.is_empty() && contains_ascii_ignore_case(raw_bytes, pat.as_bytes()) {
                 return Err(GuardError::PolicyDenied(format!(
                     "blocked dangerous command pattern `{pat}`"
                 )));
             }
         }
         for pat in &self.policy.blocked_path_patterns {
-            if !pat.is_empty() && lower.contains(&pat.to_ascii_lowercase()) {
+            if !pat.is_empty() && contains_ascii_ignore_case(raw_bytes, pat.as_bytes()) {
                 return Err(GuardError::PolicyDenied(format!(
                     "blocked sensitive secret path pattern `{pat}`"
                 )));
@@ -571,6 +620,18 @@ impl LocalWireGuard {
         }
         Ok(())
     }
+}
+
+fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    haystack
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
 }
 
 const SELF_PROTECTED_IDENTIFIERS: &[&str] = &[
@@ -812,28 +873,36 @@ fn check_single_path_candidate(candidate: &str) -> Result<(), GuardError> {
 
     if let Ok(meta) = fs::symlink_metadata(path) {
         let is_sym = meta.file_type().is_symlink();
-        if let Ok(canon) = fs::canonicalize(path) {
-            if is_protected_resolved_path(&canon, is_sym || has_abs_or_trav) {
-                return Err(GuardError::PolicyDenied(format!(
-                    "SelfProtectionBlock: symlink/canonical path target `{candidate}` resolves to protected MONAA asset"
-                )));
-            }
-        } else if is_sym {
-            if let Ok(link_target) = fs::read_link(path) {
-                let resolved_link = if link_target.is_relative() {
-                    normalize_lexical(
-                        &path
-                            .parent()
-                            .unwrap_or_else(|| Path::new("."))
-                            .join(&link_target),
-                    )
-                } else {
-                    normalize_lexical(&link_target)
-                };
-                if is_protected_resolved_path(&resolved_link, true) {
+        let any_parent_sym = !is_sym
+            && !has_abs_or_trav
+            && path.ancestors().skip(1).any(|anc| {
+                !anc.as_os_str().is_empty()
+                    && fs::symlink_metadata(anc).is_ok_and(|m| m.file_type().is_symlink())
+            });
+        if is_sym || has_abs_or_trav || any_parent_sym {
+            if let Ok(canon) = fs::canonicalize(path) {
+                if is_protected_resolved_path(&canon, true) {
                     return Err(GuardError::PolicyDenied(format!(
-                        "SelfProtectionBlock: symlink `{candidate}` points to protected MONAA asset"
+                        "SelfProtectionBlock: symlink/canonical path target `{candidate}` resolves to protected MONAA asset"
                     )));
+                }
+            } else if is_sym {
+                if let Ok(link_target) = fs::read_link(path) {
+                    let resolved_link = if link_target.is_relative() {
+                        normalize_lexical(
+                            &path
+                                .parent()
+                                .unwrap_or_else(|| Path::new("."))
+                                .join(&link_target),
+                        )
+                    } else {
+                        normalize_lexical(&link_target)
+                    };
+                    if is_protected_resolved_path(&resolved_link, true) {
+                        return Err(GuardError::PolicyDenied(format!(
+                            "SelfProtectionBlock: symlink `{candidate}` points to protected MONAA asset"
+                        )));
+                    }
                 }
             }
         }

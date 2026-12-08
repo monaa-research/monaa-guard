@@ -16,6 +16,8 @@ pub mod policy;
 pub mod recovery;
 pub mod router;
 pub mod scaffold;
+pub mod schema_pin;
+pub mod setup;
 pub mod stats;
 
 use std::time::{SystemTime, UNIX_EPOCH};

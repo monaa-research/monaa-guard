@@ -27,6 +27,12 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --all-targets --locked -- --nocapture
+      - name: Reproducible Benchmark Gate
+        run: cargo run --release -p monaa-guard --bin monaa_bench --locked -- --out /tmp/bench-ci.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-latest.json
+          path: /tmp/bench-ci.json
       - name: Install MinGW-w64 toolchain for Windows check
         run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
       - name: Check Windows GNU target

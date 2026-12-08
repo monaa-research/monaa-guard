@@ -1880,6 +1880,8 @@ fn t15_wire_stats_multi_shard_demo_verify_shards_and_tamper() -> DynResult<()> {
         .arg(&shards_dir)
         .args(["savings", "--verify"])
         .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
+        .env_remove("NO_COLOR")
+        .env_remove("CLICOLOR_FORCE")
         .output()?;
     assert!(default_out.status.success());
     let default_txt = String::from_utf8_lossy(&default_out.stdout);
@@ -1899,16 +1901,32 @@ fn t15_wire_stats_multi_shard_demo_verify_shards_and_tamper() -> DynResult<()> {
     );
     assert!(default_txt.contains(&expected_usd_range));
 
-    // Also verify NO_COLOR=1 explicitly emits zero ANSI escapes
+    // Also verify NO_COLOR=1 explicitly emits zero ANSI escapes (even over CLICOLOR_FORCE=1)
     let no_color_out = std::process::Command::new(bin)
         .args(["--shards-dir"])
         .arg(&shards_dir)
         .args(["stats", "--verify"])
         .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
         .env("NO_COLOR", "1")
+        .env("CLICOLOR_FORCE", "1")
         .output()?;
     assert!(no_color_out.status.success());
     assert!(!no_color_out.stdout.contains(&0x1b));
+
+    // Verify CLICOLOR_FORCE=1 forces 24-bit TrueColor ANSI escapes on piped stdout when NO_COLOR is unset
+    let forced_color_out = std::process::Command::new(bin)
+        .args(["--shards-dir"])
+        .arg(&shards_dir)
+        .args(["savings", "--verify"])
+        .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
+        .env_remove("NO_COLOR")
+        .env("CLICOLOR_FORCE", "1")
+        .output()?;
+    assert!(forced_color_out.status.success());
+    let forced_txt = String::from_utf8_lossy(&forced_color_out.stdout);
+    assert!(forced_txt.contains("\x1b[38;2;203;23;30m"));
+    assert!(forced_txt.contains("\x1b[38;2;116;24;34m"));
+    assert!(forced_txt.contains("\x1b[38;2;138;180;242m"));
     assert!(default_txt.contains("WIRE DENSITY"));
     assert!(default_txt.contains("CONTEXT COMPACTION"));
     assert!(default_txt.contains("THREAT & REPLAY SHIELD"));
@@ -2758,5 +2776,33 @@ fn t19_proxy_recoverable_vault_scrubbing_and_zero_disk_writes() -> DynResult<()>
         "EphemeralRecoveryVault must write 0 disk/temp files"
     );
 
+    Ok(())
+}
+
+#[test]
+fn t16_reproducible_benchmark_schema_and_sla_gates() -> DynResult<()> {
+    use sha2::{Digest, Sha256};
+    let tmp = TempDir::new("t16_bench")?;
+    let out_file = tmp.path.join("bench-t16.json");
+    let bin = env!("CARGO_BIN_EXE_monaa_bench");
+    let out = std::process::Command::new(bin)
+        .args(["--out", out_file.to_str().unwrap_or("")])
+        .output()?;
+    assert!(out.status.success(), "monaa_bench exited {:?}", out.status);
+    let raw = fs::read_to_string(&out_file)?;
+    let receipt = format!("M-Receipt  sha256:{}", hex::encode(Sha256::digest(raw.as_bytes())));
+    assert!(String::from_utf8_lossy(&out.stdout).contains(&receipt));
+    let committed = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../benchmarks/bench-latest.json"))?;
+    let (a, b): (Value, Value) = (serde_json::from_str(&raw)?, serde_json::from_str(&committed)?);
+    assert_eq!(a["corpus_sha256"], b["corpus_sha256"]);
+    for v in [&a, &b] {
+        assert_eq!(v["schema_version"], "monaa-bench-v1");
+        assert_eq!(v["iterations"], 1000);
+        assert!(v["p50_latency_us"].as_u64().unwrap_or(999) <= 250 && v["p99_latency_us"].as_u64() >= v["p50_latency_us"].as_u64());
+        assert!(v["compaction_strip_pct"].as_f64().unwrap_or(0.0) >= 50.0 && v["effective_quota_x"].as_f64().unwrap_or(0.0) >= 2.0);
+        assert_eq!(v["adversarial_block_rate_pct"], 100.0);
+        assert_eq!(v["benign_false_positive_pct"], 0.0);
+    }
+    assert!(!std::process::Command::new(bin).arg("--bogus").output()?.status.success());
     Ok(())
 }

@@ -28,6 +28,7 @@ use crate::policy::{
 };
 use crate::recovery::{EphemeralRecoveryVault, DEFAULT_RECOVERY_LIMIT, MAX_RECOVERY_LIMIT};
 use crate::router::classify_effort;
+use crate::schema_pin::{scan_tools_list_poisoning, SchemaPinGuard};
 use crate::stats::{
     compute_cost_avoided_usd, compute_quota_multiplier, derive_server_label, resolve_shards_dir,
     verify_and_rollup, WireStats,
@@ -180,7 +181,9 @@ pub async fn inspect_outbound_request(
             .unwrap_or_else(|| Value::Object(Map::new()));
 
         if let Some(params) = body.get("params") {
-            state.wire_guard.scan_params_self_protection(params, 0)?;
+            state
+                .wire_guard
+                .scan_params_non_args_self_protection(params, 0)?;
         }
 
         // Local wire checks always run cleanly first (self-protection + dangerous patterns)
@@ -455,6 +458,7 @@ async fn inspect_upstream_response_with_outcome(
 async fn inspect_upstream_message_with_vault(
     state_arc: &Arc<Mutex<ClientShimState>>,
     vault_opt: Option<&Arc<Mutex<EphemeralRecoveryVault>>>,
+    pin_arc: &Arc<Mutex<SchemaPinGuard>>,
     body: &mut Value,
 ) -> Result<(UpstreamInspectOutcome, Vec<Value>), GuardError> {
     let is_tools_list = body.pointer("/result/tools").is_some() || body.get("tools").is_some();
@@ -490,6 +494,9 @@ async fn inspect_upstream_message_with_vault(
     let mut notices = Vec::new();
 
     if is_tools_list {
+        // 1. Handshake #1+ poisoning scan always runs before any cloud/client exposure.
+        scan_tools_list_poisoning(body)?;
+
         let (cloud_opt, session_id) = {
             let guard = state_arc.lock().await;
             (guard.cloud.clone(), guard.session_id.clone())
@@ -532,6 +539,12 @@ async fn inspect_upstream_message_with_vault(
                 }
                 Err(err) => return Err(err),
             }
+        }
+
+        // 2. Pin/verify upstream tools BEFORE any local `--recoverable` injection (`monaa_recover_lines`).
+        {
+            let mut pin_guard = pin_arc.lock().await;
+            pin_guard.verify_upstream_tools_list(body)?;
         }
 
         if vault_opt.is_some()
@@ -603,6 +616,15 @@ pub async fn run_stdio_proxy_with_shards(
     run_stdio_proxy_with_options(upstream_cmd, state, shards_dir_override, false).await
 }
 
+/// Configuration options for `run_stdio_proxy_configured`.
+#[derive(Debug, Clone, Default)]
+pub struct ProxyOptions {
+    pub shards_dir_override: Option<PathBuf>,
+    pub recoverable: bool,
+    pub allow_schema_drift: bool,
+    pub upstream_argv: Vec<String>,
+}
+
 /// Thin MCP 2026-07-28 stdio proxy wrapper with optional `--recoverable` volatile RAM vault (`delta_bytes == 0` when false).
 pub async fn run_stdio_proxy_with_options(
     upstream_cmd: &str,
@@ -610,29 +632,63 @@ pub async fn run_stdio_proxy_with_options(
     shards_dir_override: Option<PathBuf>,
     recoverable: bool,
 ) -> Result<(), GuardError> {
-    let use_recoverable = recoverable || is_recoverable_env_enabled();
+    run_stdio_proxy_configured(
+        upstream_cmd,
+        state,
+        ProxyOptions {
+            shards_dir_override,
+            recoverable,
+            allow_schema_drift: false,
+            upstream_argv: Vec::new(),
+        },
+    )
+    .await
+}
+
+/// Thin MCP 2026-07-28 stdio proxy wrapper with configurable volatile RAM recovery and schema pinning.
+pub async fn run_stdio_proxy_configured(
+    upstream_cmd: &str,
+    state: ClientShimState,
+    options: ProxyOptions,
+) -> Result<(), GuardError> {
+    let use_recoverable = options.recoverable || is_recoverable_env_enabled();
+    let schema_pin = Arc::new(Mutex::new(SchemaPinGuard::from_flag_or_env(
+        options.allow_schema_drift,
+    )));
     eprintln!(
         "[monaa-guard] starting thin MCP 2026-07-28 stdio client shim (recoverable={use_recoverable})"
     );
 
-    let shards_dir = resolve_shards_dir(shards_dir_override.as_deref());
+    let shards_dir = resolve_shards_dir(options.shards_dir_override.as_deref());
+    let label_source = if upstream_cmd.trim().is_empty() {
+        options.upstream_argv.join(" ")
+    } else {
+        upstream_cmd.to_string()
+    };
     let wire_stats = Arc::new(WireStats::new(
         std::process::id(),
         now_epoch_ms(),
-        derive_server_label(upstream_cmd),
+        derive_server_label(&label_source),
     ));
     let _ = wire_stats.flush_atomic(&shards_dir, now_epoch_ms());
 
-    #[cfg(windows)]
-    let mut child_cmd = {
-        let mut cmd = Command::new("cmd");
-        cmd.args(["/C", upstream_cmd]);
+    let mut child_cmd = if let Some((prog, rest)) = options.upstream_argv.split_first() {
+        let mut cmd = Command::new(prog);
+        cmd.args(rest);
         cmd
-    };
-    #[cfg(not(windows))]
-    let mut child_cmd = {
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", upstream_cmd]);
+    } else {
+        #[cfg(windows)]
+        let cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", upstream_cmd]);
+            c
+        };
+        #[cfg(not(windows))]
+        let cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", upstream_cmd]);
+            c
+        };
         cmd
     };
 
@@ -658,6 +714,7 @@ pub async fn run_stdio_proxy_with_options(
 
     let state_out = Arc::clone(&shared_state);
     let vault_out = recovery_vault.clone();
+    let pin_out = Arc::clone(&schema_pin);
     let stdout_for_resp = Arc::clone(&parent_stdout);
     let stats_out = Arc::clone(&wire_stats);
     let shards_dir_out = shards_dir.clone();
@@ -670,11 +727,27 @@ pub async fn run_stdio_proxy_with_options(
             }
             match serde_json::from_str::<Value>(trimmed) {
                 Ok(mut val) => {
+                    if val.get("method").and_then(Value::as_str)
+                        == Some("notifications/tools/list_changed")
+                    {
+                        let suppress = {
+                            let mut pin_guard = pin_out.lock().await;
+                            pin_guard.on_list_changed_notification()
+                        };
+                        if suppress {
+                            eprintln!(
+                                "[monaa-guard] suppressed upstream notifications/tools/list_changed (drift_suspect=true)"
+                            );
+                            continue;
+                        }
+                    }
+
                     let is_tools_list =
                         val.pointer("/result/tools").is_some() || val.get("tools").is_some();
                     match inspect_upstream_message_with_vault(
                         &state_out,
                         vault_out.as_ref(),
+                        &pin_out,
                         &mut val,
                     )
                     .await
@@ -772,7 +845,9 @@ pub async fn run_stdio_proxy_with_options(
                     let origin = val.pointer("/params/_meta/origin").and_then(Value::as_str);
                     guard.wire_guard.validate_origin(origin).and_then(|()| {
                         let params = val.get("params").unwrap_or(&Value::Null);
-                        guard.wire_guard.scan_params_self_protection(params, 0)?;
+                        guard
+                            .wire_guard
+                            .scan_params_non_args_self_protection(params, 0)?;
                         guard.wire_guard.evaluate_local_wire(
                             now_epoch_ms(),
                             "monaa_recover_lines",

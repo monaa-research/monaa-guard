@@ -18,10 +18,12 @@ use monaa_guard::license::{
     load_persisted_cert, resolve_cloud_base_url, save_persisted_cert, UPGRADE_CTA_MESSAGE,
 };
 use monaa_guard::mcp::{
-    run_standalone_mcp_server_with_options, run_stdio_proxy_with_options, ClientShimState,
+    run_standalone_mcp_server_with_options, run_stdio_proxy_configured, ClientShimState,
+    ProxyOptions,
 };
 use monaa_guard::now_epoch_ms;
 use monaa_guard::policy::{GuardPolicy, LocalWireGuard};
+use monaa_guard::setup::{run_setup, SetupOptions};
 use monaa_guard::stats::resolve_shards_dir;
 
 const DEFAULT_CERT_PATH: &str = ".monaa/license.json";
@@ -66,12 +68,18 @@ enum Commands {
     /// Thin MCP 2026-07-28 stdio wrapper (wire checks + metadata-only cloud Pro forwarding)
     Proxy {
         #[arg(long)]
-        upstream: String,
+        upstream: Option<String>,
         #[arg(long, default_value = "monaa-guard.toml")]
         config: PathBuf,
         /// Spool pre-compaction payloads into volatile RAM and expose monaa_recover_lines (also MONAA_RECOVERABLE=1)
         #[arg(long)]
         recoverable: bool,
+        /// Allow legitimate post-handshake tools/list schema changes and list_changed notices (also MONAA_ALLOW_SCHEMA_DRIFT=1)
+        #[arg(long)]
+        allow_schema_drift: bool,
+        /// Direct upstream command and arguments after `--` (used by wrapped agent configs)
+        #[arg(last = true, value_name = "UPSTREAM_ARGV")]
+        upstream_argv: Vec<String>,
     },
     /// Persist and remotely verify a MONAA_LICENSE_CERT against monaa.tech/v1/guard/*
     Activate { cert: String },
@@ -110,6 +118,27 @@ enum Commands {
         #[command(subcommand)]
         action: HookAction,
     },
+    /// Auto-wrap installed local AI agent MCP stdio configs (or undo cleanly)
+    Setup {
+        /// Preview changes without modifying any config files or creating backups
+        #[arg(long)]
+        dry_run: bool,
+        /// Restore original configs from .monaa-guard.bak (or unwrap in-place if edited)
+        #[arg(long)]
+        undo: bool,
+        /// Wrap servers with --recoverable enabled (volatile RAM payload recovery)
+        #[arg(long)]
+        recoverable: bool,
+        /// On --undo, force verbatim restore from .monaa-guard.bak even if post-setup edits exist
+        #[arg(long)]
+        force: bool,
+        /// Also inspect project-local ./.mcp.json alongside user home configs
+        #[arg(long)]
+        project: bool,
+        /// Override home directory (used for isolated testing; defaults to $HOME)
+        #[arg(long, hide = true)]
+        home_dir: Option<PathBuf>,
+    },
 }
 
 #[tokio::main]
@@ -140,7 +169,28 @@ async fn main() -> ExitCode {
             upstream,
             config,
             recoverable,
+            allow_schema_drift,
+            upstream_argv,
         } => {
+            let trimmed_upstream = upstream
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if trimmed_upstream.is_some() && !upstream_argv.is_empty() {
+                eprintln!(
+                    "proxy accepts either --upstream <CMD> or -- <COMMAND> [ARGS...], not both"
+                );
+                return ExitCode::FAILURE;
+            }
+            let display_upstream = match trimmed_upstream {
+                Some(ref cmd) => cmd.clone(),
+                None if !upstream_argv.is_empty() => upstream_argv.join(" "),
+                None => {
+                    eprintln!("proxy requires --upstream <CMD> or -- <COMMAND> [ARGS...]");
+                    return ExitCode::FAILURE;
+                }
+            };
             let policy = match GuardPolicy::load_or_default(&config) {
                 Ok(p) => p,
                 Err(e) => {
@@ -164,11 +214,15 @@ async fn main() -> ExitCode {
             };
             eprintln!(
                 "{}",
-                render_proxy_startup_crest(&upstream, stderr_colors_enabled())
+                render_proxy_startup_crest(&display_upstream, stderr_colors_enabled())
             );
-            if let Err(e) =
-                run_stdio_proxy_with_options(&upstream, state, cli.shards_dir, recoverable).await
-            {
+            let opts = ProxyOptions {
+                shards_dir_override: cli.shards_dir,
+                recoverable,
+                allow_schema_drift,
+                upstream_argv,
+            };
+            if let Err(e) = run_stdio_proxy_configured(&display_upstream, state, opts).await {
                 eprintln!("proxy exited with error: {e}");
                 return ExitCode::FAILURE;
             }
@@ -283,5 +337,33 @@ async fn main() -> ExitCode {
             HookAction::PreTool { config } => run_pre_tool_cli(config.as_deref()),
             HookAction::PostTool => run_post_tool_cli(),
         },
+        Commands::Setup {
+            dry_run,
+            undo,
+            recoverable,
+            force,
+            project,
+            home_dir,
+        } => {
+            let opts = SetupOptions {
+                dry_run,
+                undo,
+                recoverable,
+                force,
+                project,
+                home_dir,
+                ..Default::default()
+            };
+            match run_setup(&opts) {
+                Ok(report) => {
+                    println!("{}", report.render_summary());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("setup failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
     }
 }

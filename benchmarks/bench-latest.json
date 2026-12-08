@@ -1,0 +1,17 @@
+{
+  "adversarial_block_rate_pct": 100.0,
+  "benign_false_positive_pct": 0.0,
+  "compacted_bytes": 1054,
+  "compaction_strip_pct": 75.24,
+  "corpus_sha256": "699033ea968a4876e0873b2d5a2b8de59e4bd0b72d3584c4c1e05af128c9306e",
+  "effective_quota_x": 4.04,
+  "iterations": 1000,
+  "p50_latency_us": 12,
+  "p95_latency_us": 17,
+  "p99_latency_us": 31,
+  "raw_bytes": 4257,
+  "schema_version": "monaa-bench-v1",
+  "target_arch": "aarch64",
+  "version": "0.1.9",
+  "warmup_iterations": 100
+}

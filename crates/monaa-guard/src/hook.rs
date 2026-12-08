@@ -95,7 +95,6 @@ pub fn evaluate_pre_tool_json(
         .filter(|s| !s.is_empty())
         .unwrap_or("unknown");
     let check_args = Value::Object(collect_pre_tool_check_args(input));
-    wire_guard.scan_params_self_protection(&check_args, 0)?;
     wire_guard.evaluate_local_wire(now_ms, tool_name, &check_args, false)?;
     Ok(())
 }
