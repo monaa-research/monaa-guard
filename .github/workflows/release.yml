@@ -186,7 +186,7 @@ jobs:
                   "type": "binary",
                   "entry_point": entry_point,
                   "mcp_config": {
-                      "command": f"${{__dirname}}/{entry_point}",
+                      "command": "$" + "{__dirname}/" + entry_point,
                       "args": ["mcp"],
                       "env": {},
                   },
