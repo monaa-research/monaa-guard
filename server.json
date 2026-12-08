@@ -25,7 +25,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.2.0/monaa-guard-v0.2.0-aarch64-apple-darwin.mcpb",
       "version": "0.2.0",
-      "fileSha256": "caa11390d66cd4b2c4be6f9308aad70655c36a9ba36c0a98e5655c932948df92",
+      "fileSha256": "27e7f88ee88da34cb5ef3ac386226d2de16bb2a21500539c619674754255e9bf",
       "transport": {
         "type": "stdio"
       }
@@ -34,7 +34,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.2.0/monaa-guard-v0.2.0-x86_64-apple-darwin.mcpb",
       "version": "0.2.0",
-      "fileSha256": "162872dc888ddcc6ef5b50e21cf34e58efc5a8f89ddf19ed30e8858dfc3c34f0",
+      "fileSha256": "51eb4ef4738da47beee568fe656cf98534154cc96c836ba6c916c9279221164b",
       "transport": {
         "type": "stdio"
       }
@@ -43,7 +43,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.2.0/monaa-guard-v0.2.0-x86_64-unknown-linux-musl.mcpb",
       "version": "0.2.0",
-      "fileSha256": "5d70031f54249919e4826b3b4bad85946f0c41b17b3fd2130b55fbe311625a43",
+      "fileSha256": "55bd6a795e4a1aac0aa54453771b4d6de795bbd692b844ca0958bcaeaeaf7188",
       "transport": {
         "type": "stdio"
       }
@@ -52,7 +52,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.2.0/monaa-guard-v0.2.0-aarch64-unknown-linux-musl.mcpb",
       "version": "0.2.0",
-      "fileSha256": "d6621d1a60872b2e469333a3669aa3b2d45cc9d9eafd8bd80951d87a415d29c9",
+      "fileSha256": "fb40f0699815d9d2f5255486b0828f8b50dc143303fe7a457dcbe40b87ac3b74",
       "transport": {
         "type": "stdio"
       }
@@ -61,7 +61,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.2.0/monaa-guard-v0.2.0-x86_64-pc-windows-gnu.mcpb",
       "version": "0.2.0",
-      "fileSha256": "c825e204be2798e93757ba35a05130066044bb9e7e0905afa470705791b6459c",
+      "fileSha256": "1eea77b2b8a0f49cc4789a706b12c84c7690b6c6dc21e7472c5639063cd53c69",
       "transport": {
         "type": "stdio"
       }
