@@ -10,6 +10,7 @@ homepage = "https://monaa.tech/guard"
 readme = "../../README.md"
 keywords = ["mcp", "ai-agents", "firewall", "claude-code", "token-compactor"]
 categories = ["command-line-utilities", "development-tools"]
+exclude = ["assets/*", ".github/*", "target/*"]
 
 [[bin]]
 name = "monaa-guard"
