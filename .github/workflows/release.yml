@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (e.g. v0.1.5)'
+        description: 'Release tag to publish (e.g. v0.1.8)'
         required: true
-        default: 'v0.1.5'
+        default: 'v0.1.8'
 
 permissions:
   contents: write
@@ -18,8 +18,46 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  verify:
+    name: Verify fmt, clippy & RLVR TDQS gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Verify Cargo.toml version matches release tag
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          EXPECTED_VER="${RELEASE_TAG#v}"
+          CARGO_VER=$(awk -F'"' '/^version *= *"/ {print $2; exit}' Cargo.toml)
+          echo "Tag: $RELEASE_TAG -> expected Cargo version: $EXPECTED_VER (found: $CARGO_VER)"
+          if [ "$CARGO_VER" != "$EXPECTED_VER" ]; then
+            echo "Error: Cargo.toml version ($CARGO_VER) does not match release tag ($RELEASE_TAG)" >&2
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-verify
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Clippy lint
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Run full Rust test suite including RLVR TDQS gate
+        run: cargo test --all-targets --locked -- --nocapture
+
   build:
     name: Build ${{ matrix.target }}
+    needs: verify
     strategy:
       fail-fast: false
       matrix:
@@ -57,6 +95,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -155,7 +195,7 @@ jobs:
                   for fn in (bin_name, "LICENSE", "README.md"):
                       zf.write(stage_arch / fn, arcname=fn)
 
-          # 2. Stage .mcpb bundle matching v0.1.0 layout + v0.1.5 7-tool manifest
+          # 2. Stage .mcpb bundle with synced tool catalog
           (stage_mcpb / "server").mkdir(parents=True, exist_ok=True)
           mcpb_bin = stage_mcpb / "server" / bin_name
           shutil.copy2(bin_src, mcpb_bin)
@@ -170,7 +210,7 @@ jobs:
               "name": "monaa-guard",
               "display_name": "MONAA Guard",
               "version": version,
-              "description": "Pure-Rust MCP firewall, compactor, hooks & history evictor: 7 tools, 600-tok schema, .env block.",
+              "description": "Pure-Rust MCP firewall, token compactor, hooks, router & history evictor: 7 tools, .env block.",
               "author": {
                   "name": "MONAA Research",
                   "url": "https://monaa.tech/guard",
@@ -194,31 +234,31 @@ jobs:
               "tools": [
                   {
                       "name": "monaa_check_command_safety",
-                      "description": "Evaluates tool_name, command, and path against local wire firewall rules (6-9us).",
+                      "description": "Evaluates a tool call command or path locally against MONAA wire-firewall rules (-32022 on block).",
                   },
                   {
                       "name": "monaa_compact_payload",
-                      "description": "Compacts tool text, code, diffs, and lockfiles in memory; puts unescaped text in content[0].text.",
+                      "description": "Compacts logs, code, diffs, Cargo.lock, JSON, or HTML locally while preserving errors and indentation.",
                   },
                   {
                       "name": "monaa_savings_report",
-                      "description": "Returns savings ledger and verified wire-delta rollup (direct, replay, quota multiplier, cached/uncached USD).",
+                      "description": "Retrieves cumulative local compaction metrics, WORM shard rollup, quota multiplier, and USD savings.",
                   },
                   {
                       "name": "monaa_doctor",
-                      "description": "Benchmarks local policy latency (us) and verifies zero outbound LLM keys.",
+                      "description": "Benchmarks local wire-firewall inspection latency (us) and verifies zero-egress BYOK key custody.",
                   },
                   {
                       "name": "monaa_inspect_policy",
-                      "description": "Reads static firewall patterns, origin allowlist, and compactor state.",
+                      "description": "Inspects active firewall patterns, RPC codes, origin allowlists, and compactor policy configuration.",
                   },
                   {
                       "name": "monaa_route_effort",
-                      "description": "Classifies prompt effort tier (low|medium|high) in <10 us locally.",
+                      "description": "Classifies task effort deterministically (<10 us) into low|medium|high model tiers and token budgets.",
                   },
                   {
                       "name": "monaa_evict_history",
-                      "description": "Evicts oldest stale middle turns while keeping system, pinned, error/W-E-F/-32022, and recent turns.",
+                      "description": "Evicts oldest stale middle turns while preserving system, pinned, error/security, and recent turns.",
                   },
               ],
               "tools_generated": False,
@@ -246,14 +286,56 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish GitHub Release
+    name: Binary Introspection Parity Gate & Publish Release
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-verify
+
       - uses: actions/download-artifact@v4
         with:
           path: dist_all
           merge-multiple: true
+
+      - name: Binary Introspection Parity Gate (musl tarball + mcpb vs rlvr_tdqs_gate)
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          EXPECTED_VER="${RELEASE_TAG#v}"
+          ARCH_PATH="dist_all/monaa-guard-${RELEASE_TAG}-x86_64-unknown-linux-musl.tar.gz"
+          MCPB_PATH="dist_all/monaa-guard-${RELEASE_TAG}-x86_64-unknown-linux-musl.mcpb"
+          test -f "$ARCH_PATH"
+          test -f "$MCPB_PATH"
+
+          UNPACK_ARCH=$(mktemp -d)
+          UNPACK_MCPB=$(mktemp -d)
+          trap 'rm -rf "$UNPACK_ARCH" "$UNPACK_MCPB"' EXIT
+
+          tar -xzf "$ARCH_PATH" -C "$UNPACK_ARCH"
+          chmod +x "$UNPACK_ARCH/monaa-guard"
+          echo "=== Unpacked tar.gz --version ==="
+          "$UNPACK_ARCH/monaa-guard" --version
+          MONAA_GUARD_BIN="$UNPACK_ARCH/monaa-guard" cargo test -p monaa-guard --locked --test rlvr_tdqs_gate -- --nocapture
+
+          unzip -q "$MCPB_PATH" -d "$UNPACK_MCPB"
+          chmod +x "$UNPACK_MCPB/server/monaa-guard"
+          MCPB_VER=$(jq -r '.version' "$UNPACK_MCPB/manifest.json")
+          echo "=== Unpacked mcpb manifest version: $MCPB_VER (expected $EXPECTED_VER) ==="
+          test "$MCPB_VER" = "$EXPECTED_VER"
+          MONAA_GUARD_BIN="$UNPACK_MCPB/server/monaa-guard" cargo test -p monaa-guard --locked --test rlvr_tdqs_gate
+
+          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | "$UNPACK_ARCH/monaa-guard" mcp > "$UNPACK_ARCH/tar_tools.json"
+          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | cargo run --locked --quiet -p monaa-guard --bin monaa-guard -- mcp > "$UNPACK_ARCH/src_tools.json"
+          diff -u "$UNPACK_ARCH/src_tools.json" "$UNPACK_ARCH/tar_tools.json"
+          echo "PASS: Binary Introspection Parity Gate verified fresh ${RELEASE_TAG} tools/list parity."
 
       - name: Generate SHA256SUMS.txt and publish GitHub Release
         env:

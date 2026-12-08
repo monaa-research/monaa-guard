@@ -1444,7 +1444,29 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
             .find(|t| t["name"] == expected_name)
             .ok_or_else(|| format!("missing tool {expected_name}"))?;
         assert_eq!(tool["inputSchema"]["type"], "object");
-        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert!(
+            tool["description"]
+                .as_str()
+                .map(str::trim)
+                .is_some_and(|d| !d.is_empty()),
+            "missing description for {expected_name}"
+        );
+        if let Some(props) = tool["inputSchema"]["properties"].as_object() {
+            for (pname, pval) in props {
+                assert!(
+                    pval["description"]
+                        .as_str()
+                        .map(str::trim)
+                        .is_some_and(|d| !d.is_empty()),
+                    "missing parameter description for {expected_name}.{pname}"
+                );
+            }
+        }
+        let expected_ro = expected_name != "monaa_compact_payload";
+        assert_eq!(tool["annotations"]["readOnlyHint"], expected_ro);
+        assert_eq!(tool["annotations"]["destructiveHint"], false);
+        assert_eq!(tool["annotations"]["idempotentHint"], expected_ro);
+        assert_eq!(tool["annotations"]["openWorldHint"], false);
     }
 
     // 4. dangerous command check -> BLOCK (-32022)

@@ -105,7 +105,7 @@ all_results = clean_results + noisy_results
 
 print(f"MONAA-guard Reproducible Benchmark ({tok_mode})")
 print(f"Binary       : {bin_path}")
-print(f"tools/list   : {schema_tokens} tokens ({len(tl_line)} bytes, limit <= 680)")
+print(f"tools/list   : {schema_tokens} tokens ({len(tl_line)} bytes, zero-cap TDQS mode)")
 print("\n[Clean Code / Diff / Lockfile Suite]")
 for r in clean_results:
     print(f"  {r['label']:<30s} {r['raw_tok']:>7,d} -> {r['comp_tok']:>6,d} tok ({r['pct']:>5.1f}% cut)")
@@ -130,7 +130,10 @@ doc_res = next(r for r in clean_results if r["label"] == "README.md + server.jso
 assert doc_res["comp_tok"] <= doc_res["raw_tok"] and doc_res["comp_text"] == doc_res["raw_text"], (
     f"Non-inflation failed on README.md + server.json: raw={doc_res['raw_tok']}, comp={doc_res['comp_tok']}"
 )
-assert schema_tokens <= 680, f"tools/list schema exceeded 680 tokens: {schema_tokens}"
+for tool in tl_resp["result"]["tools"]:
+    assert isinstance(tool.get("description"), str) and tool["description"].strip(), f"Missing tool description: {tool.get('name')}"
+    for pname, pschema in tool.get("inputSchema", {}).get("properties", {}).items():
+        assert isinstance(pschema.get("description"), str) and pschema["description"].strip(), f"Missing description for {tool.get('name')}.{pname}"
 assert comp_8k == 6, f"Expected 6/6 <= 8000 tokens, got {comp_8k}/6"
-print("PASS: 6/6 8,000-token cap survival, 0.0% doc non-inflation, and <=680-tok schema verified.")
+print(f"PASS: 6/6 8,000-token cap survival, 0.0% doc non-inflation, 100% param descriptions verified ({schema_tokens}-tok zero-cap schema).")
 PY

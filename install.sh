@@ -2,8 +2,32 @@
 set -eu
 
 REPO="${MONAA_GUARD_REPO:-monaa-research/monaa-guard}"
-VERSION="${MONAA_GUARD_VERSION:-v0.1.5}"
+DEFAULT_VERSION="v0.1.8"
 INSTALL_DIR="${MONAA_GUARD_INSTALL_DIR:-$HOME/.local/bin}"
+
+resolve_latest_version() {
+  effective_url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)
+  latest_tag=${effective_url##*/}
+  case "$latest_tag" in
+    v[0-9]*)
+      printf '%s\n' "$latest_tag"
+      ;;
+    *)
+      printf '%s\n' "$DEFAULT_VERSION"
+      ;;
+  esac
+}
+
+if [ -n "${MONAA_GUARD_VERSION:-}" ] && [ "${MONAA_GUARD_VERSION}" != "latest" ]; then
+  VERSION="${MONAA_GUARD_VERSION}"
+elif [ -n "${MONAA_GUARD_BASE_URL:-}" ]; then
+  VERSION="$DEFAULT_VERSION"
+elif command -v curl >/dev/null 2>&1; then
+  VERSION=$(resolve_latest_version)
+else
+  VERSION="$DEFAULT_VERSION"
+fi
+
 BASE_URL="${MONAA_GUARD_BASE_URL:-https://github.com/${REPO}/releases/download/${VERSION}}"
 
 detect_target() {
@@ -40,10 +64,38 @@ sha256_file() {
   fi
 }
 
+install_binary_atomic() {
+  src_path="$1"
+  dst_path="${INSTALL_DIR}/monaa-guard"
+  tmp_dest="${INSTALL_DIR}/.monaa-guard.tmp.$$"
+  mkdir -p "$INSTALL_DIR"
+  cp "$src_path" "$tmp_dest"
+  chmod 0755 "$tmp_dest"
+  mv -f "$tmp_dest" "$dst_path"
+  printf '%s\n' "$dst_path"
+}
+
+verify_installed_version() {
+  bin_path="$1"
+  expected_semver="${VERSION#v}"
+  actual_line=$("$bin_path" --version 2>/dev/null || true)
+  case "$actual_line" in
+    *"$expected_semver"*)
+      return 0
+      ;;
+    *)
+      echo "[monaa-guard] Error: stale or mismatched binary version at ${bin_path} (expected ${expected_semver}, got '${actual_line}')." >&2
+      return 1
+      ;;
+  esac
+}
+
 install_from_local_source() {
   if [ -f "crates/monaa-guard/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
     echo "[monaa-guard] Falling back to local cargo install --path crates/monaa-guard --locked..."
-    cargo install --path "crates/monaa-guard" --locked
+    cargo install --path "crates/monaa-guard" --locked --root "${TMP_DIR}/cargo_root" --force >/dev/null
+    installed_bin=$(install_binary_atomic "${TMP_DIR}/cargo_root/bin/monaa-guard")
+    verify_installed_version "$installed_bin"
     return 0
   fi
   return 1
@@ -96,7 +148,6 @@ if [ "${MONAA_GUARD_FROM_SOURCE:-0}" != "1" ] && command -v curl >/dev/null 2>&1
       exit 1
     fi
     tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
-    mkdir -p "$INSTALL_DIR"
     src_bin=""
     if [ -f "${TMP_DIR}/monaa-guard" ]; then
       src_bin="${TMP_DIR}/monaa-guard"
@@ -107,18 +158,18 @@ if [ "${MONAA_GUARD_FROM_SOURCE:-0}" != "1" ] && command -v curl >/dev/null 2>&1
       echo "[monaa-guard] Error: monaa-guard binary missing from ${ARCHIVE}." >&2
       exit 1
     fi
-    cp "$src_bin" "${INSTALL_DIR}/monaa-guard"
-    chmod 0755 "${INSTALL_DIR}/monaa-guard"
-    installed_bin="${INSTALL_DIR}/monaa-guard"
-    echo "[monaa-guard] Verified SHA-256 (${actual_sum}) -> ${installed_bin}"
+    installed_bin=$(install_binary_atomic "$src_bin")
+    verify_installed_version "$installed_bin"
+    echo "[monaa-guard] Verified SHA-256 (${actual_sum}) + version (${VERSION}) -> ${installed_bin}"
   fi
 fi
 
 if [ -z "$installed_bin" ]; then
   if ! install_from_local_source; then
-    echo "[monaa-guard] Error: release download failed and local cargo source was unavailable." >&2
+    echo "[monaa-guard] Error: release download failed (${BASE_URL}/${ARCHIVE}) and local cargo source was unavailable." >&2
     exit 1
   fi
+  echo "[monaa-guard] Installed verified local source build (${VERSION}) -> ${installed_bin}"
 fi
 
 write_default_mcp_json

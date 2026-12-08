@@ -4,8 +4,8 @@
 
 | Version | Security Support | Distribution |
 | --- | --- | --- |
-| `0.1.1` (latest) | Active | GitHub Releases (`SHA256SUMS.txt`), `crates.io`, MCP Registry (`0.1.1`) |
-| `0.1.0` | Upgrade to `0.1.1` | GitHub Releases (`v0.1.0` `.mcpb` & tarballs) |
+| `0.1.8` (latest) | Active | GitHub Releases (`SHA256SUMS.txt`), `crates.io`, MCP Registry (`0.1.8`) |
+| `< 0.1.8` | Upgrade to `0.1.8` | GitHub Releases (`v0.1.8` `.mcpb` & tarballs) |
 
 ---
 
@@ -16,7 +16,7 @@
 - **Fail-Closed MCP Wire Firewall (`2026-07-28`):**
   - Blocks secret file paths (`.env`, `id_rsa`, `.pem`, `.aws/credentials`, `/etc/shadow`) and destructive shell patterns (`rm -rf`, `sudo`, `mkfs`, `dd if=`) locally with JSON-RPC `-32022`.
   - Enforces strict `Origin`, `MCP-Protocol-Version`, and W3C `traceparent` checks (`-32020`), post-handshake tool/schema rug-pull detection (`-32021`), and notional/account guardrails (`-32023`).
-- **Least-Privilege Read-Only MCP Surface:** All standalone tools exposed by `monaa-guard mcp` and the stateless Cloudflare Edge endpoint (`https://monaa.tech/mcp`) declare explicit MCP tool annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, and `openWorldHint: false`.
+- **Least-Privilege MCP Surface:** Six of seven standalone tools exposed by `monaa-guard mcp` and all read-only stateless Cloudflare Edge tools (`https://monaa.tech/mcp`) declare `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, and `openWorldHint: false`; `monaa_compact_payload` honestly declares `readOnlyHint: false` / `idempotentHint: false` because `record_savings: true` persists metrics to the local host savings ledger (side-effect-free when `false`/omitted).
 - **Zero-Persistence Edge Endpoint:** `https://monaa.tech/mcp` runs 100% statelessly in Cloudflare Edge RAM (`0` persistent storage, `<= 64 KB` request body cap, edge rate guard, and RFC 9728 public metadata at `https://monaa.tech/.well-known/oauth-protected-resource`).
 - **Cryptographic Supply-Chain Verification:** Both [install.sh](./install.sh) and [install.ps1](./install.ps1) verify archive SHA-256 digests against release `SHA256SUMS.txt` before execution.
 

@@ -2,7 +2,38 @@
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Repo = if ($env:MONAA_GUARD_REPO) { $env:MONAA_GUARD_REPO } else { 'monaa-research/monaa-guard' }
-$Version = if ($env:MONAA_GUARD_VERSION) { $env:MONAA_GUARD_VERSION } else { 'v0.1.5' }
+$DefaultVersion = 'v0.1.8'
+
+function Resolve-LatestTag {
+    param([string]$RepoSlug, [string]$Fallback)
+    try {
+        $Req = [System.Net.HttpWebRequest]::Create("https://github.com/$RepoSlug/releases/latest")
+        $Req.AllowAutoRedirect = $true
+        $Req.Timeout = 10000
+        $Resp = $Req.GetResponse()
+        try {
+            $FinalUri = $Resp.ResponseUri.AbsoluteUri
+            $Tag = ($FinalUri -split '/')[-1]
+            if ($Tag -match '^v[0-9]+') {
+                return $Tag
+            }
+        } finally {
+            $Resp.Close()
+        }
+    } catch {
+        # Offline / rate-limited fallback uses $DefaultVersion.
+    }
+    return $Fallback
+}
+
+if ($env:MONAA_GUARD_VERSION -and $env:MONAA_GUARD_VERSION -ne 'latest') {
+    $Version = $env:MONAA_GUARD_VERSION
+} elseif ($env:MONAA_GUARD_BASE_URL) {
+    $Version = $DefaultVersion
+} else {
+    $Version = Resolve-LatestTag -RepoSlug $Repo -Fallback $DefaultVersion
+}
+
 $InstallDir = if ($env:MONAA_GUARD_INSTALL_DIR) { $env:MONAA_GUARD_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'monaa-guard\bin' }
 $BaseUrl = if ($env:MONAA_GUARD_BASE_URL) { $env:MONAA_GUARD_BASE_URL } else { "https://github.com/$Repo/releases/download/$Version" }
 
@@ -49,8 +80,16 @@ try {
 
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     $ExeDst = Join-Path $InstallDir 'monaa-guard.exe'
-    Copy-Item -Path $ExeSrc.FullName -Destination $ExeDst -Force
-    Write-Host "[monaa-guard] Verified SHA-256 ($ActualSum) -> $ExeDst"
+    $ExeTmp = Join-Path $InstallDir (".monaa-guard-" + [System.Guid]::NewGuid().ToString('N') + ".tmp.exe")
+    Copy-Item -Path $ExeSrc.FullName -Destination $ExeTmp -Force
+    Move-Item -Path $ExeTmp -Destination $ExeDst -Force
+
+    $ExpectedSemver = $Version.TrimStart('v')
+    $ActualVersion = (& $ExeDst --version | Out-String).Trim()
+    if ($ActualVersion -notlike "*$ExpectedSemver*") {
+        throw "[monaa-guard] Error: stale or mismatched binary version at $ExeDst (expected $ExpectedSemver, got '$ActualVersion')."
+    }
+    Write-Host "[monaa-guard] Verified SHA-256 ($ActualSum) + version ($Version) -> $ExeDst"
 
     $UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     $PathEntries = if ($UserPath) { $UserPath -split ';' | Where-Object { $_ } } else { @() }

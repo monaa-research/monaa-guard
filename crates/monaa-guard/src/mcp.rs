@@ -629,7 +629,7 @@ fn negotiate_protocol_version(params: Option<&Value>) -> &'static str {
     }
 }
 
-/// Returns compact standalone MCP 2026-07-28 tool definitions exposed by `monaa-guard mcp`.
+/// Returns full standalone MCP 2026-07-28 tool definitions exposed by `monaa-guard mcp`.
 pub fn standalone_mcp_tools() -> Vec<Value> {
     let ro_ann = json!({
         "readOnlyHint": true,
@@ -637,17 +637,33 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         "idempotentHint": true,
         "openWorldHint": false
     });
+    let rw_ledger_ann = json!({
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+    });
     vec![
         json!({
             "name": "monaa_check_command_safety",
-            "title": "Cmd Check",
-            "description": "Check cmd/path.",
+            "title": "Check Command Safety",
+            "description": "Evaluates a candidate tool call (`tool_name`, optional `command`, optional `path`) locally against MONAA wire-firewall policy rules (`.env`, `id_rsa`, `.pem`, `.aws/credentials`, `/etc/shadow`, `rm -rf`, `rm -fr`, `sudo `, `mkfs`, `dd if=`, RE/MITM tools, symlink/path-traversal escapes targeting protected MONAA assets, and JSON depth > 16) without executing the command, reading file contents, making network calls, or incrementing quota counters. Choose this pre-flight gate before running risky shell or filesystem operations; use `monaa_inspect_policy` to read active rule lists and defaults instead of auditing a specific call. Parameters: `tool_name` (required non-empty string, e.g. `bash` or `read_file`), `command` (optional string shell command checked as `cmd`, omitted if unused), and `path` (optional string target file path checked for secrets and escapes, omitted if unused). Read-only and lossless (`readOnlyHint: true`, zero state mutations). Returns `{ allowed (bool), decision (`ALLOW`|`BLOCK`), rpc_code (0 or -32022), tool_name (string), latency_us (u64), reason (string) }` in both `structuredContent` and pretty JSON `content[0].text`, or JSON-RPC `-32602` if `tool_name` is missing/empty.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "tool_name": { "type": "string", "minLength": 1 },
-                    "command": { "type": "string" },
-                    "path": { "type": "string" }
+                    "tool_name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Required non-empty string identifying the candidate tool being audited (e.g. `bash`, `read_file`, `edit_file`); scanned for restricted names/paths and echoed verbatim in `tool_name`."
+                    },
+                    "command": {
+                        "type": "string",
+                        "description": "Optional string shell command scanned before execution against dangerous command patterns (`rm -rf`, `rm -fr`, `sudo `, `mkfs`, `dd if=`), RE/MITM tools, and secret paths (omit when checking only `path`)."
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Optional string target path screened against secret patterns (`.env`, `id_rsa`, `.pem`, `.aws/credentials`, `/etc/shadow`) and symlink/traversal escapes without reading disk contents (omit when checking only `command`)."
+                    }
                 },
                 "required": ["tool_name"],
                 "additionalProperties": false
@@ -656,23 +672,30 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         }),
         json!({
             "name": "monaa_compact_payload",
-            "title": "Compact",
-            "description": "Compact payload.",
+            "title": "Compact Payload",
+            "description": "Compacts verbose logs, source code, unified diffs, Cargo.lock files, minified JS/base64 blobs, JSON arrays, or scraped HTML locally in memory with deterministic structural passes while enforcing strict non-inflation (`compacted_bytes <= raw_bytes`). Choose this tool to shrink a single noisy string payload; use `monaa_evict_history` to prune older turns across a multi-turn conversation array, or `monaa_savings_report` to read cumulative totals without compacting new input. Lossy on boilerplate only: strips `node_modules/`, `target/debug/`, `target/release/`, `.git/`, `__pycache__/`, `.next/`, and `.venv/` trees, HTML scripts/styles/classes, repeated loop echoes, oversized (>20 KB) function bodies into `[body folded: lines X..Y]`, and oversized (>8 KB) JSON arrays, while preserving 100% of error/warning/traceback lines (`W`/`E`/`F`, `ERROR`, `WARN`, `FATAL`, `PANIC`, `Traceback`, `Exception`, `FAILED`), JSON structure, Python/YAML indentation, and byte-exact text when non-compactable. Parameters: `payload` (required string to compact) and `record_savings` (optional boolean, default `false`: side-effect-free when `false`/omitted; when `true` and `raw_bytes > 0`, persists delta counters to the local disk ledger at `MONAA_GUARD_SAVINGS_PATH` or `~/.monaa-guard/savings.json`). Because `record_savings: true` mutates the local ledger on disk, `annotations` declare `readOnlyHint: false` and `idempotentHint: false` (`destructiveHint: false`, `openWorldHint: false`). Returns unescaped compacted text in `content[0].text` (`isError: false`) plus `{ raw_bytes, compacted_bytes, bytes_saved, tokens_saved, bloat_lines_stripped, loop_echoes_collapsed }` in `_meta` and `structuredContent` (plus `_meta._monaa_hint` when `MONAA_OUTPUT_MODE=terse|ultra`), or JSON-RPC `-32602` if `payload` is missing/non-string.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "payload": { "type": "string" },
-                    "record_savings": { "type": "boolean" }
+                    "payload": {
+                        "type": "string",
+                        "description": "Required string containing the raw log, source file, diff, Cargo.lock, JSON, or HTML payload to compact; non-compactable inputs are returned byte-identical (`compacted_bytes <= raw_bytes`)."
+                    },
+                    "record_savings": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Optional boolean (default `false`) controlling local disk persistence: `false` keeps execution strictly in memory with zero disk writes; `true` increments cumulative ledger totals on disk (`MONAA_GUARD_SAVINGS_PATH` or `~/.monaa-guard/savings.json`) whenever `raw_bytes > 0`."
+                    }
                 },
                 "required": ["payload"],
                 "additionalProperties": false
             },
-            "annotations": ro_ann
+            "annotations": rw_ledger_ann
         }),
         json!({
             "name": "monaa_savings_report",
-            "title": "Savings",
-            "description": "Savings ledger.",
+            "title": "Savings Report",
+            "description": "Retrieves cumulative local compaction totals, verified WORM wire-delta rollup counters, effective quota multiplier, estimated cached/uncached USD savings, and a rendered terminal card from the host ledger (`MONAA_GUARD_SAVINGS_PATH` or `~/.monaa-guard/savings.json`) and WORM shard store (`~/.monaa-guard/shards`). Choose this read-only telemetry tool to inspect historical ROI and token savings; use `monaa_compact_payload` to compact a new payload, `monaa_inspect_policy` to read active firewall/allowlist configuration rules, or `monaa_doctor` to benchmark live policy latency and key custody. Parameters: none (empty object `properties: {}`, `additionalProperties: false`). Strictly read-only, lossless, and side-effect-free (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Returns JSON `{ savings_path, responses_compacted, total_raw_bytes, total_compacted_bytes, total_bytes_saved, total_tokens_saved, total_bloat_lines_stripped, total_loop_echoes_collapsed, direct_saved_tokens, replay_saved_tokens, total_session_saved_tokens, effective_quota_multiplier, api_cost_avoided_cached_usd, api_cost_avoided_uncached_usd, reduction_percent, local_usd_display, cloud_extra_usd_display, terminal_card }` in `structuredContent` and pretty JSON `content[0].text` (zero-initialized defaults if no ledger exists yet).",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -682,12 +705,18 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         }),
         json!({
             "name": "monaa_doctor",
-            "title": "Doctor",
-            "description": "Latency & custody.",
+            "title": "Wire Latency & Custody Audit",
+            "description": "Benchmarks local wire-firewall inspection latency (`p50_latency_us`, `p99_latency_us`) over a synthetic in-memory loop (`validate_origin`, `evaluate_local_wire`, `hash_args_metadata`) and audits 100% local BYOK LLM key custody without reading user secrets, writing files, or calling external servers. Choose this health diagnostic to verify sub-50 us overhead, zero outbound key transmission, and active cloud shim URL; use `monaa_inspect_policy` to view exact blocked patterns and origin allowlists, or `monaa_savings_report` for byte/token/USD savings. Parameters: `iterations` (optional integer, default `1000`, server-clamped to `100..=10000`) controlling benchmark sample count. Strictly read-only and lossless (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Returns JSON `{ p50_latency_us (u64), p99_latency_us (u64), byok_key_custody_local_only (bool), outbound_llm_keys_transmitted (u64, always 0), metadata_only_cloud_shim (bool), cloud_endpoint (string), mode_summary (string) }` in both `structuredContent` and pretty JSON `content[0].text`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "iterations": { "type": "integer" }
+                    "iterations": {
+                        "type": "integer",
+                        "minimum": 100,
+                        "maximum": 10000,
+                        "default": 1000,
+                        "description": "Optional integer benchmark sample count (default `1000`); any value outside `100..=10000` is deterministically clamped server-side to `[100, 10000]` before computing `p50_latency_us` and `p99_latency_us`."
+                    }
                 },
                 "additionalProperties": false
             },
@@ -695,14 +724,16 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         }),
         json!({
             "name": "monaa_inspect_policy",
-            "title": "Policy",
-            "description": "Read policy.",
+            "title": "Inspect Wire Policy",
+            "description": "Inspects active static MONAA Guard rules loaded from `./monaa-guard.toml` (when present) or built-in defaults, exposing blocked path/command patterns, RPC error codes (`-32020`..`-32023`), self-protection status, origin allowlists, daily call-cap mode, compactor categories, and ledger summary (`savings_ledger_path`, `responses_compacted`). Choose this read-only configuration viewer to examine policy rules; use `monaa_check_command_safety` to test one concrete command or path against these rules, `monaa_doctor` for latency and key custody verification, or `monaa_savings_report` for full byte/token/USD telemetry. Parameters: `section` (optional string enum, default `\"all\"`): `\"all\"` returns all three sub-objects (`firewall`, `allowlist`, `compactor`); `\"firewall\"` returns blocked patterns, `-32020`..`-32023` code map, and self-protection; `\"allowlist\"` returns allowed origins and daily cap settings; `\"compactor\"` returns compactor flags, bloat categories, and ledger counts. Strictly read-only and lossless (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Returns `{ section, policy_source (`monaa-guard.toml`|`built_in_defaults`), byok_key_custody_local_only, outbound_llm_keys_transmitted, ...requested sections }` in `structuredContent` and `content[0].text`, or JSON-RPC `-32602` on non-string/invalid `section`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "section": {
                         "type": "string",
-                        "enum": ["all", "firewall", "allowlist", "compactor"]
+                        "enum": ["all", "firewall", "allowlist", "compactor"],
+                        "default": "all",
+                        "description": "Optional string enum (default `\"all\"`) choosing the returned policy slice: `\"all\"` includes `firewall`, `allowlist`, and `compactor`; `\"firewall\"` returns blocked path/command patterns, `-32020`..`-32023` RPC codes, and `self_protection_enabled`; `\"allowlist\"` returns `allowed_origins`, `free_daily_call_cap_mode`, and `free_daily_call_cap`; `\"compactor\"` returns enabled flags, `bloat_categories`, `savings_ledger_path`, and `responses_compacted`."
                     }
                 },
                 "additionalProperties": false
@@ -711,15 +742,32 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         }),
         json!({
             "name": "monaa_route_effort",
-            "title": "Effort",
-            "description": "Route effort.",
+            "title": "Route Effort Tier",
+            "description": "Classifies task reasoning effort deterministically in `<10 us` using an O(1) <=1024-byte UTF-8 prefix scan of `prompt` paired with `payload_tokens`, `error_lines`, and `security_triggered`. Choose this stateless pre-dispatch router when deciding model tier and output-token ceiling; use `monaa_check_command_safety` to audit commands/paths for policy violations, or `monaa_compact_payload` / `monaa_evict_history` to compress context. Strictly read-only and lossless (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`). Decision rules: selects `\"high\"` (`frontier-reasoning`, `max_output_tokens: 4096`) when `security_triggered == true`, `error_lines >= 5`, `payload_tokens >= 8000`, or the <=1024-byte prefix matches high-complexity keywords (`architect`, `security`, `audit`, `race condition`, `deadlock`, `concurrency`, `refactor`, `migrate`, `design`, `root cause`, `exploit`, `vulnerability`, `consensus`, `distributed`, `cryptograph`, `debug`); selects `\"low\"` (`fast-mini`, `max_output_tokens: 512`) only when `error_lines == 0`, `payload_tokens <= 1000`, zero medium keywords (`implement`, `fix`, `write`, `build`, `test`, `patch`, `edit`, `explain`, `compare`, `review`, `optimi`, `add `) match, and prompt is short (`<= 160` bytes with trivial keyword or `<= 80` bytes); otherwise selects `\"medium\"` (`balanced-sonnet`, `max_output_tokens: 1536`). Parameters: `prompt` (required string), `payload_tokens` (optional integer >= 0, default `0`), `error_lines` (optional integer >= 0, default `0`), `security_triggered` (optional boolean, default `false`). Returns `{ tier, suggested_model_class, max_output_tokens, reason }` in `structuredContent` and `content[0].text`, or JSON-RPC `-32602` if `prompt` is missing/non-string.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "prompt": { "type": "string" },
-                    "payload_tokens": { "type": "integer" },
-                    "error_lines": { "type": "integer" },
-                    "security_triggered": { "type": "boolean" }
+                    "prompt": {
+                        "type": "string",
+                        "description": "Required string containing the prompt or task summary; only the first <=1024 bytes on a valid UTF-8 boundary are scanned to guarantee sub-10 us O(1) classification."
+                    },
+                    "payload_tokens": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "default": 0,
+                        "description": "Optional non-negative integer (default `0`) estimating attached context tokens; values `>= 8000` force `\"high\"` tier and values `> 1000` disqualify `\"low\"` tier."
+                    },
+                    "error_lines": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "default": 0,
+                        "description": "Optional non-negative integer (default `0`) counting error or traceback lines; values `>= 5` force `\"high\"` tier and values `> 0` disqualify `\"low\"` tier."
+                    },
+                    "security_triggered": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Optional boolean (default `false`); setting `true` overrides all other signals and immediately routes to `\"high\"` (`\"frontier-reasoning\"`, `4096` max output tokens)."
+                    }
                 },
                 "required": ["prompt"],
                 "additionalProperties": false
@@ -728,14 +776,50 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         }),
         json!({
             "name": "monaa_evict_history",
-            "title": "Evict",
-            "description": "Evict stale turns.",
+            "title": "Evict Session History",
+            "description": "Evicts oldest stale middle turns deterministically from a structured conversation array (`turns`) until estimated tokens (`sum(ceil(content.len / 4))`) are `<= max_tokens` (or no further reduction is possible). Choose this multi-turn history pruner to trim oversized chat transcripts; use `monaa_compact_payload` when compressing a single raw text/code/log string, or `monaa_route_effort` to select model effort. Pure stateless transform (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`) that mutates zero session files or disk stores and returns the pruned list in-band. Intentionally lossy on stale middle turns only: contiguous evicted spans collapse into single synthetic `system` stub turns (`[evicted N stale turns; M tokens reclaimed]`), while 100% of `role == \"system\"`, `is_pinned == true`, `has_error == true`, prior eviction stubs, error/security-signaled turns (`W/`/`E/`/`F/` prefixes, `-32020`..`-32023`, `SelfProtectionBlock`, `BLOCKED`, or protected error/warning lines), and the last `keep_recent` turns are preserved verbatim (returns `evicted_turns == 0` when already within budget or all turns are protected). Parameters: `turns` (required array of `{ role, content, is_pinned?, has_error? }` objects), `max_tokens` (required integer `>= 1`), and `keep_recent` (optional integer `>= 0`, default `4`). Returns `{ turns, evicted_turns, tokens_before, tokens_after, tokens_saved }` in `structuredContent` and pretty JSON `content[0].text`, or JSON-RPC `-32602` on malformed `turns` or `max_tokens < 1`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "turns": { "type": "array" },
-                    "max_tokens": { "type": "integer" },
-                    "keep_recent": { "type": "integer" }
+                    "turns": {
+                        "type": "array",
+                        "description": "Required ordered array of conversation turn objects `{ role (string), content (string), is_pinned (optional bool, default false), has_error (optional bool, default false) }` inspected for staleness and error/security preservation.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "role": {
+                                    "type": "string",
+                                    "description": "Required turn role identifier (e.g. `system`, `user`, `assistant`); `system` turns (case-insensitive) are preserved permanently."
+                                },
+                                "content": {
+                                    "type": "string",
+                                    "description": "Required turn body string counted at `ceil(bytes / 4)` tokens and scanned for `W`/`E`/`F` severity prefixes, `-32020`..`-32023`, and protected error/warning signals."
+                                },
+                                "is_pinned": {
+                                    "type": "boolean",
+                                    "default": false,
+                                    "description": "Optional boolean (default `false`); setting `true` pins this turn permanently so it is never evicted."
+                                },
+                                "has_error": {
+                                    "type": "boolean",
+                                    "default": false,
+                                    "description": "Optional boolean (default `false`); setting `true` marks this turn as error-bearing so it is preserved verbatim."
+                                }
+                            },
+                            "required": ["role", "content"]
+                        }
+                    },
+                    "max_tokens": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Required positive integer (`>= 1`) target token budget enforced by evicting oldest unprotected middle turns."
+                    },
+                    "keep_recent": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "default": 4,
+                        "description": "Optional non-negative integer (default `4`) setting how many trailing turns at the end of `turns` remain verbatim regardless of budget."
+                    }
                 },
                 "required": ["turns", "max_tokens"],
                 "additionalProperties": false
@@ -1228,28 +1312,52 @@ mod tests {
         if let Some(list) = tools {
             assert_eq!(list.len(), 7);
             for tool in list {
+                let tool_name = tool.get("name").and_then(Value::as_str).unwrap_or("");
+                let desc = tool
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                assert!(desc.len() >= 140, "tool description too short: {tool}");
+                if let Some(props) = tool
+                    .pointer("/inputSchema/properties")
+                    .and_then(Value::as_object)
+                {
+                    for (prop_name, prop_schema) in props {
+                        let pdesc = prop_schema
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .unwrap_or("");
+                        assert!(
+                            pdesc.len() >= 25,
+                            "parameter description missing/short for {prop_name} on {tool}"
+                        );
+                    }
+                }
                 let ann = tool.get("annotations");
                 assert!(ann.is_some(), "missing annotations on tool: {tool}");
                 if let Some(a) = ann {
-                    assert_eq!(a.get("readOnlyHint").and_then(Value::as_bool), Some(true));
+                    let expected_rw = tool_name != "monaa_compact_payload";
+                    assert_eq!(
+                        a.get("readOnlyHint").and_then(Value::as_bool),
+                        Some(expected_rw),
+                        "unexpected readOnlyHint for {tool_name}"
+                    );
                     assert_eq!(
                         a.get("destructiveHint").and_then(Value::as_bool),
                         Some(false)
                     );
-                    assert_eq!(a.get("idempotentHint").and_then(Value::as_bool), Some(true));
+                    assert_eq!(
+                        a.get("idempotentHint").and_then(Value::as_bool),
+                        Some(expected_rw),
+                        "unexpected idempotentHint for {tool_name}"
+                    );
                     assert_eq!(a.get("openWorldHint").and_then(Value::as_bool), Some(false));
                 }
             }
         }
-        let serialized_bytes = serde_json::to_vec(&resp)
-            .map(|v| v.len())
-            .unwrap_or(usize::MAX);
-        assert!(
-            serialized_bytes.div_ceil(4) <= 650,
-            "tools/list exceeded 650 tokens: {} bytes ({} tokens)",
-            serialized_bytes,
-            serialized_bytes.div_ceil(4)
-        );
+        assert!(serde_json::to_vec(&resp).is_ok());
     }
 
     #[test]
