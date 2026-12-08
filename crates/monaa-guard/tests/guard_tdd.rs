@@ -2790,19 +2790,38 @@ fn t16_reproducible_benchmark_schema_and_sla_gates() -> DynResult<()> {
         .output()?;
     assert!(out.status.success(), "monaa_bench exited {:?}", out.status);
     let raw = fs::read_to_string(&out_file)?;
-    let receipt = format!("M-Receipt  sha256:{}", hex::encode(Sha256::digest(raw.as_bytes())));
+    let receipt = format!(
+        "M-Receipt  sha256:{}",
+        hex::encode(Sha256::digest(raw.as_bytes()))
+    );
     assert!(String::from_utf8_lossy(&out.stdout).contains(&receipt));
-    let committed = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../benchmarks/bench-latest.json"))?;
-    let (a, b): (Value, Value) = (serde_json::from_str(&raw)?, serde_json::from_str(&committed)?);
+    let committed = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../benchmarks/bench-latest.json"
+    ))?;
+    let (a, b): (Value, Value) = (
+        serde_json::from_str(&raw)?,
+        serde_json::from_str(&committed)?,
+    );
     assert_eq!(a["corpus_sha256"], b["corpus_sha256"]);
     for v in [&a, &b] {
         assert_eq!(v["schema_version"], "monaa-bench-v1");
         assert_eq!(v["iterations"], 1000);
-        assert!(v["p50_latency_us"].as_u64().unwrap_or(999) <= 250 && v["p99_latency_us"].as_u64() >= v["p50_latency_us"].as_u64());
-        assert!(v["compaction_strip_pct"].as_f64().unwrap_or(0.0) >= 50.0 && v["effective_quota_x"].as_f64().unwrap_or(0.0) >= 2.0);
+        assert!(
+            v["p50_latency_us"].as_u64().unwrap_or(999) <= 250
+                && v["p99_latency_us"].as_u64() >= v["p50_latency_us"].as_u64()
+        );
+        assert!(
+            v["compaction_strip_pct"].as_f64().unwrap_or(0.0) >= 50.0
+                && v["effective_quota_x"].as_f64().unwrap_or(0.0) >= 2.0
+        );
         assert_eq!(v["adversarial_block_rate_pct"], 100.0);
         assert_eq!(v["benign_false_positive_pct"], 0.0);
     }
-    assert!(!std::process::Command::new(bin).arg("--bogus").output()?.status.success());
+    assert!(!std::process::Command::new(bin)
+        .arg("--bogus")
+        .output()?
+        .status
+        .success());
     Ok(())
 }
