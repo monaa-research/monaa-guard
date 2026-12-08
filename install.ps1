@@ -2,7 +2,7 @@
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Repo = if ($env:MONAA_GUARD_REPO) { $env:MONAA_GUARD_REPO } else { 'monaa-research/monaa-guard' }
-$Version = if ($env:MONAA_GUARD_VERSION) { $env:MONAA_GUARD_VERSION } else { 'v0.1.1' }
+$Version = if ($env:MONAA_GUARD_VERSION) { $env:MONAA_GUARD_VERSION } else { 'v0.1.3' }
 $InstallDir = if ($env:MONAA_GUARD_INSTALL_DIR) { $env:MONAA_GUARD_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'monaa-guard\bin' }
 $BaseUrl = if ($env:MONAA_GUARD_BASE_URL) { $env:MONAA_GUARD_BASE_URL } else { "https://github.com/$Repo/releases/download/$Version" }
 

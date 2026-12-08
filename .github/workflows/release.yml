@@ -1,0 +1,269 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v0.1.3)'
+        required: true
+        default: 'v0.1.3'
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-14
+            platform: darwin
+            ext: tar.gz
+            bin_name: monaa-guard
+            use_zig: false
+          - target: x86_64-apple-darwin
+            os: macos-14
+            platform: darwin
+            ext: tar.gz
+            bin_name: monaa-guard
+            use_zig: false
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            platform: linux
+            ext: tar.gz
+            bin_name: monaa-guard
+            use_zig: false
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+            platform: linux
+            ext: tar.gz
+            bin_name: monaa-guard
+            use_zig: true
+          - target: x86_64-pc-windows-gnu
+            os: ubuntu-latest
+            platform: win32
+            ext: zip
+            bin_name: monaa-guard.exe
+            use_zig: false
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Install Linux musl tools
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools zip
+
+      - name: Install Zig & cargo-zigbuild for aarch64 musl
+        if: matrix.use_zig == true
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+
+      - name: Install cargo-zigbuild
+        if: matrix.use_zig == true
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
+      - name: Install zip for aarch64 musl
+        if: matrix.use_zig == true
+        run: sudo apt-get update && sudo apt-get install -y zip
+
+      - name: Install MinGW-w64 toolchain for Windows GNU
+        if: matrix.target == 'x86_64-pc-windows-gnu'
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 zip
+
+      - name: Build stripped release binary (cargo build)
+        if: matrix.use_zig == false
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: cargo build --release --locked -p monaa-guard --bin monaa-guard --target ${{ matrix.target }}
+
+      - name: Build stripped release binary (cargo zigbuild)
+        if: matrix.use_zig == true
+        run: cargo zigbuild --release --locked -p monaa-guard --bin monaa-guard --target ${{ matrix.target }}
+
+      - name: Package archive and MCPB bundle
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+          EXT: ${{ matrix.ext }}
+          BIN_NAME: ${{ matrix.bin_name }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import shutil
+          import subprocess
+          import zipfile
+
+          tag = os.environ["RELEASE_TAG"]
+          version = tag[1:] if tag.startswith("v") else tag
+          target = os.environ["TARGET"]
+          platform = os.environ["PLATFORM"]
+          ext = os.environ["EXT"]
+          bin_name = os.environ["BIN_NAME"]
+
+          bin_src = pathlib.Path("target") / target / "release" / bin_name
+          if not bin_src.is_file():
+              raise SystemExit(f"Missing compiled binary: {bin_src}")
+
+          out_dir = pathlib.Path("release_out")
+          stage_arch = pathlib.Path("stage_archive")
+          stage_mcpb = pathlib.Path("stage_mcpb")
+          for d in (out_dir, stage_arch, stage_mcpb):
+              if d.exists():
+                  shutil.rmtree(d)
+              d.mkdir(parents=True)
+
+          # 1. Stage plain archive (.tar.gz or .zip)
+          arch_bin = stage_arch / bin_name
+          shutil.copy2(bin_src, arch_bin)
+          if platform != "win32":
+              os.chmod(arch_bin, 0o755)
+          shutil.copy2("LICENSE", stage_arch / "LICENSE")
+          shutil.copy2("README.md", stage_arch / "README.md")
+
+          arch_name = f"monaa-guard-{tag}-{target}.{ext}"
+          arch_path = out_dir / arch_name
+          if ext == "tar.gz":
+              subprocess.run(
+                  ["tar", "-C", str(stage_arch), "-czf", str(arch_path), "."],
+                  check=True,
+              )
+          else:
+              with zipfile.ZipFile(arch_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+                  for fn in (bin_name, "LICENSE", "README.md"):
+                      zf.write(stage_arch / fn, arcname=fn)
+
+          # 2. Stage .mcpb bundle matching v0.1.0 layout + v0.1.3 5-tool manifest
+          (stage_mcpb / "server").mkdir(parents=True, exist_ok=True)
+          mcpb_bin = stage_mcpb / "server" / bin_name
+          shutil.copy2(bin_src, mcpb_bin)
+          if platform != "win32":
+              os.chmod(mcpb_bin, 0o755)
+          shutil.copy2("LICENSE", stage_mcpb / "LICENSE")
+          shutil.copy2("README.md", stage_mcpb / "README.md")
+
+          entry_point = f"server/{bin_name}"
+          manifest = {
+              "manifest_version": "0.3",
+              "name": "monaa-guard",
+              "display_name": "MONAA Guard",
+              "version": version,
+              "description": "Pure-Rust MCP wire firewall & local token compactor: 71.9% code/diff cut, 6-9us latency, .env block.",
+              "author": {
+                  "name": "MONAA Research",
+                  "url": "https://monaa.tech/guard",
+              },
+              "repository": {
+                  "type": "git",
+                  "url": "https://github.com/monaa-research/monaa-guard.git",
+              },
+              "homepage": "https://monaa.tech/guard",
+              "documentation": "https://github.com/monaa-research/monaa-guard#readme",
+              "support": "https://github.com/monaa-research/monaa-guard/issues",
+              "server": {
+                  "type": "binary",
+                  "entry_point": entry_point,
+                  "mcp_config": {
+                      "command": f"${{__dirname}}/{entry_point}",
+                      "args": ["mcp"],
+                      "env": {},
+                  },
+              },
+              "tools": [
+                  {
+                      "name": "monaa_check_command_safety",
+                      "description": "Evaluates tool_name, command, and path against local wire firewall rules (6-9us).",
+                  },
+                  {
+                      "name": "monaa_compact_payload",
+                      "description": "Compacts tool text, code, diffs, and lockfiles in memory; puts unescaped text in content[0].text.",
+                  },
+                  {
+                      "name": "monaa_savings_report",
+                      "description": "Returns savings ledger and verified wire-delta rollup (direct, replay, quota multiplier, cached/uncached USD).",
+                  },
+                  {
+                      "name": "monaa_doctor",
+                      "description": "Benchmarks local policy latency (us) and verifies zero outbound LLM keys.",
+                  },
+                  {
+                      "name": "monaa_inspect_policy",
+                      "description": "Reads static firewall patterns, origin allowlist, and compactor state.",
+                  },
+              ],
+              "tools_generated": False,
+              "keywords": ["mcp", "security", "firewall", "token-compactor", "rust"],
+              "license": "Apache-2.0",
+              "compatibility": {
+                  "platforms": [platform],
+              },
+          }
+          (stage_mcpb / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+          mcpb_name = f"monaa-guard-{tag}-{target}.mcpb"
+          mcpb_path = out_dir / mcpb_name
+          with zipfile.ZipFile(mcpb_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for fn in ("manifest.json", "LICENSE", "README.md", entry_point):
+                  zf.write(stage_mcpb / fn, arcname=fn)
+
+          print("Packaged:", sorted(p.name for p in out_dir.iterdir()))
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: release_out/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist_all
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          cd dist_all
+          sha256sum monaa-guard-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          COUNT=$(ls -1 | wc -l)
+          echo "Total assets: $COUNT"
+          if [ "$COUNT" -ne 11 ]; then
+            echo "Expected 11 release assets, found $COUNT" >&2
+            exit 1
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" * --clobber
+            gh release edit "$RELEASE_TAG" --title "monaa-guard ${RELEASE_TAG}" --latest
+          else
+            gh release create "$RELEASE_TAG" * --title "monaa-guard ${RELEASE_TAG}" --generate-notes --latest
+          fi
