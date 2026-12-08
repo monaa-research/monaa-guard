@@ -25,13 +25,13 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
             platform: darwin
             ext: tar.gz
             bin_name: monaa-guard
             use_zig: false
           - target: x86_64-apple-darwin
-            os: macos-14
+            os: macos-15
             platform: darwin
             ext: tar.gz
             bin_name: monaa-guard
