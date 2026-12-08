@@ -6,7 +6,7 @@
 [![Glama MCP Server](https://glama.ai/mcp/servers/monaa-research/monaa-guard/badges/score.svg)](https://glama.ai/mcp/servers/monaa-research/monaa-guard)
 [![M8ven Verified](https://m8ven.ai/badge/mcp/monaa-research/monaa-guard?variant=verified)](https://m8ven.ai/mcp/monaa-research/monaa-guard?s=readme)
 [![Monaa Guard MCP on mcprush](https://mcprush.com/badge/monaa-guard-mcp/score.svg)](https://mcprush.com/to/monaa-guard-mcp?ref=badge)
-[![Release v0.1.9](https://img.shields.io/badge/release-v0.1.9-0EA5E9?style=flat-square)](https://github.com/monaa-research/monaa-guard/releases/tag/v0.1.9)
+[![Release v0.2.0](https://img.shields.io/badge/release-v0.2.0-0EA5E9?style=flat-square)](https://github.com/monaa-research/monaa-guard/releases/tag/v0.2.0)
 [![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-10B981?style=flat-square)](./LICENSE)
 [![Pure Safe Rust](https://img.shields.io/badge/Pure%20Safe%20Rust-forbid%20unsafe__code-F97316?style=flat-square)](./crates/monaa-guard/src/lib.rs)
 [![100% BYOK](https://img.shields.io/badge/100%25%20BYOK-0%20Keys%20Sent-10B981?style=flat-square)](#free-local-vs-178x-cloud)
@@ -61,7 +61,7 @@ Install and set up https://github.com/monaa-research/monaa-guard in this project
 ```
 
 What happens in ~10 seconds:
-1. Resolves the latest release (`v0.1.9`) and downloads the **SHA-256 verified** Rust binary for macOS, Linux, or Windows (`x86_64` / `arm64`, zero Python dependencies).
+1. Resolves the latest release (`v0.2.0`) and downloads the **SHA-256 verified** Rust binary for macOS, Linux, or Windows (`x86_64` / `arm64`, zero Python dependencies).
 2. Wires `.mcp.json` and `.claude/settings.json` (`PreToolUse` / `PostToolUse` hooks) — your LLM API keys stay `100%` on your machine (`0` keys transmitted).
 3. Blocks `.env` reads, `rm -rf`, symlink escapes, and reverse-engineering attempts in **`27 µs`** locally before any tool executes.
 

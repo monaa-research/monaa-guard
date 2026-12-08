@@ -7,11 +7,11 @@
   "effective_quota_x": 4.04,
   "iterations": 1000,
   "p50_latency_us": 12,
-  "p95_latency_us": 17,
-  "p99_latency_us": 31,
+  "p95_latency_us": 23,
+  "p99_latency_us": 39,
   "raw_bytes": 4257,
   "schema_version": "monaa-bench-v1",
   "target_arch": "aarch64",
-  "version": "0.1.9",
+  "version": "0.2.0",
   "warmup_iterations": 100
 }

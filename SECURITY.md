@@ -4,8 +4,8 @@
 
 | Version | Security Support | Distribution |
 | --- | --- | --- |
-| `0.1.9` (latest) | Active | GitHub Releases (`SHA256SUMS.txt`), `crates.io`, MCP Registry (`0.1.9`) |
-| `< 0.1.9` | Upgrade to `0.1.9` | GitHub Releases (`v0.1.9` `.mcpb` & tarballs) |
+| `0.2.0` (latest) | Active | GitHub Releases (`SHA256SUMS.txt`), `crates.io`, MCP Registry (`0.2.0`) |
+| `< 0.2.0` | Upgrade to `0.2.0` | GitHub Releases (`v0.2.0` `.mcpb` & tarballs) |
 
 ---
 

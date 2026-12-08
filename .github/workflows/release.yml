@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (e.g. v0.1.9)'
+        description: 'Release tag to publish (e.g. v0.2.0)'
         required: true
-        default: 'v0.1.9'
+        default: 'v0.2.0'
 
 permissions:
   contents: write
@@ -210,7 +210,7 @@ jobs:
               "name": "monaa-guard",
               "display_name": "MONAA Guard",
               "version": version,
-              "description": "Pure-Rust MCP firewall, token compactor, hooks, router & history evictor: 7 tools, .env block.",
+              "description": "Pure-Rust MCP firewall, token compactor, hooks, router, history evictor & RAM line recovery: 8 tools, .env block.",
               "author": {
                   "name": "MONAA Research",
                   "url": "https://monaa.tech/guard",
@@ -259,6 +259,10 @@ jobs:
                   {
                       "name": "monaa_evict_history",
                       "description": "Evicts oldest stale middle turns while preserving system, pinned, error/security, and recent turns.",
+                  },
+                  {
+                      "name": "monaa_recover_lines",
+                      "description": "Retrieves exact 1-indexed line slices from the volatile-RAM pre-compaction recovery ring with secret redaction.",
                   },
               ],
               "tools_generated": False,
