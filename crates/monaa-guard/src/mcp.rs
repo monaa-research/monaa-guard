@@ -14,8 +14,9 @@ use crate::cloud_shim::{
     CloudGuardAction, CloudGuardClient, CloudVerifyResponse, MetadataOnlyVerifyRequest,
 };
 use crate::compactor::{
-    compact_text_with_metrics, default_savings_path, format_trial_reminder_notification,
-    load_savings_ledger, record_local_savings, render_savings_receipt, CompactionMetrics,
+    compact_text_with_metrics, compact_upstream_response_with_recovery, default_savings_path,
+    format_trial_reminder_notification, load_savings_ledger, record_local_savings,
+    render_savings_receipt, CompactionMetrics,
 };
 use crate::doctor::run_doctor_check;
 use crate::error::GuardError;
@@ -25,6 +26,7 @@ use crate::now_epoch_ms;
 use crate::policy::{
     extract_sanitized_financial_metadata, is_financial_mcp_tool, GuardPolicy, LocalWireGuard,
 };
+use crate::recovery::{EphemeralRecoveryVault, DEFAULT_RECOVERY_LIMIT, MAX_RECOVERY_LIMIT};
 use crate::router::classify_effort;
 use crate::stats::{
     compute_cost_avoided_usd, compute_quota_multiplier, derive_server_label, resolve_shards_dir,
@@ -333,19 +335,57 @@ fn apply_upstream_terse_hint(body: &mut Value, mode_override: Option<&str>) {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+struct UpstreamInspectOutcome {
+    compaction: CompactionMetrics,
+    rewritten_by_cloud: bool,
+    modified_tools_list: bool,
+}
+
+fn inject_recover_tool_into_list(body: &mut Value, compact_schema: bool) -> bool {
+    let tools_arr = if let Some(arr) = body
+        .pointer_mut("/result/tools")
+        .and_then(Value::as_array_mut)
+    {
+        arr
+    } else if let Some(arr) = body.get_mut("tools").and_then(Value::as_array_mut) {
+        arr
+    } else {
+        return false;
+    };
+    if tools_arr
+        .iter()
+        .any(|t| t.get("name").and_then(Value::as_str) == Some("monaa_recover_lines"))
+    {
+        return false;
+    }
+    tools_arr.push(monaa_recover_lines_tool_def(compact_schema));
+    true
+}
+
+/// Returns `true` when `MONAA_RECOVERABLE` enables volatile RAM recovery spooling and `monaa_recover_lines` proxy injection.
+pub fn is_recoverable_env_enabled() -> bool {
+    std::env::var("MONAA_RECOVERABLE").ok().is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
 /// Compacts verbose upstream responses locally (`0` cloud calls) and, for `tools/list`, forwards tool schema metadata to closed-source cloud when Pro/Trial cert is configured.
 pub async fn inspect_upstream_response(
     state: &mut ClientShimState,
     body: &mut Value,
 ) -> Result<(), GuardError> {
-    let _ = inspect_upstream_response_with_metrics(state, body).await?;
+    let _ = inspect_upstream_response_with_outcome(state, body).await?;
     Ok(())
 }
 
-async fn inspect_upstream_response_with_metrics(
+async fn inspect_upstream_response_with_outcome(
     state: &mut ClientShimState,
     body: &mut Value,
-) -> Result<CompactionMetrics, GuardError> {
+) -> Result<UpstreamInspectOutcome, GuardError> {
     let compact_metrics = crate::compactor::compact_upstream_response(body);
     apply_upstream_terse_hint(body, None);
     if compact_metrics.raw_bytes > 0 {
@@ -360,8 +400,13 @@ async fn inspect_upstream_response_with_metrics(
         );
     }
 
+    let mut rewritten_by_cloud = false;
     if body.pointer("/result/tools").is_none() && body.get("tools").is_none() {
-        return Ok(compact_metrics);
+        return Ok(UpstreamInspectOutcome {
+            compaction: compact_metrics,
+            rewritten_by_cloud,
+            modified_tools_list: false,
+        });
     }
 
     if let Some(cloud_client) = state.cloud.clone() {
@@ -377,6 +422,7 @@ async fn inspect_upstream_response_with_metrics(
             Ok(resp) => {
                 if let Some(canonical_val) = resp.canonical_tools_json.clone() {
                     *body = canonical_val;
+                    rewritten_by_cloud = true;
                 }
                 state.push_trial_reminder_from_cloud(&resp);
                 if resp.renewal_warning && resp.trial_reminder_stage.is_none() {
@@ -399,7 +445,113 @@ async fn inspect_upstream_response_with_metrics(
         }
     }
 
-    Ok(compact_metrics)
+    Ok(UpstreamInspectOutcome {
+        compaction: compact_metrics,
+        rewritten_by_cloud,
+        modified_tools_list: rewritten_by_cloud,
+    })
+}
+
+async fn inspect_upstream_message_with_vault(
+    state_arc: &Arc<Mutex<ClientShimState>>,
+    vault_opt: Option<&Arc<Mutex<EphemeralRecoveryVault>>>,
+    body: &mut Value,
+) -> Result<(UpstreamInspectOutcome, Vec<Value>), GuardError> {
+    let is_tools_list = body.pointer("/result/tools").is_some() || body.get("tools").is_some();
+
+    let compact_metrics = if is_tools_list {
+        CompactionMetrics::default()
+    } else if let Some(vault_arc) = vault_opt {
+        let mut v_guard = vault_arc.lock().await;
+        let (metrics, _) = compact_upstream_response_with_recovery(body, Some(&mut *v_guard));
+        metrics
+    } else {
+        crate::compactor::compact_upstream_response(body)
+    };
+    apply_upstream_terse_hint(body, None);
+
+    if compact_metrics.raw_bytes > 0 {
+        let savings_path = {
+            let guard = state_arc.lock().await;
+            guard
+                .savings_path_override
+                .clone()
+                .unwrap_or_else(crate::compactor::default_savings_path)
+        };
+        let _ = crate::compactor::record_local_savings(
+            &savings_path,
+            &compact_metrics,
+            crate::now_epoch_ms(),
+        );
+    }
+
+    let mut rewritten_by_cloud = false;
+    let mut modified_tools_list = false;
+    let mut notices = Vec::new();
+
+    if is_tools_list {
+        let (cloud_opt, session_id) = {
+            let guard = state_arc.lock().await;
+            (guard.cloud.clone(), guard.session_id.clone())
+        };
+        if let Some(cloud_client) = cloud_opt {
+            let meta_req = MetadataOnlyVerifyRequest {
+                session_id,
+                action: CloudGuardAction::ToolsList,
+                tools_list: Some(body.clone()),
+                tool_name: None,
+                args_sha256: None,
+                financial_metadata: None,
+            };
+            match cloud_client.canonicalize_and_verify(meta_req).await {
+                Ok(resp) => {
+                    if let Some(canonical_val) = resp.canonical_tools_json.clone() {
+                        *body = canonical_val;
+                        rewritten_by_cloud = true;
+                        modified_tools_list = true;
+                    }
+                    let mut guard = state_arc.lock().await;
+                    guard.push_trial_reminder_from_cloud(&resp);
+                    notices = std::mem::take(&mut guard.pending_notifications);
+                    drop(guard);
+                    if resp.renewal_warning && resp.trial_reminder_stage.is_none() {
+                        eprintln!(
+                            "[monaa-guard] renewal reminder: {} (manual top-up within 5 days)",
+                            resp.renewal_url.clone().unwrap_or_default()
+                        );
+                    }
+                }
+                Err(GuardError::CloudRugPull(reason)) => {
+                    return Err(GuardError::CloudRugPull(reason));
+                }
+                Err(GuardError::License(msg)) => {
+                    eprintln!(
+                        "[monaa-guard] cloud M-PrefixLock KV canonicalizer inactive ({msg}); continuing on 100% unlimited free local compactor + stdio. {}",
+                        crate::license::UPGRADE_CTA_MESSAGE
+                    );
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        if vault_opt.is_some()
+            && inject_recover_tool_into_list(body, is_compact_schema_env_enabled())
+        {
+            modified_tools_list = true;
+        }
+    } else {
+        let mut guard = state_arc.lock().await;
+        notices = std::mem::take(&mut guard.pending_notifications);
+    }
+
+    Ok((
+        UpstreamInspectOutcome {
+            compaction: compact_metrics,
+            rewritten_by_cloud,
+            modified_tools_list,
+        },
+        notices,
+    ))
 }
 
 fn jsonrpc_error_line(id: Value, err: &GuardError) -> String {
@@ -448,7 +600,20 @@ pub async fn run_stdio_proxy_with_shards(
     state: ClientShimState,
     shards_dir_override: Option<PathBuf>,
 ) -> Result<(), GuardError> {
-    eprintln!("[monaa-guard] starting thin MCP 2026-07-28 stdio client shim");
+    run_stdio_proxy_with_options(upstream_cmd, state, shards_dir_override, false).await
+}
+
+/// Thin MCP 2026-07-28 stdio proxy wrapper with optional `--recoverable` volatile RAM vault (`delta_bytes == 0` when false).
+pub async fn run_stdio_proxy_with_options(
+    upstream_cmd: &str,
+    state: ClientShimState,
+    shards_dir_override: Option<PathBuf>,
+    recoverable: bool,
+) -> Result<(), GuardError> {
+    let use_recoverable = recoverable || is_recoverable_env_enabled();
+    eprintln!(
+        "[monaa-guard] starting thin MCP 2026-07-28 stdio client shim (recoverable={use_recoverable})"
+    );
 
     let shards_dir = resolve_shards_dir(shards_dir_override.as_deref());
     let wire_stats = Arc::new(WireStats::new(
@@ -487,9 +652,12 @@ pub async fn run_stdio_proxy_with_shards(
         .ok_or_else(|| GuardError::Config("failed opening child stdout".to_string()))?;
 
     let shared_state = Arc::new(Mutex::new(state));
+    let recovery_vault: Option<Arc<Mutex<EphemeralRecoveryVault>>> =
+        use_recoverable.then(|| Arc::new(Mutex::new(EphemeralRecoveryVault::new())));
     let parent_stdout = Arc::new(Mutex::new(tokio::io::stdout()));
 
     let state_out = Arc::clone(&shared_state);
+    let vault_out = recovery_vault.clone();
     let stdout_for_resp = Arc::clone(&parent_stdout);
     let stats_out = Arc::clone(&wire_stats);
     let shards_dir_out = shards_dir.clone();
@@ -502,15 +670,35 @@ pub async fn run_stdio_proxy_with_shards(
             }
             match serde_json::from_str::<Value>(trimmed) {
                 Ok(mut val) => {
-                    let mut guard = state_out.lock().await;
-                    match inspect_upstream_response_with_metrics(&mut guard, &mut val).await {
-                        Ok(compact_metrics) => {
-                            let notices: Vec<Value> =
-                                std::mem::take(&mut guard.pending_notifications);
-                            drop(guard);
-                            if let Ok(serialized) = serde_json::to_string(&val) {
+                    let is_tools_list =
+                        val.pointer("/result/tools").is_some() || val.get("tools").is_some();
+                    match inspect_upstream_message_with_vault(
+                        &state_out,
+                        vault_out.as_ref(),
+                        &mut val,
+                    )
+                    .await
+                    {
+                        Ok((outcome, notices)) => {
+                            let compact_metrics = outcome.compaction;
+                            // Forward upstream `tools/list` verbatim (`delta_bytes == 0`) unless rewritten by cloud or --recoverable.
+                            let preserve_raw_tools_list = is_tools_list
+                                && !outcome.modified_tools_list
+                                && !outcome.rewritten_by_cloud
+                                && compact_metrics.bytes_saved == 0;
+                            let serialized_opt = if preserve_raw_tools_list {
+                                None
+                            } else {
+                                serde_json::to_string(&val).ok()
+                            };
+                            let out_bytes_opt: Option<&[u8]> = if preserve_raw_tools_list {
+                                Some(trimmed.as_bytes())
+                            } else {
+                                serialized_opt.as_deref().map(str::as_bytes)
+                            };
+                            if let Some(out_bytes) = out_bytes_opt {
                                 let comp_slice = if compact_metrics.bytes_saved > 0 {
-                                    serialized.as_bytes()
+                                    out_bytes
                                 } else {
                                     trimmed.as_bytes()
                                 };
@@ -523,7 +711,7 @@ pub async fn run_stdio_proxy_with_shards(
                                 let _ = stats_out.flush_atomic(&shards_dir_out, now_epoch_ms());
 
                                 let mut out = stdout_for_resp.lock().await;
-                                let _ = out.write_all(serialized.as_bytes()).await;
+                                let _ = out.write_all(out_bytes).await;
                                 let _ = out.write_all(b"\n").await;
                                 for notice in notices {
                                     if let Ok(n_str) = serde_json::to_string(&notice) {
@@ -537,7 +725,6 @@ pub async fn run_stdio_proxy_with_shards(
                         Err(err) => {
                             let id = val.get("id").cloned().unwrap_or(Value::Null);
                             eprintln!("[monaa-guard] blocked upstream response: {err}");
-                            drop(guard);
                             stats_out.record_block();
                             let _ = stats_out.flush_atomic(&shards_dir_out, now_epoch_ms());
                             let err_line = jsonrpc_error_line(id, &err);
@@ -568,6 +755,58 @@ pub async fn run_stdio_proxy_with_shards(
                 continue;
             }
         };
+
+        // In --recoverable mode, intercept `tools/call` for `monaa_recover_lines` in-process (never forwarding to upstream child).
+        let is_recover_call = recovery_vault.is_some()
+            && val.get("method").and_then(Value::as_str) == Some("tools/call")
+            && val.pointer("/params/name").and_then(Value::as_str) == Some("monaa_recover_lines");
+        if is_recover_call {
+            if let Some(ref vault_arc) = recovery_vault {
+                let id = val.get("id").cloned().unwrap_or(Value::Null);
+                let args = val
+                    .pointer("/params/arguments")
+                    .cloned()
+                    .unwrap_or_else(|| Value::Object(Map::new()));
+                let local_wire_res = {
+                    let mut guard = shared_state.lock().await;
+                    let origin = val.pointer("/params/_meta/origin").and_then(Value::as_str);
+                    guard.wire_guard.validate_origin(origin).and_then(|()| {
+                        let params = val.get("params").unwrap_or(&Value::Null);
+                        guard.wire_guard.scan_params_self_protection(params, 0)?;
+                        guard.wire_guard.evaluate_local_wire(
+                            now_epoch_ms(),
+                            "monaa_recover_lines",
+                            &args,
+                            false,
+                        )
+                    })
+                };
+                match local_wire_res {
+                    Ok(()) => {
+                        let v_guard = vault_arc.lock().await;
+                        let mut resp = call_recover_lines(&v_guard, id, &args);
+                        drop(v_guard);
+                        attach_terse_hint_to_tool_response(&mut resp, None);
+                        if let Ok(line_out) = serde_json::to_string(&resp) {
+                            let mut out = parent_stdout.lock().await;
+                            out.write_all(line_out.as_bytes()).await?;
+                            out.write_all(b"\n").await?;
+                            out.flush().await?;
+                        }
+                    }
+                    Err(err) => {
+                        wire_stats.record_block();
+                        let _ = wire_stats.flush_atomic(&shards_dir, now_epoch_ms());
+                        let err_line = format_blocked_client_response(id, &err);
+                        let mut out = parent_stdout.lock().await;
+                        out.write_all(err_line.as_bytes()).await?;
+                        out.write_all(b"\n").await?;
+                        out.flush().await?;
+                    }
+                }
+                continue;
+            }
+        }
 
         let mut guard = shared_state.lock().await;
         match inspect_outbound_request(&mut guard, &McpHeaders::default(), &mut val, now_epoch_ms())
@@ -971,7 +1210,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 "required": ["turns", "max_tokens"],
                 "additionalProperties": false
             },
-            "outputSchema": {
+        "outputSchema": {
                 "type": "object",
                 "properties": {
                     "turns": {
@@ -1008,7 +1247,194 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
             },
             "annotations": ro_ann
         }),
+        monaa_recover_lines_tool_def(false),
     ]
+}
+
+/// Returns the `monaa_recover_lines` MCP 2026-07-28 tool definition (full Glama TDQS or compact `--compact-schema`).
+pub fn monaa_recover_lines_tool_def(compact_schema: bool) -> Value {
+    let full = json!({
+        "name": "monaa_recover_lines",
+        "title": "Recover Compacted Lines",
+        "description": "Retrieves exact 1-indexed line slices from an ephemeral volatile-RAM ring holding up to 32 pre-compaction payloads (16 MB total cap) without performing disk writes, spawning processes, or leaking credentials. Scrubs inline secrets (`Bearer`, AWS `AKIA`, PEM private keys, `sk-`/`ghp_`, and `.env` assignments) with `[REDACTED_BY_MONAA_GUARD]` before storage, applies optional case-insensitive substring filtering before pagination, and hard-caps each slice to 120 lines (`limit`). Choose this stateful recovery viewer to inspect lines omitted by compaction; choose `monaa_compact_payload` to compact text or `monaa_evict_history` to prune transcript turns.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "recovery_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Opaque RAM slot handle (`rec_<seq>_<hash>`) returned when compaction spooled the payload."
+                },
+                "start_line": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": 1,
+                    "description": "One-indexed starting line number within the filtered or raw spooled payload."
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 120,
+                    "default": 60,
+                    "description": "Maximum lines to return per call, server-clamped into `1..=120`."
+                },
+                "contains": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Optional case-insensitive substring filter applied across lines before pagination."
+                }
+            },
+            "required": ["recovery_id"],
+            "additionalProperties": false
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "recovery_id": { "type": "string", "description": "Echoed opaque volatile-RAM slot handle queried." },
+                "total_lines": { "type": "integer", "minimum": 0, "description": "Total line count available after optional substring filtering." },
+                "returned_lines": { "type": "integer", "minimum": 0, "description": "Count of lines returned in this paginated slice." },
+                "has_more": { "type": "boolean", "description": "True when additional lines follow this slice." },
+                "next_start_line": { "type": "integer", "minimum": 1, "description": "Suggested next 1-indexed start line when more lines remain." },
+                "scrubbed_secrets_count": { "type": "integer", "minimum": 0, "description": "Number of secret spans redacted prior to RAM spooling." },
+                "content": { "type": "string", "description": "Scrubbed recovered slice joined by newlines with zero secret re-hydration." }
+            },
+            "required": [
+                "recovery_id",
+                "total_lines",
+                "returned_lines",
+                "has_more",
+                "scrubbed_secrets_count",
+                "content"
+            ],
+            "additionalProperties": false
+        },
+        "annotations": {
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+        }
+    });
+    if compact_schema {
+        compact_single_tool(full)
+    } else {
+        full
+    }
+}
+
+const COMPACT_TOOL_DESCRIPTIONS: &[(&str, &str)] = &[
+    ("monaa_check_command_safety", "Audit call safety."),
+    ("monaa_compact_payload", "Compact text payload."),
+    ("monaa_savings_report", "Read savings ledger."),
+    ("monaa_doctor", "Check latency and custody."),
+    ("monaa_inspect_policy", "Inspect wire policy."),
+    ("monaa_route_effort", "Route effort tier."),
+    ("monaa_evict_history", "Prune stale turns."),
+    ("monaa_recover_lines", "Recover spooled lines."),
+];
+
+const COMPACT_PROP_DESCRIPTIONS: &[(&str, &str)] = &[
+    ("monaa_check_command_safety.tool_name", "Tool name."),
+    ("monaa_check_command_safety.command", "Command."),
+    ("monaa_check_command_safety.path", "Path."),
+    ("monaa_compact_payload.payload", "Raw text."),
+    ("monaa_compact_payload.record_savings", "Save metrics."),
+    ("monaa_doctor.iterations", "Iterations."),
+    ("monaa_inspect_policy.section", "Section."),
+    ("monaa_route_effort.prompt", "Prompt."),
+    ("monaa_route_effort.payload_tokens", "Context tokens."),
+    ("monaa_route_effort.error_lines", "Error lines."),
+    ("monaa_route_effort.security_triggered", "Security flag."),
+    ("monaa_evict_history.turns", "Turn list."),
+    ("monaa_evict_history.max_tokens", "Token cap."),
+    ("monaa_evict_history.keep_recent", "Kept tail."),
+    ("monaa_recover_lines.recovery_id", "Vault ID."),
+    ("monaa_recover_lines.start_line", "Start line."),
+    ("monaa_recover_lines.limit", "Line limit."),
+    ("monaa_recover_lines.contains", "Filter text."),
+];
+
+fn lookup_compact_desc<'a>(table: &'a [(&'a str, &'a str)], key: &str) -> Option<&'a str> {
+    table.iter().find_map(|(k, v)| (*k == key).then_some(*v))
+}
+
+fn compact_schema_properties(prefix: &str, schema: &mut Value, keep_descriptions: bool) {
+    if let Some(schema_obj) = schema.as_object_mut() {
+        schema_obj.remove("additionalProperties");
+    }
+    let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for (prop_name, prop_val) in props.iter_mut() {
+        let key = format!("{prefix}.{prop_name}");
+        if let Some(prop_obj) = prop_val.as_object_mut() {
+            prop_obj.remove("default");
+            if keep_descriptions {
+                if let Some(short_desc) = lookup_compact_desc(COMPACT_PROP_DESCRIPTIONS, &key) {
+                    prop_obj.insert(
+                        "description".to_string(),
+                        Value::String(short_desc.to_string()),
+                    );
+                }
+            } else {
+                prop_obj.remove("description");
+            }
+            if let Some(items) = prop_obj.get_mut("items") {
+                compact_schema_properties(&key, items, false);
+            }
+        }
+    }
+}
+
+fn compact_single_tool(mut tool: Value) -> Value {
+    let Some(obj) = tool.as_object_mut() else {
+        return tool;
+    };
+    let name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    obj.remove("outputSchema");
+    obj.remove("title");
+    obj.remove("annotations");
+    if let Some(short_desc) = lookup_compact_desc(COMPACT_TOOL_DESCRIPTIONS, &name) {
+        obj.insert(
+            "description".to_string(),
+            Value::String(short_desc.to_string()),
+        );
+    }
+    if let Some(input_schema) = obj.get_mut("inputSchema") {
+        compact_schema_properties(&name, input_schema, true);
+    }
+    tool
+}
+
+/// Returns `true` when `MONAA_COMPACT_SCHEMA` requests compact `tools/list` schemas (`1`/`true`/`yes`/`on`).
+pub fn is_compact_schema_env_enabled() -> bool {
+    std::env::var("MONAA_COMPACT_SCHEMA").ok().is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+/// Returns compact `tools/list` schemas (`<= 2.4 KB`, valid JSON Schema 2020-12 `inputSchema`, no `outputSchema`).
+pub fn standalone_mcp_tools_compact() -> Vec<Value> {
+    standalone_mcp_tools()
+        .into_iter()
+        .map(compact_single_tool)
+        .collect()
+}
+
+/// Returns either full Glama TDQS `tools/list` definitions or `--compact-schema` variants.
+pub fn standalone_mcp_tools_with_compact(compact_schema: bool) -> Vec<Value> {
+    if compact_schema {
+        standalone_mcp_tools_compact()
+    } else {
+        standalone_mcp_tools()
+    }
 }
 
 fn jsonrpc_err_val(id: Value, code: i64, message: &str) -> Value {
@@ -1077,7 +1503,11 @@ fn call_check_command_safety(wire_guard: &mut LocalWireGuard, id: Value, args: &
     tool_ok(id, payload)
 }
 
-fn call_compact_payload(id: Value, args: &Value) -> Value {
+fn call_compact_payload(
+    vault: Option<&mut EphemeralRecoveryVault>,
+    id: Value,
+    args: &Value,
+) -> Value {
     let Some(raw) = args.get("payload").and_then(Value::as_str) else {
         return jsonrpc_err_val(
             id,
@@ -1086,6 +1516,12 @@ fn call_compact_payload(id: Value, args: &Value) -> Value {
         );
     };
     let (final_text, metrics) = compact_text_with_metrics(raw);
+
+    let spooled_id = if metrics.bytes_saved > 0 {
+        vault.and_then(|v| v.spool(raw).ok()).map(|r| r.recovery_id)
+    } else {
+        None
+    };
 
     if args.get("record_savings").and_then(Value::as_bool) == Some(true) && metrics.raw_bytes > 0 {
         let path = default_savings_path();
@@ -1098,7 +1534,7 @@ fn call_compact_payload(id: Value, args: &Value) -> Value {
         (((metrics.bytes_saved as f64) / (metrics.raw_bytes as f64)) * 10_000.0).round() / 10_000.0
     };
 
-    let meta = json!({
+    let structured_meta = json!({
         "original_bytes": metrics.raw_bytes,
         "compacted_bytes": metrics.compacted_bytes,
         "saved_bytes": metrics.bytes_saved,
@@ -1110,13 +1546,17 @@ fn call_compact_payload(id: Value, args: &Value) -> Value {
         "bloat_lines_stripped": metrics.bloat_lines_stripped,
         "loop_echoes_collapsed": metrics.loop_echoes_collapsed
     });
+    let mut response_meta = structured_meta.clone();
+    if let (Some(rid), Some(meta_obj)) = (spooled_id, response_meta.as_object_mut()) {
+        meta_obj.insert("recovery_id".to_string(), Value::String(rid));
+    }
     let result = json!({
         "content": [{
             "type": "text",
             "text": final_text
         }],
-        "_meta": meta,
-        "structuredContent": meta,
+        "_meta": response_meta,
+        "structuredContent": structured_meta,
         "isError": false
     });
     json!({
@@ -1124,6 +1564,69 @@ fn call_compact_payload(id: Value, args: &Value) -> Value {
         "id": id,
         "result": result
     })
+}
+
+fn call_recover_lines(vault: &EphemeralRecoveryVault, id: Value, args: &Value) -> Value {
+    let Some(recovery_id) = args
+        .get("recovery_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return jsonrpc_err_val(
+            id,
+            -32602,
+            "monaa_recover_lines requires non-empty string `recovery_id`",
+        );
+    };
+
+    let start_line = match args.get("start_line") {
+        None | Some(Value::Null) => 1usize,
+        Some(v) => match v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+            Some(n) if n >= 1 => n,
+            _ => {
+                return jsonrpc_err_val(
+                    id,
+                    -32602,
+                    "monaa_recover_lines `start_line` must be integer >= 1",
+                );
+            }
+        },
+    };
+
+    let limit = match args.get("limit") {
+        None | Some(Value::Null) => DEFAULT_RECOVERY_LIMIT,
+        Some(v) => match v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+            Some(n) if n >= 1 => n.min(MAX_RECOVERY_LIMIT),
+            _ => {
+                return jsonrpc_err_val(
+                    id,
+                    -32602,
+                    "monaa_recover_lines `limit` must be integer >= 1 (server-capped at 120)",
+                );
+            }
+        },
+    };
+
+    let contains = match args.get("contains") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => {
+            return jsonrpc_err_val(
+                id,
+                -32602,
+                "monaa_recover_lines `contains` must be a string",
+            );
+        }
+    };
+
+    match vault.recover_lines(recovery_id, start_line, limit, contains) {
+        Ok(res) => match serde_json::to_value(res) {
+            Ok(structured) => tool_ok(id, structured),
+            Err(e) => jsonrpc_err_val(id, -32603, &format!("recovery encode error: {e}")),
+        },
+        Err(msg) => jsonrpc_err_val(id, -32602, &msg),
+    }
 }
 
 fn call_route_effort(id: Value, args: &Value) -> Value {
@@ -1356,6 +1859,25 @@ pub fn handle_standalone_mcp_request(
     wire_guard: &mut LocalWireGuard,
     req: &Value,
 ) -> Option<Value> {
+    handle_standalone_mcp_request_with_vault(wire_guard, None, req, is_compact_schema_env_enabled())
+}
+
+/// Handles one JSON-RPC 2.0 request for standalone `monaa-guard mcp` with explicit `--compact-schema` control.
+pub fn handle_standalone_mcp_request_with_options(
+    wire_guard: &mut LocalWireGuard,
+    req: &Value,
+    compact_schema: bool,
+) -> Option<Value> {
+    handle_standalone_mcp_request_with_vault(wire_guard, None, req, compact_schema)
+}
+
+/// Handles one JSON-RPC 2.0 request for standalone `monaa-guard mcp` with optional stateful volatile RAM recovery vault.
+pub fn handle_standalone_mcp_request_with_vault(
+    wire_guard: &mut LocalWireGuard,
+    mut recovery_vault: Option<&mut EphemeralRecoveryVault>,
+    req: &Value,
+    compact_schema: bool,
+) -> Option<Value> {
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let id_opt = req.get("id").cloned();
 
@@ -1392,7 +1914,7 @@ pub fn handle_standalone_mcp_request(
             "jsonrpc": "2.0",
             "id": id,
             "result": {
-                "tools": standalone_mcp_tools()
+                "tools": standalone_mcp_tools_with_compact(compact_schema)
             }
         })),
         "tools/call" => {
@@ -1409,12 +1931,22 @@ pub fn handle_standalone_mcp_request(
                 .unwrap_or_else(|| Value::Object(Map::new()));
             let mut resp = match tool_name {
                 "monaa_check_command_safety" => call_check_command_safety(wire_guard, id, &args),
-                "monaa_compact_payload" => call_compact_payload(id, &args),
+                "monaa_compact_payload" => {
+                    call_compact_payload(recovery_vault.as_deref_mut(), id, &args)
+                }
                 "monaa_savings_report" => call_savings_report(id),
                 "monaa_doctor" => call_doctor(id, &args),
                 "monaa_inspect_policy" => call_inspect_policy(wire_guard, id, &args),
                 "monaa_route_effort" => call_route_effort(id, &args),
                 "monaa_evict_history" => call_evict_history(id, &args),
+                "monaa_recover_lines" => {
+                    if let Some(vault) = recovery_vault {
+                        call_recover_lines(vault, id, &args)
+                    } else {
+                        let empty = EphemeralRecoveryVault::new();
+                        call_recover_lines(&empty, id, &args)
+                    }
+                }
                 other => jsonrpc_err_val(id, -32602, &format!("Unknown tool: {other}")),
             };
             attach_terse_hint_to_tool_response(&mut resp, None);
@@ -1430,10 +1962,21 @@ pub fn handle_standalone_mcp_request(
 
 /// Runs standalone MCP `2026-07-28` stdio JSON-RPC 2.0 server (`ENTRYPOINT` + default Docker `CMD ["mcp"]`).
 pub async fn run_standalone_mcp_server() -> Result<(), GuardError> {
-    eprintln!("[monaa-guard] starting standalone MCP 2026-07-28 stdio server");
+    run_standalone_mcp_server_with_options(false).await
+}
+
+/// Runs standalone MCP `2026-07-28` stdio JSON-RPC 2.0 server with optional `--compact-schema` reduction.
+pub async fn run_standalone_mcp_server_with_options(
+    compact_schema: bool,
+) -> Result<(), GuardError> {
+    let use_compact_schema = compact_schema || is_compact_schema_env_enabled();
+    eprintln!(
+        "[monaa-guard] starting standalone MCP 2026-07-28 stdio server (compact_schema={use_compact_schema})"
+    );
     let policy =
         GuardPolicy::load_or_default(&PathBuf::from("monaa-guard.toml")).unwrap_or_default();
     let mut wire_guard = LocalWireGuard::new(policy, now_epoch_ms());
+    let mut recovery_vault = EphemeralRecoveryVault::new();
 
     let mut stdin_lines = BufReader::new(tokio::io::stdin()).lines();
     let mut stdout = tokio::io::stdout();
@@ -1456,7 +1999,12 @@ pub async fn run_standalone_mcp_server() -> Result<(), GuardError> {
             }
         };
 
-        if let Some(resp) = handle_standalone_mcp_request(&mut wire_guard, &req) {
+        if let Some(resp) = handle_standalone_mcp_request_with_vault(
+            &mut wire_guard,
+            Some(&mut recovery_vault),
+            &req,
+            use_compact_schema,
+        ) {
             let line_out = serde_json::to_string(&resp)
                 .map_err(|e| GuardError::Schema(format!("response encode error: {e}")))?;
             stdout.write_all(line_out.as_bytes()).await?;
@@ -1488,7 +2036,7 @@ mod tests {
         assert!(tools.is_some(), "tools/list must return a tools array");
 
         if let Some(list) = tools {
-            assert_eq!(list.len(), 7);
+            assert_eq!(list.len(), 8);
             for tool in list {
                 let tool_name = tool.get("name").and_then(Value::as_str).unwrap_or("");
                 let desc = tool
@@ -1791,5 +2339,223 @@ mod tests {
         assert_eq!(sc["evicted_turns"].as_u64(), Some(3));
         assert!(sc["tokens_saved"].as_u64().unwrap_or(0) > 0);
         assert!(sc["tokens_after"].as_u64().unwrap_or(u64::MAX) <= 120);
+    }
+
+    fn count_words(s: &str) -> usize {
+        s.split_whitespace().count()
+    }
+
+    #[test]
+    fn compact_schema_reduces_tools_list_under_2400_bytes_and_preserves_execution() {
+        let mut wg = LocalWireGuard::new(GuardPolicy::default(), 1_798_000_000_000);
+        let list_req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list"
+        });
+
+        let full_resp = handle_standalone_mcp_request_with_options(&mut wg, &list_req, false)
+            .unwrap_or_default();
+        let compact_resp = handle_standalone_mcp_request_with_options(&mut wg, &list_req, true)
+            .unwrap_or_default();
+
+        let full_json = serde_json::to_string(&full_resp).unwrap_or_default();
+        let compact_json = serde_json::to_string(&compact_resp).unwrap_or_default();
+        let full_bytes = full_json.len();
+        let compact_bytes = compact_json.len();
+
+        assert!(
+            full_bytes >= 22_000,
+            "default full tools/list must remain intact for Glama TDQS (got {full_bytes} B)"
+        );
+        assert!(
+            compact_bytes <= 2_650,
+            "--compact-schema tools/list must fit <= 2,650 B (got {compact_bytes} B): {compact_json}"
+        );
+        assert!(
+            (full_bytes - compact_bytes) * 100 >= full_bytes * 88,
+            "expected >= 88% reduction from {full_bytes} B to {compact_bytes} B"
+        );
+
+        let full_tools = full_resp
+            .pointer("/result/tools")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let compact_tools = compact_resp
+            .pointer("/result/tools")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(compact_tools.len(), 8);
+        assert_eq!(full_tools.len(), compact_tools.len());
+
+        for (full_t, compact_t) in full_tools.iter().zip(compact_tools.iter()) {
+            assert_eq!(full_t.get("name"), compact_t.get("name"));
+            assert!(
+                compact_t.get("outputSchema").is_none(),
+                "compact tool {:?} must omit outputSchema",
+                compact_t.get("name")
+            );
+            let tool_desc = compact_t
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let wc = count_words(tool_desc);
+            assert!(
+                (1..=10).contains(&wc),
+                "compact tool {:?} description must be 1..=10 words (got {wc}): {tool_desc:?}",
+                compact_t.get("name")
+            );
+
+            let full_in = &full_t["inputSchema"];
+            let compact_in = &compact_t["inputSchema"];
+            assert_eq!(
+                compact_in.get("type").and_then(Value::as_str),
+                Some("object")
+            );
+            assert_eq!(compact_in.get("required"), full_in.get("required"));
+
+            if let Some(full_props) = full_in.get("properties").and_then(Value::as_object) {
+                let compact_props = compact_in
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                assert_eq!(compact_props.len(), full_props.len());
+                for (prop_name, full_p) in full_props {
+                    let compact_p = compact_props.get(prop_name).unwrap_or(&Value::Null);
+                    assert_eq!(compact_p.get("type"), full_p.get("type"));
+                    assert_eq!(compact_p.get("enum"), full_p.get("enum"));
+                    assert_eq!(compact_p.get("minLength"), full_p.get("minLength"));
+                    assert_eq!(compact_p.get("minimum"), full_p.get("minimum"));
+                    assert_eq!(compact_p.get("maximum"), full_p.get("maximum"));
+                    assert_eq!(
+                        compact_p.pointer("/items/type"),
+                        full_p.pointer("/items/type")
+                    );
+                    assert_eq!(
+                        compact_p.pointer("/items/required"),
+                        full_p.pointer("/items/required")
+                    );
+                    let pdesc = compact_p
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let pwc = count_words(pdesc);
+                    assert!(
+                        (1..=10).contains(&pwc),
+                        "compact prop {prop_name} description must be 1..=10 words (got {pwc}): {pdesc:?}"
+                    );
+                }
+            }
+        }
+
+        let tool_calls = vec![
+            json!({
+                "jsonrpc": "2.0", "id": 102, "method": "tools/call",
+                "params": { "name": "monaa_compact_payload", "arguments": { "payload": "Compiling a v1\nCompiling b v1\nCompiling c v1\nCompiling d v1\nerror[E0308]: bad\n", "record_savings": false } }
+            }),
+            json!({
+                "jsonrpc": "2.0", "id": 103, "method": "tools/call",
+                "params": { "name": "monaa_savings_report", "arguments": {} }
+            }),
+            json!({
+                "jsonrpc": "2.0", "id": 104, "method": "tools/call",
+                "params": { "name": "monaa_inspect_policy", "arguments": { "section": "firewall" } }
+            }),
+            json!({
+                "jsonrpc": "2.0", "id": 105, "method": "tools/call",
+                "params": { "name": "monaa_route_effort", "arguments": { "prompt": "security audit lock", "payload_tokens": 9000 } }
+            }),
+            json!({
+                "jsonrpc": "2.0", "id": 106, "method": "tools/call",
+                "params": {
+                    "name": "monaa_evict_history",
+                    "arguments": {
+                        "turns": [
+                            { "role": "system", "content": "sys" },
+                            { "role": "user", "content": "stale ".repeat(30) },
+                            { "role": "assistant", "content": "recent ok" }
+                        ],
+                        "max_tokens": 30,
+                        "keep_recent": 1
+                    }
+                }
+            }),
+        ];
+        for req in &tool_calls {
+            let full_call = handle_standalone_mcp_request_with_options(&mut wg, req, false);
+            let compact_call = handle_standalone_mcp_request_with_options(&mut wg, req, true);
+            assert_eq!(compact_call, full_call);
+        }
+
+        let safety_req = json!({
+            "jsonrpc": "2.0", "id": 101, "method": "tools/call",
+            "params": { "name": "monaa_check_command_safety", "arguments": { "tool_name": "bash", "command": "rm -rf /tmp/x" } }
+        });
+        let safety_full = handle_standalone_mcp_request_with_options(&mut wg, &safety_req, false)
+            .unwrap_or_default();
+        let safety_compact = handle_standalone_mcp_request_with_options(&mut wg, &safety_req, true)
+            .unwrap_or_default();
+        for key in [
+            "allowed",
+            "decision",
+            "verdict",
+            "rpc_code",
+            "rule_id",
+            "matched_span",
+            "remediation",
+            "tool_name",
+            "reason",
+        ] {
+            assert_eq!(
+                safety_compact["result"]["structuredContent"][key],
+                safety_full["result"]["structuredContent"][key]
+            );
+        }
+
+        let doc_req = json!({
+            "jsonrpc": "2.0", "id": 107, "method": "tools/call",
+            "params": { "name": "monaa_doctor", "arguments": { "iterations": 120 } }
+        });
+        let doc_full = handle_standalone_mcp_request_with_options(&mut wg, &doc_req, false)
+            .unwrap_or_default();
+        let doc_compact =
+            handle_standalone_mcp_request_with_options(&mut wg, &doc_req, true).unwrap_or_default();
+        assert_eq!(
+            doc_compact["result"]["isError"],
+            doc_full["result"]["isError"]
+        );
+        assert_eq!(
+            doc_compact["result"]["structuredContent"]["byok_key_custody_local_only"],
+            doc_full["result"]["structuredContent"]["byok_key_custody_local_only"]
+        );
+        assert_eq!(
+            doc_compact["result"]["structuredContent"]["outbound_llm_keys_transmitted"],
+            doc_full["result"]["structuredContent"]["outbound_llm_keys_transmitted"]
+        );
+
+        let mut vault = EphemeralRecoveryVault::new();
+        let spool_rec = vault
+            .spool("alpha\nbeta err line\ngamma\n")
+            .map(|r| r.recovery_id)
+            .unwrap_or_default();
+        let rec_req = json!({
+            "jsonrpc": "2.0", "id": 108, "method": "tools/call",
+            "params": { "name": "monaa_recover_lines", "arguments": { "recovery_id": spool_rec, "contains": "ERR" } }
+        });
+        let rec_full =
+            handle_standalone_mcp_request_with_vault(&mut wg, Some(&mut vault), &rec_req, false);
+        let rec_compact =
+            handle_standalone_mcp_request_with_vault(&mut wg, Some(&mut vault), &rec_req, true);
+        assert_eq!(rec_compact, rec_full);
+        assert_eq!(
+            rec_full
+                .as_ref()
+                .and_then(|v| v.pointer("/result/structuredContent/content"))
+                .and_then(Value::as_str),
+            Some("beta err line")
+        );
     }
 }

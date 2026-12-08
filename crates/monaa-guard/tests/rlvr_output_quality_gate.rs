@@ -289,7 +289,7 @@ fn rlvr_output_quality_gate_verifies_all_seven_tools() -> DynResult<()> {
             output_schemas.insert(name.to_string(), os.clone());
         }
     }
-    assert_eq!(output_schemas.len(), 7);
+    assert_eq!(output_schemas.len(), 8);
 
     let mut scores: Vec<OutputQualityScore> = Vec::with_capacity(7);
 
@@ -604,9 +604,111 @@ fn rlvr_output_quality_gate_verifies_all_seven_tools() -> DynResult<()> {
         scores.push(s);
     }
 
+    // 8. monaa_recover_lines (interactive session: spool via monaa_compact_payload then hydrate & repeat)
+    {
+        use std::io::BufRead;
+
+        let bin = env!("CARGO_BIN_EXE_monaa-guard");
+        let savings_path = ws.dir.join("savings_rec.json");
+        let shards_dir = ws.dir.join("shards_rec");
+        let mut child = Command::new(bin)
+            .args(["--shards-dir"])
+            .arg(&shards_dir)
+            .arg("mcp")
+            .current_dir(&ws.dir)
+            .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
+            .env("MONAA_OUTPUT_MODE", "normal")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stdin = child.stdin.take().ok_or("failed opening child stdin")?;
+        let stdout = child.stdout.take().ok_or("failed opening child stdout")?;
+        let mut reader = std::io::BufReader::new(stdout);
+
+        let req_compact = json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_compact_payload",
+                "arguments": { "payload": &noisy_build_log, "record_savings": false }
+            }
+        });
+        writeln!(stdin, "{}", serde_json::to_string(&req_compact)?)?;
+        stdin.flush()?;
+        let mut line1 = String::new();
+        reader.read_line(&mut line1)?;
+        let compact_resp: Value = serde_json::from_str(line1.trim())?;
+        let rec_id = compact_resp["result"]["_meta"]["recovery_id"]
+            .as_str()
+            .ok_or("missing _meta.recovery_id on compacted payload")?
+            .to_string();
+
+        let req_rec = json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_recover_lines",
+                "arguments": { "recovery_id": &rec_id, "start_line": 1, "limit": 120, "contains": "dep_crate_5" }
+            }
+        });
+        writeln!(stdin, "{}", serde_json::to_string(&req_rec)?)?;
+        writeln!(stdin, "{}", serde_json::to_string(&req_rec)?)?;
+        stdin.flush()?;
+        drop(stdin);
+
+        let mut line2 = String::new();
+        let mut line3 = String::new();
+        reader.read_line(&mut line2)?;
+        reader.read_line(&mut line3)?;
+        let status = child.wait()?;
+        assert!(status.success());
+
+        let r_a: Value = serde_json::from_str(line2.trim())?;
+        let r_b: Value = serde_json::from_str(line3.trim())?;
+        let sc_a = &r_a["result"]["structuredContent"];
+        let sc_b = &r_b["result"]["structuredContent"];
+
+        let anchor_ok = sc_a["content"]
+            .as_str()
+            .is_some_and(|c| c.contains("dep_crate_5 "))
+            && sc_a["returned_lines"].as_u64() == Some(1);
+        let noise_ok = !sc_a["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("dep_crate_6");
+        let schema_ok = validate_against_schema(
+            sc_a,
+            &output_schemas["monaa_recover_lines"],
+            "monaa_recover_lines",
+        )
+        .is_ok();
+        let diag_ok =
+            sc_a["recovery_id"].as_str() == Some(rec_id.as_str()) && sc_a["has_more"] == false;
+        let det_ok = sc_a == sc_b;
+
+        let s = OutputQualityScore {
+            tool: "monaa_recover_lines",
+            anchor_preservation: if anchor_ok { 1.0 } else { 0.0 },
+            noise_elimination: if noise_ok { 1.0 } else { 0.0 },
+            schema_validation: if schema_ok { 1.0 } else { 0.0 },
+            actionable_diagnostics: if diag_ok { 1.0 } else { 0.0 },
+            determinism_speed: if det_ok { 1.0 } else { 0.0 },
+            total: [anchor_ok, noise_ok, schema_ok, diag_ok, det_ok]
+                .into_iter()
+                .filter(|&x| x)
+                .count() as f64,
+            latency_us: 1,
+        };
+        assert_eq!(s.total, 5.0, "monaa_recover_lines sc_a={sc_a}");
+        scores.push(s);
+    }
+
     let avg = scores.iter().map(|s| s.total).sum::<f64>() / (scores.len() as f64);
     println!(
-        "\nRLVR Output-Quality Scorecard (7 tools, avg={avg:.2}/5.00, batch={total_batch_us} us):"
+        "\nRLVR Output-Quality Scorecard (8 tools, avg={avg:.2}/5.00, batch={total_batch_us} us):"
     );
     for s in &scores {
         println!(

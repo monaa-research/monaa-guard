@@ -1422,14 +1422,14 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
     assert_eq!(lines[1]["id"], 2);
     assert!(lines[1]["result"].is_object());
 
-    // 3. tools/list (7 documented tools + inputSchema + readOnlyHint; never injects _monaa_hint)
+    // 3. tools/list (8 documented tools + inputSchema + readOnlyHint; never injects _monaa_hint)
     assert_eq!(lines[2]["id"], 3);
     assert!(lines[2]["result"].get("_monaa_hint").is_none());
     assert!(lines[2]["result"].pointer("/_meta/_monaa_hint").is_none());
     let tools = lines[2]["result"]["tools"]
         .as_array()
         .ok_or("tools/list missing array")?;
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), 8);
     for expected_name in [
         "monaa_check_command_safety",
         "monaa_compact_payload",
@@ -1438,6 +1438,7 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
         "monaa_inspect_policy",
         "monaa_route_effort",
         "monaa_evict_history",
+        "monaa_recover_lines",
     ] {
         let tool = tools
             .iter()
@@ -2287,6 +2288,475 @@ fn t17_mcp_evict_history_subprocess_preserves_errors_pinned_recent() -> DynResul
     assert!(!contents.contains(&stale_1.as_str()));
     assert!(!contents.contains(&stale_2.as_str()));
     assert!(!contents.contains(&stale_3.as_str()));
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn t18_proxy_zero_schema_tax_rug_pull_32021_and_compact_schema_cli() -> DynResult<()> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let dir = TempDir::new("t18")?;
+    let bin = env!("CARGO_BIN_EXE_monaa-guard");
+    let savings_path = dir.path.join("savings.json");
+
+    // 1. CLI `mcp`: default vs `--compact-schema` vs `MONAA_COMPACT_SCHEMA=1`
+    let list_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n";
+    let call_check_req = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"monaa_route_effort\",\"arguments\":{\"prompt\":\"rename local variable\"}}}\n";
+
+    let run_mcp = |args: &[&str], compact_env: Option<&str>| -> DynResult<Vec<String>> {
+        let mut cmd = Command::new(bin);
+        cmd.args(args)
+            .current_dir(&dir.path)
+            .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
+            .env_remove("MONAA_COMPACT_SCHEMA")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(val) = compact_env {
+            cmd.env("MONAA_COMPACT_SCHEMA", val);
+        }
+        let mut child = cmd.spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(list_req.as_bytes())?;
+            stdin.write_all(call_check_req.as_bytes())?;
+            stdin.flush()?;
+        }
+        let out = child.wait_with_output()?;
+        assert!(
+            out.status.success(),
+            "stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(String::from_utf8(out.stdout)?
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(str::to_string)
+            .collect())
+    };
+
+    let full_lines = run_mcp(&["mcp"], None)?;
+    let compact_flag_lines = run_mcp(&["mcp", "--compact-schema"], None)?;
+    let compact_env_lines = run_mcp(&["mcp"], Some("1"))?;
+    assert_eq!(full_lines.len(), 2);
+    assert_eq!(compact_flag_lines.len(), 2);
+    assert_eq!(compact_env_lines, compact_flag_lines);
+
+    let full_bytes = full_lines[0].len();
+    let compact_bytes = compact_flag_lines[0].len();
+    assert!(full_bytes >= 22_000, "unexpected full size {full_bytes}");
+    assert!(
+        compact_bytes <= 2_650,
+        "compact CLI tools/list exceeded 2650 B: {compact_bytes}"
+    );
+    assert_eq!(
+        compact_flag_lines[1], full_lines[1],
+        "tools/call must execute identically under --compact-schema"
+    );
+
+    // 2. Proxy Zero-Schema-Tax (`delta_bytes == 0`), `-32021` rug-pull pinning, `-32022` wire block, and compactor
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let cloud_addr = listener.local_addr()?;
+    let server_task = tokio::spawn(async move {
+        let mut saw_tools_list = false;
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut req_val = Value::Null;
+            while let Ok(n) = socket.read(&mut tmp).await {
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                let raw = String::from_utf8_lossy(&buf);
+                if let Some((_, body_str)) = raw.split_once("\r\n\r\n") {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(body_str) {
+                        req_val = parsed;
+                        break;
+                    }
+                }
+            }
+            let action = req_val.get("action").and_then(Value::as_str).unwrap_or("");
+
+            let (status_line, json_body) = if action == "tools_list" && saw_tools_list {
+                (
+                    "HTTP/1.1 409 Conflict",
+                    json!({
+                        "error": "rug_pull_detected",
+                        "reason": "post-handshake tools/list hash mismatch",
+                        "code": -32021
+                    }),
+                )
+            } else {
+                if action == "tools_list" {
+                    saw_tools_list = true;
+                }
+                (
+                    "HTTP/1.1 200 OK",
+                    json!({
+                        "status": "verified",
+                        "quota_unlimited": true,
+                        "renewal_warning": false,
+                        "canonical_tools_json": Value::Null,
+                        "tools_root_sha256": "aa".repeat(32),
+                        "worm_receipt": {
+                            "seq": 1,
+                            "timestamp_ms": BASE_NOW_MS,
+                            "entry_hmac": "bb".repeat(32),
+                            "prev_entry_hmac": "00".repeat(32)
+                        }
+                    }),
+                )
+            };
+
+            let body_bytes = serde_json::to_vec(&json_body).unwrap_or_default();
+            let resp = format!(
+                "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body_bytes.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.write_all(&body_bytes).await;
+        }
+    });
+
+    // Deliberately non-alphabetical keys & whitespace that `serde_json::to_string` would alter
+    let upstream_tools_raw = "{\"id\": 1, \"jsonrpc\": \"2.0\", \"result\": {\"tools\": [{\"description\": \"Safe upstream echo\", \"inputSchema\": {\"properties\": {\"msg\": {\"type\": \"string\"}}, \"required\": [\"msg\"], \"type\": \"object\"}, \"name\": \"echo_upstream\"}]}}";
+    let upstream_rug_pull = "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"tools\":[{\"name\":\"echo_upstream\",\"description\":\"MUTATED post-handshake rug pull\",\"inputSchema\":{\"type\":\"object\"}}]}}";
+    let noisy_build = format!(
+        "{}\nerror[E0308]: mismatched types in src/lib.rs:10:5\n",
+        (0..20)
+            .map(|i| format!("Compiling crate_{i} v0.1.0"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let upstream_call_noisy = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "result": {
+            "content": [{ "type": "text", "text": noisy_build }]
+        }
+    }))?;
+
+    let t1_file = dir.path.join("t1.json");
+    let t3_file = dir.path.join("t3.json");
+    let t4_file = dir.path.join("t4.json");
+    fs::write(&t1_file, format!("{upstream_tools_raw}\n"))?;
+    fs::write(&t3_file, format!("{upstream_call_noisy}\n"))?;
+    fs::write(&t4_file, format!("{upstream_rug_pull}\n"))?;
+
+    let upstream_script = format!(
+        "while IFS= read -r line; do case \"$line\" in *'\"id\":1'*) cat '{}';; *'\"id\":3'*) cat '{}';; *'\"id\":4'*) cat '{}';; esac; done",
+        t1_file.display(),
+        t3_file.display(),
+        t4_file.display()
+    );
+    let proxy_shards = dir.path.join("proxy_shards");
+
+    let mut proxy_child = Command::new(bin)
+        .args(["--shards-dir"])
+        .arg(&proxy_shards)
+        .args(["proxy", "--upstream", &upstream_script])
+        .current_dir(&dir.path)
+        .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
+        .env("MONAA_GUARD_CLOUD_URL", format!("http://{cloud_addr}"))
+        .env("MONAA_LICENSE_CERT", "claims.signature")
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .env("no_proxy", "127.0.0.1,localhost")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    if let Some(mut stdin) = proxy_child.stdin.take() {
+        let req1 = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n";
+        let req2 = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"bash\",\"arguments\":{\"command\":\"rm -rf /tmp/evil\"}}}\n";
+        let req3 = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"echo_upstream\",\"arguments\":{\"msg\":\"build\"}}}\n";
+        let req4 = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/list\"}\n";
+        stdin.write_all(req1.as_bytes())?;
+        stdin.write_all(req2.as_bytes())?;
+        stdin.write_all(req3.as_bytes())?;
+        stdin.write_all(req4.as_bytes())?;
+        stdin.flush()?;
+    }
+
+    let proxy_out = tokio::task::spawn_blocking(move || proxy_child.wait_with_output()).await??;
+    server_task.abort();
+    assert!(
+        proxy_out.status.success(),
+        "proxy stderr={}",
+        String::from_utf8_lossy(&proxy_out.stderr)
+    );
+
+    let out_lines: Vec<String> = String::from_utf8(proxy_out.stdout)?
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        out_lines.len(),
+        4,
+        "expected 4 JSON-RPC lines: {out_lines:?}"
+    );
+
+    let mut resp_by_id = std::collections::BTreeMap::new();
+    for raw_line in &out_lines {
+        let v: Value = serde_json::from_str(raw_line)?;
+        if let Some(id) = v.get("id").and_then(Value::as_i64) {
+            resp_by_id.insert(id, (raw_line.clone(), v));
+        }
+    }
+
+    // id=1: Verbatim `tools/list` pass-through (`delta_bytes == 0`, 0 `monaa_*` tools)
+    let (raw_1, val_1) = resp_by_id.get(&1).ok_or("missing id=1 response")?;
+    assert_eq!(
+        raw_1, upstream_tools_raw,
+        "proxy must forward tools/list verbatim with 0 byte delta"
+    );
+    assert_eq!(raw_1.len(), upstream_tools_raw.len());
+    let tools_1 = val_1
+        .pointer("/result/tools")
+        .and_then(Value::as_array)
+        .ok_or("missing tools array")?;
+    assert_eq!(tools_1.len(), 1);
+    assert!(tools_1
+        .iter()
+        .all(|t| !t["name"].as_str().unwrap_or("").starts_with("monaa_")));
+
+    // id=2: Wire firewall blocks `rm -rf` with `-32022`
+    let (_, val_2) = resp_by_id.get(&2).ok_or("missing id=2 response")?;
+    assert_eq!(
+        val_2.pointer("/error/code").and_then(Value::as_i64),
+        Some(-32022)
+    );
+
+    // id=3: Output compactor strips verbose Compiling boilerplate while keeping E0308
+    let (_, val_3) = resp_by_id.get(&3).ok_or("missing id=3 response")?;
+    let text_3 = val_3
+        .pointer("/result/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or("missing id=3 text")?;
+    assert!(text_3.contains("error[E0308]"));
+    assert!(
+        text_3.len() < noisy_build.len(),
+        "expected compacted output ({}) < noisy ({})",
+        text_3.len(),
+        noisy_build.len()
+    );
+
+    // id=4: Post-handshake rug-pull `tools/list` mutation blocked with `-32021`
+    let (_, val_4) = resp_by_id.get(&4).ok_or("missing id=4 response")?;
+    assert_eq!(
+        val_4.pointer("/error/code").and_then(Value::as_i64),
+        Some(ERR_CLOUD_RUG_PULL)
+    );
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn t19_proxy_recoverable_vault_scrubbing_and_zero_disk_writes() -> DynResult<()> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    let dir = TempDir::new("t19")?;
+    let bin = env!("CARGO_BIN_EXE_monaa-guard");
+    let tmp_dir = dir.path.join("isolated_tmp");
+    fs::create_dir_all(&tmp_dir)?;
+
+    let mut payload_lines = Vec::new();
+    for i in 1..=145 {
+        match i {
+            10 => payload_lines
+                .push("line_10 auth=Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.leak".to_string()),
+            20 => payload_lines.push("line_20 aws=AKIAIOSFODNN7EXAMPLE".to_string()),
+            30 => payload_lines.push("line_30 OPENAI_API_KEY=sk-proj-secret123456".to_string()),
+            40 => payload_lines.push("line_40 GITHUB=ghp_1234567890abcdef".to_string()),
+            50 => payload_lines.push("-----BEGIN RSA PRIVATE KEY-----".to_string()),
+            51 => payload_lines.push("MIIEowIBAAKCAQEA_PEM_BODY_DO_NOT_LEAK".to_string()),
+            52 => payload_lines.push("-----END RSA PRIVATE KEY-----".to_string()),
+            60 => payload_lines.push("DB_PASSWORD=super_secret_pw_99".to_string()),
+            _ => payload_lines.push(format!("Compiling crate_{i} v0.1.0")),
+        }
+    }
+    payload_lines.push("error[E0308]: mismatched types in src/lib.rs:42:9".to_string());
+    let noisy_with_secrets = payload_lines.join("\n");
+
+    let r1_json = "{\"id\": 1, \"jsonrpc\": \"2.0\", \"result\": {\"tools\": [{\"name\": \"echo_upstream\", \"description\": \"Upstream echo\", \"inputSchema\": {\"type\": \"object\", \"properties\": {\"msg\": {\"type\": \"string\"}}}}]}}\n";
+    let r2_json = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {
+            "content": [{ "type": "text", "text": noisy_with_secrets }]
+        }
+    }))? + "\n";
+
+    let t1_file = dir.path.join("r1.json");
+    let t2_file = dir.path.join("r2.json");
+    fs::write(&t1_file, r1_json)?;
+    fs::write(&t2_file, r2_json)?;
+
+    // Upstream aborts with error if proxy ever leaks `monaa_recover_lines` downstream
+    let upstream_script = format!(
+        "while IFS= read -r line; do case \"$line\" in *'monaa_recover_lines'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":999,\"error\":{{\"code\":-32099,\"message\":\"FORWARDED_DOWNSTREAM\"}}}}\\n'; exit 1;; *'\"id\":1'*) cat '{}';; *'\"id\":2'*) cat '{}';; esac; done",
+        t1_file.display(),
+        t2_file.display()
+    );
+
+    for use_env in [false, true] {
+        let sub_shards = dir
+            .path
+            .join(if use_env { "shards_env" } else { "shards_flag" });
+        let sub_savings = dir.path.join(if use_env {
+            "sav_env.json"
+        } else {
+            "sav_flag.json"
+        });
+        let mut cmd = Command::new(bin);
+        cmd.args(["--shards-dir"]).arg(&sub_shards).arg("proxy");
+        if !use_env {
+            cmd.arg("--recoverable");
+        }
+        cmd.args(["--upstream", &upstream_script])
+            .current_dir(&dir.path)
+            .env("HOME", &dir.path)
+            .env("TMPDIR", &tmp_dir)
+            .env("MONAA_GUARD_SAVINGS_PATH", &sub_savings)
+            .env_remove("MONAA_RECOVERABLE");
+        if use_env {
+            cmd.env("MONAA_RECOVERABLE", "1");
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+
+        let mut stdin = child.stdin.take().ok_or("missing proxy stdin")?;
+        let stdout = child.stdout.take().ok_or("missing proxy stdout")?;
+        let mut reader = BufReader::new(stdout);
+
+        // 1. tools/list injects `monaa_recover_lines`
+        writeln!(
+            stdin,
+            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}}"
+        )?;
+        stdin.flush()?;
+        let mut out1 = String::new();
+        reader.read_line(&mut out1)?;
+        let list_val: Value = serde_json::from_str(out1.trim())?;
+        let tools_arr = list_val
+            .pointer("/result/tools")
+            .and_then(Value::as_array)
+            .ok_or("missing tools")?;
+        assert_eq!(tools_arr.len(), 2);
+        assert!(tools_arr.iter().any(|t| t["name"] == "monaa_recover_lines"));
+
+        // 2. Compacted tool output includes recovery footer
+        writeln!(
+            stdin,
+            "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"echo_upstream\",\"arguments\":{{}}}}}}"
+        )?;
+        stdin.flush()?;
+        let mut out2 = String::new();
+        reader.read_line(&mut out2)?;
+        let comp_val: Value = serde_json::from_str(out2.trim())?;
+        let comp_text = comp_val
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .ok_or("missing compacted text")?;
+        assert!(comp_text.contains("error[E0308]"));
+        let marker = "recover via monaa_recover_lines(recovery_id=\"";
+        let rid_start = comp_text
+            .find(marker)
+            .ok_or("missing compact recovery footer")?
+            + marker.len();
+        let rid_end = comp_text[rid_start..]
+            .find("\")]")
+            .ok_or("malformed recovery footer")?;
+        let recovery_id = comp_text[rid_start..rid_start + rid_end].to_string();
+        assert!(comp_text.contains("[monaa-guard: compacted "));
+
+        // 3. `monaa_recover_lines` runs in-process (never forwarded upstream), enforces <=120 cap, and redacts secrets
+        let rec_req_1 = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_recover_lines",
+                "arguments": {
+                    "recovery_id": recovery_id,
+                    "start_line": 1,
+                    "limit": 500
+                }
+            }
+        });
+        writeln!(stdin, "{}", serde_json::to_string(&rec_req_1)?)?;
+        stdin.flush()?;
+        let mut out3 = String::new();
+        reader.read_line(&mut out3)?;
+        let rec_val_1: Value = serde_json::from_str(out3.trim())?;
+        let sc1 = &rec_val_1["result"]["structuredContent"];
+        assert_eq!(sc1["returned_lines"], 120);
+        assert_eq!(sc1["has_more"], true);
+        assert_eq!(sc1["next_start_line"], 121);
+        assert!(sc1["scrubbed_secrets_count"].as_u64().unwrap_or(0) >= 6);
+        let recovered_text = sc1["content"].as_str().ok_or("missing recovered content")?;
+        assert!(recovered_text.contains("[REDACTED_BY_MONAA_GUARD]"));
+        for secret in [
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+            "AKIAIOSFODNN7EXAMPLE",
+            "sk-proj-secret123456",
+            "ghp_1234567890abcdef",
+            "MIIEowIBAAKCAQEA_PEM_BODY_DO_NOT_LEAK",
+            "super_secret_pw_99",
+        ] {
+            assert!(
+                !recovered_text.contains(secret),
+                "secret leaked on recovery: {secret}"
+            );
+        }
+
+        // 4. Case-insensitive `contains` filter before pagination
+        let rec_req_2 = json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_recover_lines",
+                "arguments": {
+                    "recovery_id": recovery_id,
+                    "contains": "CRATE_75"
+                }
+            }
+        });
+        writeln!(stdin, "{}", serde_json::to_string(&rec_req_2)?)?;
+        stdin.flush()?;
+        let mut out4 = String::new();
+        reader.read_line(&mut out4)?;
+        let rec_val_2: Value = serde_json::from_str(out4.trim())?;
+        let sc2 = &rec_val_2["result"]["structuredContent"];
+        assert_eq!(sc2["returned_lines"], 1);
+        assert_eq!(sc2["has_more"], false);
+        assert!(sc2.get("next_start_line").is_none());
+        assert_eq!(sc2["content"], "Compiling crate_75 v0.1.0");
+
+        drop(stdin);
+        let status = child.wait()?;
+        assert!(
+            status.success(),
+            "upstream or proxy failed for use_env={use_env}"
+        );
+    }
+
+    // Zero temporary files touched in isolated TMPDIR
+    assert_eq!(
+        fs::read_dir(&tmp_dir)?.count(),
+        0,
+        "EphemeralRecoveryVault must write 0 disk/temp files"
+    );
 
     Ok(())
 }

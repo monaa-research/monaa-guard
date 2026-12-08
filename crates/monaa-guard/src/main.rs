@@ -17,7 +17,9 @@ use monaa_guard::init::{init_prototype_with_mode, OutputMode};
 use monaa_guard::license::{
     load_persisted_cert, resolve_cloud_base_url, save_persisted_cert, UPGRADE_CTA_MESSAGE,
 };
-use monaa_guard::mcp::{run_standalone_mcp_server, run_stdio_proxy_with_shards, ClientShimState};
+use monaa_guard::mcp::{
+    run_standalone_mcp_server_with_options, run_stdio_proxy_with_options, ClientShimState,
+};
 use monaa_guard::now_epoch_ms;
 use monaa_guard::policy::{GuardPolicy, LocalWireGuard};
 use monaa_guard::stats::resolve_shards_dir;
@@ -67,6 +69,9 @@ enum Commands {
         upstream: String,
         #[arg(long, default_value = "monaa-guard.toml")]
         config: PathBuf,
+        /// Spool pre-compaction payloads into volatile RAM and expose monaa_recover_lines (also MONAA_RECOVERABLE=1)
+        #[arg(long)]
+        recoverable: bool,
     },
     /// Persist and remotely verify a MONAA_LICENSE_CERT against monaa.tech/v1/guard/*
     Activate { cert: String },
@@ -95,7 +100,11 @@ enum Commands {
     /// Report wire-check latency (us) and BYOK key-custody audit
     Doctor,
     /// Run standalone MCP 2026-07-28 stdio firewall and local payload compactor server
-    Mcp,
+    Mcp {
+        /// Omit outputSchema and trim descriptions (`<= 2.4 KB`); also settable via MONAA_COMPACT_SCHEMA=1
+        #[arg(long)]
+        compact_schema: bool,
+    },
     /// Intercept Claude Code / Cursor PreToolUse & PostToolUse stdin JSON hooks
     Hook {
         #[command(subcommand)]
@@ -127,7 +136,11 @@ async fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Commands::Proxy { upstream, config } => {
+        Commands::Proxy {
+            upstream,
+            config,
+            recoverable,
+        } => {
             let policy = match GuardPolicy::load_or_default(&config) {
                 Ok(p) => p,
                 Err(e) => {
@@ -153,7 +166,9 @@ async fn main() -> ExitCode {
                 "{}",
                 render_proxy_startup_crest(&upstream, stderr_colors_enabled())
             );
-            if let Err(e) = run_stdio_proxy_with_shards(&upstream, state, cli.shards_dir).await {
+            if let Err(e) =
+                run_stdio_proxy_with_options(&upstream, state, cli.shards_dir, recoverable).await
+            {
                 eprintln!("proxy exited with error: {e}");
                 return ExitCode::FAILURE;
             }
@@ -257,8 +272,8 @@ async fn main() -> ExitCode {
                 }
             }
         }
-        Commands::Mcp => {
-            if let Err(e) = run_standalone_mcp_server().await {
+        Commands::Mcp { compact_schema } => {
+            if let Err(e) = run_standalone_mcp_server_with_options(compact_schema).await {
                 eprintln!("mcp server exited with error: {e}");
                 return ExitCode::FAILURE;
             }

@@ -2189,6 +2189,97 @@ pub fn compact_upstream_response(body: &mut Value) -> CompactionMetrics {
     }
 }
 
+/// Extracts a human-readable snapshot from an MCP `result` object for volatile RAM recovery spooling.
+pub fn extract_result_snapshot_text(result: &Value) -> String {
+    if let Some(items) = result.get("content").and_then(Value::as_array) {
+        let texts: Vec<&str> = items
+            .iter()
+            .filter_map(|item| item.get("text").and_then(Value::as_str))
+            .collect();
+        if !texts.is_empty() {
+            return texts.join("\n");
+        }
+    }
+    serde_json::to_string_pretty(result).unwrap_or_default()
+}
+
+/// Appends the 1-line compact recovery footer to a compacted MCP `result` payload.
+pub fn append_recovery_footer_to_result(
+    result: &mut Value,
+    n_lines: usize,
+    m_lines: usize,
+    recovery_id: &str,
+) {
+    let footer = format!(
+        "[monaa-guard: compacted {n_lines}->{m_lines} lines | recover via monaa_recover_lines(recovery_id=\"{recovery_id}\")]"
+    );
+    if let Some(items) = result.get_mut("content").and_then(Value::as_array_mut) {
+        if let Some(text_val) = items
+            .iter_mut()
+            .rev()
+            .find(|item| item.get("text").is_some_and(Value::is_string))
+        {
+            if let Some(existing) = text_val.get("text").and_then(Value::as_str) {
+                let updated = if existing.is_empty() || existing.ends_with('\n') {
+                    format!("{existing}{footer}")
+                } else {
+                    format!("{existing}\n{footer}")
+                };
+                if let Some(obj) = text_val.as_object_mut() {
+                    obj.insert("text".to_string(), Value::String(updated));
+                }
+                return;
+            }
+        }
+    }
+    if let Some(obj) = result.as_object_mut() {
+        let meta = obj
+            .entry("_meta")
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if let Some(meta_obj) = meta.as_object_mut() {
+            meta_obj.insert("_monaa_recovery_footer".to_string(), Value::String(footer));
+        }
+    }
+}
+
+/// Compacts an upstream response and, when `vault` is `Some`, spools the pre-compaction payload in RAM and appends the recovery footer.
+pub fn compact_upstream_response_with_recovery(
+    body: &mut Value,
+    vault: Option<&mut crate::recovery::EphemeralRecoveryVault>,
+) -> (CompactionMetrics, Option<crate::recovery::SpoolReceipt>) {
+    let Some(vault) = vault else {
+        return (compact_upstream_response(body), None);
+    };
+    if body.pointer("/result/tools").is_some() || body.get("tools").is_some() {
+        return (CompactionMetrics::default(), None);
+    }
+    let Some(raw_snapshot) = body.get("result").map(extract_result_snapshot_text) else {
+        return (CompactionMetrics::default(), None);
+    };
+    let mut metrics = compact_upstream_response(body);
+    if metrics.bytes_saved == 0 || raw_snapshot.is_empty() {
+        return (metrics, None);
+    }
+    let Some(compacted_snapshot) = body.get("result").map(extract_result_snapshot_text) else {
+        return (metrics, None);
+    };
+    let Ok(receipt) = vault.spool(&raw_snapshot) else {
+        return (metrics, None);
+    };
+    let n_lines = raw_snapshot.lines().count();
+    let m_lines = compacted_snapshot.lines().count();
+    if let Some(res) = body.get_mut("result") {
+        append_recovery_footer_to_result(res, n_lines, m_lines, &receipt.recovery_id);
+        if let Ok(vec) = serde_json::to_vec(res) {
+            let new_compacted = u64::try_from(vec.len()).unwrap_or(metrics.compacted_bytes);
+            metrics.compacted_bytes = new_compacted;
+            metrics.bytes_saved = metrics.raw_bytes.saturating_sub(new_compacted);
+            metrics.tokens_saved = metrics.bytes_saved.div_ceil(BYTES_PER_TOKEN);
+        }
+    }
+    (metrics, Some(receipt))
+}
+
 fn format_usd_from_tokens_micro_per_1m(tokens: u64, usd_per_1m_micro: u64) -> String {
     // `usd_per_1m_micro` is millionths of $1 per 1M tokens (e.g. $0.1172/1M = 117_200 micro-USD / 1M).
     let micro_usd = u128::from(tokens).saturating_mul(u128::from(usd_per_1m_micro)) / 1_000_000;
