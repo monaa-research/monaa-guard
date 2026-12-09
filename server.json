@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.monaa-research/monaa-guard",
   "title": "monaa-guard",
-  "description": "Pure-Rust MCP firewall, compactor, hooks, recovery & evictor: 8 tools.",
+  "description": "Pure-Rust MCP firewall & 4.24x (76.4% savings) compactor, hooks, recovery & evictor: 8 tools.",
   "repository": {
     "url": "https://github.com/monaa-research/monaa-guard",
     "source": "github",
@@ -11,6 +11,10 @@
   "websiteUrl": "https://monaa.tech/guard",
   "version": "0.2.0",
   "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://monaa.dev/mcp"
+    },
     {
       "type": "streamable-http",
       "url": "https://mcp.monaa.dev/mcp"

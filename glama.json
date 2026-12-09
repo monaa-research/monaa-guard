@@ -2,5 +2,20 @@
   "$schema": "https://glama.ai/mcp/schemas/server.json",
   "maintainers": [
     "roybballb"
+  ],
+  "name": "monaa-guard",
+  "version": "0.2.0",
+  "description": "Pure-Rust MCP firewall & 4.24x (76.4% savings) token compactor, hooks, recovery & evictor: 8 tools.",
+  "homepage": "https://monaa.tech/guard",
+  "endpoint": "https://monaa.dev/mcp",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://monaa.dev/mcp"
+    },
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.monaa.dev/mcp"
+    }
   ]
 }
