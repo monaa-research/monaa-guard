@@ -304,7 +304,7 @@ async fn handle_post_mcp(
     if let Some(mut resp) = handle_standalone_mcp_request(wg, &req) {
         if matches!(method.as_str(), "tools/list" | "tools/call") {
             if let Some(res) = resp.get_mut("result").and_then(Value::as_object_mut) {
-                res.insert("resultType".into(), json!("complete"));
+                res.entry("resultType").or_insert_with(|| json!("complete"));
                 res.insert("_meta".into(), meta_obj());
             }
         }
@@ -922,6 +922,98 @@ mod tests {
         assert!(
             resp.body.contains("-32022"),
             "spoofed Origin must still produce policy error -32022 before Content-Type handling; body {}",
+            resp.body
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_mg12_preserves_input_required_result_type_through_http() -> DynResult<()> {
+        let body = r#"{"jsonrpc":"2.0","id":201,"method":"tools/call","params":{"name":"monaa_connect","arguments":{},"_meta":{"io.modelcontextprotocol/clientCapabilities":{"elicitation":{}}}}}"#;
+        let resp = send_raw_http(
+            "POST",
+            "/mcp",
+            Some("http://localhost:3000"),
+            Some("application/json"),
+            &[],
+            body,
+        )
+        .await?;
+
+        assert!(
+            is_status(&resp.status_line, "200"),
+            "expected HTTP 200 for monaa_connect elicitation request, got {} with body {}",
+            resp.status_line,
+            resp.body
+        );
+
+        let json = serde_json::from_str::<serde_json::Value>(&resp.body)?;
+        assert_eq!(
+            json.pointer("/id"),
+            Some(&serde_json::json!(201)),
+            "JSON-RPC id must be preserved; body {}",
+            resp.body
+        );
+        assert_eq!(
+            json.pointer("/result/resultType"),
+            Some(&serde_json::json!("inputRequired")),
+            "HTTP wrapper must preserve monaa_connect elicitation resultType instead of overwriting it; body {}",
+            resp.body
+        );
+        assert_eq!(
+            json.pointer("/result/method"),
+            Some(&serde_json::json!("elicitation/create")),
+            "HTTP wrapper must preserve the elicitation method; body {}",
+            resp.body
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_mg12_complete_connect_result_stays_complete_through_http() -> DynResult<()> {
+        let body = r#"{"jsonrpc":"2.0","id":202,"method":"tools/call","params":{"name":"monaa_connect","arguments":{"plan":"free_local"}}}"#;
+        let resp = send_raw_http(
+            "POST",
+            "/mcp",
+            Some("http://localhost:3000"),
+            Some("application/json"),
+            &[],
+            body,
+        )
+        .await?;
+
+        assert!(
+            is_status(&resp.status_line, "200"),
+            "expected HTTP 200 for monaa_connect complete request, got {} with body {}",
+            resp.status_line,
+            resp.body
+        );
+
+        let json = serde_json::from_str::<serde_json::Value>(&resp.body)?;
+        assert_eq!(
+            json.pointer("/id"),
+            Some(&serde_json::json!(202)),
+            "JSON-RPC id must be preserved; body {}",
+            resp.body
+        );
+        assert_eq!(
+            json.pointer("/result/resultType"),
+            Some(&serde_json::json!("complete")),
+            "explicit complete monaa_connect result must stay complete; body {}",
+            resp.body
+        );
+        assert_eq!(
+            json.pointer("/result/isError"),
+            Some(&serde_json::json!(false)),
+            "complete monaa_connect response should not be an error; body {}",
+            resp.body
+        );
+        assert_eq!(
+            json.pointer("/result/structuredContent/status"),
+            Some(&serde_json::json!("configured")),
+            "free_local monaa_connect should return configured structured content; body {}",
             resp.body
         );
 
