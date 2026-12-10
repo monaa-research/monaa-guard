@@ -245,24 +245,202 @@ impl LocalWireGuard {
         free_daily_call_cap(effective_now)
     }
 
+    #[inline]
     pub fn validate_origin(&self, origin: Option<&str>) -> Result<(), GuardError> {
         let Some(raw) = origin.map(str::trim).filter(|s| !s.is_empty()) else {
             return Ok(());
         };
-        let lower = raw.to_ascii_lowercase();
-        let allowed = self
-            .policy
-            .allowed_origins
-            .iter()
-            .any(|prefix| lower.starts_with(&prefix.to_ascii_lowercase()));
-        if !allowed {
-            return Err(GuardError::PolicyDenied(format!(
-                "disallowed Origin `{raw}` blocked by local MCP wire policy"
-            )));
+        if parse_origin_value(raw).is_some_and(|parsed| {
+            self.policy
+                .allowed_origins
+                .iter()
+                .any(|entry| origin_matches_entry(&parsed, entry))
+        }) {
+            return Ok(());
         }
-        Ok(())
+        Err(policy_denied_origin(raw))
     }
+}
 
+#[cold]
+#[inline(never)]
+fn policy_denied_origin(raw: &str) -> GuardError {
+    GuardError::PolicyDenied(format!(
+        "disallowed Origin `{raw}` blocked by local MCP wire policy"
+    ))
+}
+
+enum ParsedOrigin<'a> {
+    Webview {
+        scheme: &'a str,
+        host: &'a str,
+    },
+    Network {
+        scheme: &'a str,
+        host: &'a str,
+        is_ipv6: bool,
+        port: Option<u16>,
+    },
+}
+
+#[inline]
+fn is_valid_origin_scheme(scheme: &str) -> bool {
+    let bytes = scheme.as_bytes();
+    let Some((&first, rest)) = bytes.split_first() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && rest
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+#[inline]
+fn is_webview_scheme(scheme: &str) -> bool {
+    scheme.eq_ignore_ascii_case("vscode-webview") || scheme.eq_ignore_ascii_case("cursor")
+}
+
+#[inline]
+fn is_valid_webview_host(host: &str) -> bool {
+    !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+}
+
+#[inline]
+fn is_valid_network_host(host: &str) -> bool {
+    let bytes = host.as_bytes();
+    if bytes.is_empty() || bytes[0] == b'.' || bytes[bytes.len() - 1] == b'.' {
+        return false;
+    }
+    let mut prev_dot = false;
+    for &b in bytes {
+        if b == b'.' {
+            if prev_dot {
+                return false;
+            }
+            prev_dot = true;
+        } else if b.is_ascii_alphanumeric() || b == b'-' {
+            prev_dot = false;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+#[inline]
+fn parse_origin_port(raw_port: &str) -> Option<u16> {
+    let bytes = raw_port.as_bytes();
+    if bytes.is_empty() || bytes.len() > 5 {
+        return None;
+    }
+    let mut acc = 0u32;
+    for &b in bytes {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc * 10 + u32::from(b - b'0');
+    }
+    u16::try_from(acc).ok().filter(|&p| p >= 1)
+}
+
+#[inline]
+fn parse_origin_value(raw: &str) -> Option<ParsedOrigin<'_>> {
+    let (scheme, authority) = raw.split_once("://")?;
+    if !is_valid_origin_scheme(scheme) {
+        return None;
+    }
+    if is_webview_scheme(scheme) {
+        if is_valid_webview_host(authority) {
+            return Some(ParsedOrigin::Webview {
+                scheme,
+                host: authority,
+            });
+        }
+        return None;
+    }
+    if authority.is_empty() {
+        return None;
+    }
+    let (host, is_ipv6, port) = if let Some(after_open) = authority.strip_prefix('[') {
+        let (inner_v6, rest) = after_open.split_once(']')?;
+        if inner_v6.is_empty() || !inner_v6.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
+            return None;
+        }
+        if rest.is_empty() {
+            (inner_v6, true, None)
+        } else {
+            let raw_port = rest.strip_prefix(':')?;
+            (inner_v6, true, Some(parse_origin_port(raw_port)?))
+        }
+    } else if let Some((h, raw_port)) = authority.split_once(':') {
+        if !is_valid_network_host(h) {
+            return None;
+        }
+        (h, false, Some(parse_origin_port(raw_port)?))
+    } else {
+        if !is_valid_network_host(authority) {
+            return None;
+        }
+        (authority, false, None)
+    };
+    Some(ParsedOrigin::Network {
+        scheme,
+        host,
+        is_ipv6,
+        port,
+    })
+}
+
+#[inline]
+fn origin_matches_entry(origin: &ParsedOrigin<'_>, entry_raw: &str) -> bool {
+    let Some((entry_scheme, entry_auth)) = entry_raw.trim().split_once("://") else {
+        return false;
+    };
+    match origin {
+        ParsedOrigin::Webview { scheme, host } => {
+            scheme.eq_ignore_ascii_case(entry_scheme)
+                && (entry_auth.is_empty() || host.eq_ignore_ascii_case(entry_auth))
+        }
+        ParsedOrigin::Network {
+            scheme,
+            host,
+            is_ipv6,
+            port,
+        } => {
+            if !scheme.eq_ignore_ascii_case(entry_scheme) {
+                return false;
+            }
+            if *is_ipv6 {
+                let Some(after_open) = entry_auth.strip_prefix('[') else {
+                    return false;
+                };
+                let Some((entry_inner, entry_rest)) = after_open.split_once(']') else {
+                    return false;
+                };
+                if !host.eq_ignore_ascii_case(entry_inner) {
+                    return false;
+                }
+                if entry_rest.is_empty() {
+                    true
+                } else if let Some(raw_port) = entry_rest.strip_prefix(':') {
+                    parse_origin_port(raw_port).is_some_and(|exp| *port == Some(exp))
+                } else {
+                    false
+                }
+            } else if let Some((eh, ep)) = entry_auth.split_once(':') {
+                host.eq_ignore_ascii_case(eh)
+                    && parse_origin_port(ep).is_some_and(|exp| *port == Some(exp))
+            } else {
+                host.eq_ignore_ascii_case(entry_auth)
+            }
+        }
+    }
+}
+
+impl LocalWireGuard {
     /// Runs public wire checks and records monotonic UTC usage telemetry (unlimited free local calls).
     pub fn evaluate_local_wire(
         &mut self,

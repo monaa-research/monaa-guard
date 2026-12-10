@@ -1045,3 +1045,202 @@ fn mg03c_wrapper_nesting_depth_above_4_fails_closed() -> DynResult<()> {
     assert!(pre_tool_in_dir(&dir.path, &chain_4).is_err());
     Ok(())
 }
+
+fn mg01a_guard_with_origins(
+    allowed_origins: Option<Vec<String>>,
+) -> DynResult<(TempDir, LocalWireGuard)> {
+    let dir = TempDir::new("mg01a")?;
+    let mut policy = GuardPolicy {
+        usage_file_path: dir.path.join("usage.json"),
+        ..Default::default()
+    };
+    if let Some(origins) = allowed_origins {
+        policy.allowed_origins = origins;
+    }
+    Ok((dir, LocalWireGuard::new(policy, BASE_NOW_MS)))
+}
+
+#[test]
+fn mg01a_validate_origin_rejects_authority_spoofs() -> DynResult<()> {
+    let (_dir, guard) = mg01a_guard_with_origins(None)?;
+    let cases = [
+        "http://localhost.evil.test",
+        "http://LOCALHOST.EVIL.TEST",
+        "http://localhost.attacker.example:8188",
+        "http://127.0.0.1.nip.io",
+        "http://127.0.0.1.evil.test:3000",
+        "http://localhost@evil.example",
+        "http://localhost/evil",
+        "http://localhost?next=https://evil.example",
+        "http://localhost#frag",
+        "http://localhost:",
+        "http://localhost:abc",
+        "http://localhost:70000",
+        "http://localhost http://evil.test",
+        "http://localhost,http://evil.test",
+        "vscode-webview://evil.example/path",
+        "vscode-webview://bad host",
+        "vscode-webview://user@evil",
+        "cursor://evil/path",
+        "cursor://",
+    ];
+    let mut accepted = Vec::new();
+    for case in cases {
+        match guard.validate_origin(Some(case)) {
+            Ok(()) => accepted.push(case),
+            Err(monaa_guard::error::GuardError::PolicyDenied(_)) => {}
+            Err(other) => {
+                return Err(format!("expected PolicyDenied for `{case}`, got: {other}").into());
+            }
+        }
+    }
+    assert_eq!(accepted, Vec::<&str>::new());
+    Ok(())
+}
+
+#[test]
+fn mg01a_custom_pinned_port_rejects_suffix_spoofs() -> DynResult<()> {
+    let (_dir, guard) =
+        mg01a_guard_with_origins(Some(vec!["https://app.example.com:8443".to_string()]))?;
+    let cases = [
+        "https://app.example.com:8443.evil",
+        "https://app.example.com:8443/x",
+    ];
+    let mut accepted = Vec::new();
+    for case in cases {
+        match guard.validate_origin(Some(case)) {
+            Ok(()) => accepted.push(case),
+            Err(monaa_guard::error::GuardError::PolicyDenied(_)) => {}
+            Err(other) => {
+                return Err(format!("expected PolicyDenied for `{case}`, got: {other}").into());
+            }
+        }
+    }
+    assert_eq!(accepted, Vec::<&str>::new());
+    Ok(())
+}
+
+#[test]
+fn mg01a_already_blocked_regression_guards() -> DynResult<()> {
+    let (_dir_default, default_guard) = mg01a_guard_with_origins(None)?;
+    for blocked in ["null", "https://evil.attacker.example"] {
+        match default_guard.validate_origin(Some(blocked)) {
+            Err(monaa_guard::error::GuardError::PolicyDenied(_)) => {}
+            other => {
+                return Err(format!(
+                    "expected PolicyDenied for default `{blocked}`, got: {other:?}"
+                )
+                .into());
+            }
+        }
+    }
+
+    let (_dir_pinned, pinned_guard) =
+        mg01a_guard_with_origins(Some(vec!["https://app.example.com:8443".to_string()]))?;
+    for blocked in ["https://app.example.com:9000", "https://app.example.com"] {
+        match pinned_guard.validate_origin(Some(blocked)) {
+            Err(monaa_guard::error::GuardError::PolicyDenied(_)) => {}
+            other => {
+                return Err(format!(
+                    "expected PolicyDenied for pinned `{blocked}`, got: {other:?}"
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn mg01a_benign_origins_remain_allowed() -> DynResult<()> {
+    let (_dir_default, default_guard) = mg01a_guard_with_origins(None)?;
+    let default_benign = [
+        None,
+        Some(""),
+        Some("http://localhost"),
+        Some("http://localhost:3000"),
+        Some("HTTP://LOCALHOST:8188"),
+        Some("http://127.0.0.1"),
+        Some("http://127.0.0.1:8188"),
+        Some("vscode-webview://0a1b2c3d-ext-host"),
+        Some("cursor://anysphere.cursor-webview"),
+    ];
+    for origin in default_benign {
+        default_guard.validate_origin(origin)?;
+    }
+
+    let (_dir_pinned, pinned_guard) =
+        mg01a_guard_with_origins(Some(vec!["https://app.example.com:8443".to_string()]))?;
+    pinned_guard.validate_origin(Some("https://app.example.com:8443"))?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn mg01a_inspect_outbound_rejects_spoofed_origin() -> DynResult<()> {
+    let dir = TempDir::new("mg01a_outbound")?;
+    let policy = GuardPolicy {
+        usage_file_path: dir.path.join("usage.json"),
+        ..Default::default()
+    };
+    let mut state = ClientShimState {
+        session_id: "sess_mg01a_outbound".to_string(),
+        wire_guard: LocalWireGuard::new(policy, BASE_NOW_MS),
+        cloud: None,
+        msg_counter: 0,
+        pending_notifications: Vec::new(),
+        savings_path_override: None,
+    };
+
+    let mut accepted = Vec::new();
+
+    let hdrs_only = McpHeaders {
+        mcp_method: Some("tools/call".to_string()),
+        mcp_name: Some("read_file".to_string()),
+        origin: Some("http://localhost.evil.test".to_string()),
+        traceparent: None,
+    };
+    let mut body_hdr = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": "read_file", "arguments": { "path": "README.md" } }
+    });
+    match inspect_outbound_request(&mut state, &hdrs_only, &mut body_hdr, BASE_NOW_MS).await {
+        Ok(()) => accepted.push("McpHeaders.origin=http://localhost.evil.test"),
+        Err(ref e @ monaa_guard::error::GuardError::PolicyDenied(_)) => {
+            assert_eq!(e.rpc_code(), ERR_POLICY_DENIED);
+        }
+        Err(other) => {
+            return Err(format!("expected PolicyDenied for header origin, got: {other}").into());
+        }
+    }
+
+    let meta_only_hdrs = McpHeaders {
+        mcp_method: None,
+        mcp_name: None,
+        origin: None,
+        traceparent: None,
+    };
+    let mut body_meta = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "_meta": { "origin": "http://localhost.evil.test" },
+            "name": "read_file",
+            "arguments": { "path": "README.md" }
+        }
+    });
+    match inspect_outbound_request(&mut state, &meta_only_hdrs, &mut body_meta, BASE_NOW_MS).await {
+        Ok(()) => accepted.push("params._meta.origin=http://localhost.evil.test"),
+        Err(ref e @ monaa_guard::error::GuardError::PolicyDenied(_)) => {
+            assert_eq!(e.rpc_code(), ERR_POLICY_DENIED);
+        }
+        Err(other) => {
+            return Err(format!("expected PolicyDenied for _meta origin, got: {other}").into());
+        }
+    }
+
+    assert_eq!(accepted, Vec::<&str>::new());
+    Ok(())
+}

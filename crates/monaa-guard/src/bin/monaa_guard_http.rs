@@ -340,3 +340,109 @@ async fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::handle_conn;
+    use std::error::Error;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::{timeout, Duration};
+
+    type DynResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
+
+    async fn send_initialize_post(origin: Option<&str>) -> DynResult<(String, String)> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                handle_conn(stream, "local-test".to_string()).await;
+            }
+        });
+
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"mg01a-http-test","version":"0.1.0"}}}"#;
+        let origin_hdr = match origin {
+            Some(val) => format!("Origin: {val}\r\n"),
+            None => String::new(),
+        };
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n{origin_hdr}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+
+        let raw = timeout(Duration::from_secs(5), async {
+            let mut client = TcpStream::connect(addr).await?;
+            client.write_all(req.as_bytes()).await?;
+            client.flush().await?;
+            let mut buf = Vec::new();
+            client.read_to_end(&mut buf).await?;
+            Ok::<Vec<u8>, std::io::Error>(buf)
+        })
+        .await??;
+
+        let _ = timeout(Duration::from_secs(5), server).await?;
+        let text = String::from_utf8(raw)?;
+        let (head, resp_body) = text
+            .split_once("\r\n\r\n")
+            .ok_or("missing HTTP header/body separator")?;
+        let status_line = head.lines().next().unwrap_or("").to_string();
+        Ok((status_line, resp_body.to_string()))
+    }
+
+    #[tokio::test]
+    async fn http_mg01a_spoofed_origins_get_403() -> DynResult<()> {
+        let cases = [
+            "http://localhost.evil.test",
+            "http://LOCALHOST.EVIL.TEST",
+            "http://localhost.attacker.example:8188",
+            "http://127.0.0.1.nip.io",
+            "http://127.0.0.1.evil.test:3000",
+            "http://localhost@evil.example",
+            "http://localhost/evil",
+            "http://localhost?next=https://evil.example",
+            "http://localhost#frag",
+            "http://localhost:",
+            "http://localhost:abc",
+            "http://localhost:70000",
+            "http://localhost http://evil.test",
+            "http://localhost,http://evil.test",
+            "vscode-webview://evil.example/path",
+            "vscode-webview://bad host",
+            "vscode-webview://user@evil",
+            "cursor://evil/path",
+            "cursor://",
+        ];
+        let mut accepted = Vec::new();
+        for case in cases {
+            if case.contains('\r') || case.contains('\n') {
+                continue;
+            }
+            let (status_line, resp_body) = send_initialize_post(Some(case)).await?;
+            let is_403 = status_line == "HTTP/1.1 403" || status_line.starts_with("HTTP/1.1 403 ");
+            if !is_403 || !resp_body.contains("-32022") {
+                accepted.push(format!("{case} => status={status_line}"));
+            }
+        }
+        assert_eq!(accepted, Vec::<String>::new());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_mg01a_benign_origins_not_403() -> DynResult<()> {
+        let benign = [
+            None,
+            Some("http://localhost:3000"),
+            Some("http://127.0.0.1:8188"),
+            Some("vscode-webview://0a1b2c3d-ext-host"),
+        ];
+        for origin in benign {
+            let (status_line, _resp_body) = send_initialize_post(origin).await?;
+            let is_403 = status_line == "HTTP/1.1 403" || status_line.starts_with("HTTP/1.1 403 ");
+            assert!(
+                !is_403 && status_line.starts_with("HTTP/1.1 200"),
+                "expected non-403 200 OK for `{origin:?}`, got `{status_line}`"
+            );
+        }
+        Ok(())
+    }
+}
