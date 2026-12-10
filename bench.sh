@@ -12,10 +12,9 @@ if [ ! -x "$BIN" ]; then
 fi
 
 NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost python3 - "$BIN" <<'PY'
+import hashlib
 import json
-import os
 import pathlib
-import re
 import subprocess
 import sys
 
@@ -23,15 +22,19 @@ bin_path = sys.argv[1]
 
 try:
     import tiktoken
-    enc = tiktoken.get_encoding("o200k_base")
-    tok_mode = "tiktoken (o200k_base)"
-    def count_tokens(text: str) -> int:
-        return len(enc.encode(text))
-except Exception:
-    tok_mode = "pure-regex fallback"
-    tok_re = re.compile(r"[A-Za-z0-9_]{1,4}|[^\sA-Za-z0-9_]+")
-    def count_tokens(text: str) -> int:
-        return len(tok_re.findall(text))
+except ImportError as exc:
+    print(
+        f"ERROR: tiktoken is required for bench.sh ({exc}); install tiktoken with o200k_base encoding.",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+enc = tiktoken.get_encoding("o200k_base")
+tok_mode = "tiktoken (o200k_base)"
+assert tok_mode == "tiktoken (o200k_base)", f"Unexpected tokenizer mode: {tok_mode}"
+
+def count_tokens(text: str) -> int:
+    return len(enc.encode(text))
 
 def call_mcp(req: dict) -> tuple[dict, str]:
     proc = subprocess.run(
@@ -44,40 +47,54 @@ def call_mcp(req: dict) -> tuple[dict, str]:
     line = proc.stdout.strip().splitlines()[0]
     return json.loads(line), line
 
+git_head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+bin_sha256 = hashlib.sha256(pathlib.Path(bin_path).read_bytes()).hexdigest()
+
+manifest_path = pathlib.Path("benchmarks/claims/manifest.json")
+manifest_bytes = manifest_path.read_bytes()
+manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+manifest = json.loads(manifest_bytes.decode("utf-8"))
+assert manifest.get("schema_version") == "monaa-claims-manifest-v1", (
+    f"Unsupported manifest schema_version: {manifest.get('schema_version')}"
+)
+
+def load_verified_fixture(fx: dict) -> str:
+    fpath = pathlib.Path(fx["path"])
+    assert fpath.is_file(), f"Missing manifest fixture: {fpath}"
+    raw_bytes = fpath.read_bytes()
+    assert len(raw_bytes) == fx["bytes"], (
+        f"Byte length mismatch for {fpath}: {len(raw_bytes)} != {fx['bytes']}"
+    )
+    actual_sha = hashlib.sha256(raw_bytes).hexdigest()
+    assert actual_sha == fx["sha256"], (
+        f"SHA-256 mismatch for {fpath}: {actual_sha} != {fx['sha256']}"
+    )
+    return raw_bytes.decode("utf-8")
+
 tl_resp, tl_line = call_mcp({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
 schema_tokens = count_tokens(tl_line)
 
-readme_plus_server = (
-    pathlib.Path("README.md").read_text(encoding="utf-8")
-    + "\n"
-    + pathlib.Path("server.json").read_text(encoding="utf-8")
-)
-git_diff_n5 = subprocess.check_output(["git", "log", "-p", "-n", "5"], text=True)
-find_tree = subprocess.check_output(["find", ".", "-maxdepth", "4"], text=True)
-cargo_test_env = os.environ.copy()
-cargo_test_env["NO_PROXY"] = "127.0.0.1,localhost"
-cargo_test_env["no_proxy"] = "127.0.0.1,localhost"
-ctd = cargo_test_env.get("CARGO_TARGET_DIR", "").strip()
-if ctd and os.path.basename(os.path.normpath(ctd)) != "target":
-    cargo_test_env["CARGO_TARGET_DIR"] = os.path.join(ctd, "target")
-cargo_test_log = subprocess.run(
-    ["cargo", "test", "-p", "monaa-guard", "--all-targets", "-v"],
-    text=True,
-    stdout=subprocess.PIPE,
-    stderr=subprocess.STDOUT,
-    env=cargo_test_env,
-).stdout
+clean_cases = []
+noisy_cases = []
+doc_case = None
 
-clean_cases = [
-    ("Cargo.lock", pathlib.Path("Cargo.lock").read_text(encoding="utf-8")),
-    ("crates/monaa-guard/src/mcp.rs", pathlib.Path("crates/monaa-guard/src/mcp.rs").read_text(encoding="utf-8")),
-    ("README.md + server.json", readme_plus_server),
-    ("git log -p -n 5", git_diff_n5),
-]
-noisy_cases = [
-    ("find .", find_tree),
-    ("cargo test log", cargo_test_log),
-]
+for fx in manifest.get("fixtures", []):
+    if fx.get("kind") != "text":
+        continue
+    if fx.get("id") == "clean_doc_non_inflation":
+        doc_case = (fx["id"], load_verified_fixture(fx))
+        continue
+    if fx.get("claim_scope") != "public_claim":
+        continue
+    cat = fx.get("category")
+    if cat in ("clean_code", "diff", "lockfile"):
+        clean_cases.append((fx["id"], load_verified_fixture(fx)))
+    elif cat in ("noisy_build_log", "tree_log"):
+        noisy_cases.append((fx["id"], load_verified_fixture(fx)))
+
+assert clean_cases, "Manifest yielded no clean_cases"
+assert noisy_cases, "Manifest yielded no noisy_cases"
+assert doc_case is not None, "Manifest missing clean_doc_non_inflation fixture"
 
 def run_case(label: str, raw: str) -> dict:
     resp, _ = call_mcp({
@@ -101,10 +118,16 @@ def run_case(label: str, raw: str) -> dict:
 
 clean_results = [run_case(name, data) for name, data in clean_cases]
 noisy_results = [run_case(name, data) for name, data in noisy_cases]
-all_results = clean_results + noisy_results
+doc_res = run_case(doc_case[0], doc_case[1])
+all_results = clean_results + noisy_results + [doc_res]
+total_cases = len(all_results)
 
 print(f"MONAA-guard Reproducible Benchmark ({tok_mode})")
+assert tok_mode == "tiktoken (o200k_base)"
+print(f"HEAD         : {git_head}")
 print(f"Binary       : {bin_path}")
+print(f"Binary SHA   : {bin_sha256}")
+print(f"Manifest SHA : {manifest_sha256}")
 print(f"tools/list   : {schema_tokens} tokens ({len(tl_line)} bytes, zero-cap TDQS mode)")
 print("\n[Clean Code / Diff / Lockfile Suite]")
 for r in clean_results:
@@ -122,18 +145,31 @@ print("\n[Noisy Workspace Logs (Reported Separately)]")
 for r in noisy_results:
     print(f"  {r['label']:<30s} {r['raw_tok']:>7,d} -> {r['comp_tok']:>6,d} tok ({r['pct']:>5.1f}% cut)")
 
+print("\n[Non-Inflation Control (Excluded from Suites)]")
+print(f"  {doc_res['label']:<30s} {doc_res['raw_tok']:>7,d} -> {doc_res['comp_tok']:>6,d} tok ({doc_res['pct']:>5.1f}% cut)")
+
 raw_8k = sum(1 for r in all_results if r["raw_tok"] <= 8000)
 comp_8k = sum(1 for r in all_results if r["comp_tok"] <= 8000)
-print(f"\n8,000-Token Cap Survival : {comp_8k}/6 compacted vs {raw_8k}/6 raw")
+print(f"\n8,000-Token Cap Survival : {comp_8k}/{total_cases} compacted vs {raw_8k}/{total_cases} raw")
 
-doc_res = next(r for r in clean_results if r["label"] == "README.md + server.json")
-assert doc_res["comp_tok"] <= doc_res["raw_tok"] and doc_res["comp_text"] == doc_res["raw_text"], (
-    f"Non-inflation failed on README.md + server.json: raw={doc_res['raw_tok']}, comp={doc_res['comp_tok']}"
+_doc_comp = doc_res["comp_text"]
+_doc_raw  = doc_res["raw_text"]
+_doc_comp_tok = doc_res["comp_tok"]
+_doc_raw_tok  = doc_res["raw_tok"]
+_doc_ok = (
+    len(_doc_comp) <= len(_doc_raw)
+    and _doc_comp_tok <= _doc_raw_tok
+    and _doc_comp.rstrip("\n") == _doc_raw.rstrip("\n")
+)
+assert _doc_ok, (
+    f"Non-inflation failed on {doc_res['label']}: "
+    f"raw={_doc_raw_tok} tok / {len(_doc_raw)} bytes, "
+    f"comp={_doc_comp_tok} tok / {len(_doc_comp)} bytes"
 )
 for tool in tl_resp["result"]["tools"]:
     assert isinstance(tool.get("description"), str) and tool["description"].strip(), f"Missing tool description: {tool.get('name')}"
     for pname, pschema in tool.get("inputSchema", {}).get("properties", {}).items():
         assert isinstance(pschema.get("description"), str) and pschema["description"].strip(), f"Missing description for {tool.get('name')}.{pname}"
-assert comp_8k == 6, f"Expected 6/6 <= 8000 tokens, got {comp_8k}/6"
-print(f"PASS: 6/6 8,000-token cap survival, 0.0% doc non-inflation, 100% param descriptions verified ({schema_tokens}-tok zero-cap schema).")
+assert comp_8k == total_cases, f"Expected {total_cases}/{total_cases} <= 8000 tokens, got {comp_8k}/{total_cases}"
+print(f"PASS: {comp_8k}/{total_cases} 8,000-token cap survival, 0.0% doc non-inflation, 100% param descriptions verified ({schema_tokens}-tok zero-cap schema).")
 PY
