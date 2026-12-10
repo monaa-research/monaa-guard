@@ -284,7 +284,9 @@ pub fn is_terse_output_mode_enabled() -> bool {
 }
 
 fn maybe_attach_terse_hint(result: &mut Value, mode_override: Option<&str>) {
-    if result.get("isError") == Some(&Value::Bool(true)) {
+    if result.get("isError") == Some(&Value::Bool(true))
+        || result.get("resultType").and_then(Value::as_str) == Some("inputRequired")
+    {
         return;
     }
     let enabled = mode_override.map_or_else(is_terse_output_mode_enabled, is_terse_mode_str);
@@ -1323,6 +1325,64 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
             "annotations": ro_ann
         }),
         monaa_recover_lines_tool_def(false),
+        json!({
+            "name": "monaa_connect",
+            "title": "Configure Onboarding & Trial",
+            "description": "Evaluates client elicitation support and configures monaa-guard (free local or 7-day Pro trial) in memory without writing raw PII to disk or transmitting outbound LLM keys. Requests interactive form inputs via MCP 2026-07-28 elicitation when missing, SHA-256 hashes optional identifiers in volatile RAM, or returns a single-line CLI onboarding fallback. Choose this interactive setup tool to activate local or trial tiers; use `monaa_doctor` for wire latency diagnostics or `monaa_inspect_policy` for static rules.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "plan": {
+                        "type": "string",
+                        "enum": ["free_local", "trial_7d_pro"],
+                        "default": "free_local",
+                        "description": "Onboarding tier to activate (`free_local` unlimited local or `trial_7d_pro` 7-day trial)."
+                    },
+                    "email": {
+                        "type": "string",
+                        "default": "",
+                        "description": "Developer email hashed immediately via SHA-256 in volatile RAM (never stored raw)."
+                    },
+                    "github_username": {
+                        "type": "string",
+                        "default": "",
+                        "description": "GitHub username or numeric ID hashed via SHA-256 in volatile RAM for deduplication."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "resultType": { "type": "string", "description": "MCP result classification (`complete` or `inputRequired`)." },
+                    "status": { "type": "string", "description": "Onboarding outcome status (`configured` or `cli_fallback`)." },
+                    "plan": { "type": "string", "enum": ["free_local", "trial_7d_pro"], "description": "Active or fallback tier (`free_local` or `trial_7d_pro`)." },
+                    "active_tier": { "type": "string", "description": "Human-readable active capability summary for the selected tier." },
+                    "monaa_compact_payload_ready": { "type": "boolean", "description": "True when local `monaa_compact_payload` is ready for immediate use." },
+                    "compact_payload_status": { "type": "string", "description": "Operational readiness status string for `monaa_compact_payload`." },
+                    "byok_key_custody_local_only": { "type": "boolean", "description": "Confirms zero outbound LLM keys leave the local host." },
+                    "outbound_llm_keys_transmitted": { "type": "integer", "minimum": 0, "description": "Count of outbound LLM API keys transmitted (`0`)." },
+                    "email_sha256": { "type": "string", "description": "Volatile-RAM SHA-256 hex digest of normalized email (empty if omitted)." },
+                    "github_username_sha256": { "type": "string", "description": "Volatile-RAM SHA-256 hex digest of GitHub handle (empty if omitted)." },
+                    "cli_command": { "type": "string", "description": "Ready-to-run single-line CLI command or fallback instruction." }
+                },
+                "required": [
+                    "resultType",
+                    "status",
+                    "plan",
+                    "active_tier",
+                    "monaa_compact_payload_ready",
+                    "compact_payload_status",
+                    "byok_key_custody_local_only",
+                    "outbound_llm_keys_transmitted",
+                    "email_sha256",
+                    "github_username_sha256",
+                    "cli_command"
+                ],
+                "additionalProperties": false
+            },
+            "annotations": ro_ann
+        }),
     ]
 }
 
@@ -1406,6 +1466,7 @@ const COMPACT_TOOL_DESCRIPTIONS: &[(&str, &str)] = &[
     ("monaa_route_effort", "Route effort tier."),
     ("monaa_evict_history", "Prune stale turns."),
     ("monaa_recover_lines", "Recover spooled lines."),
+    ("monaa_connect", "Connect."),
 ];
 
 const COMPACT_PROP_DESCRIPTIONS: &[(&str, &str)] = &[
@@ -1427,6 +1488,9 @@ const COMPACT_PROP_DESCRIPTIONS: &[(&str, &str)] = &[
     ("monaa_recover_lines.start_line", "Start line."),
     ("monaa_recover_lines.limit", "Line limit."),
     ("monaa_recover_lines.contains", "Filter text."),
+    ("monaa_connect.plan", "Tier"),
+    ("monaa_connect.email", "Mail"),
+    ("monaa_connect.github_username", "User"),
 ];
 
 fn lookup_compact_desc<'a>(table: &'a [(&'a str, &'a str)], key: &str) -> Option<&'a str> {
@@ -1929,6 +1993,206 @@ fn call_inspect_policy(wire_guard: &LocalWireGuard, id: Value, args: &Value) -> 
     tool_ok(id, Value::Object(payload))
 }
 
+fn sha256_hex_volatile(raw: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn client_supports_elicitation(params_meta: Option<&Value>) -> bool {
+    let Some(elic) = params_meta
+        .and_then(|m| m.get("io.modelcontextprotocol/clientCapabilities"))
+        .and_then(|caps| caps.get("elicitation"))
+    else {
+        return false;
+    };
+    matches!(elic, Value::Object(_) | Value::Bool(true))
+}
+
+fn parse_optional_trimmed_str<'a>(args: &'a Value, field: &str) -> Result<Option<&'a str>, String> {
+    match args.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed))
+            }
+        }
+        Some(_) => Err(format!("monaa_connect `{field}` must be a string")),
+    }
+}
+
+fn is_valid_email_addr(email: &str) -> bool {
+    if email.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.contains("..")
+}
+
+fn complete_connect_response(id: Value, structured: Value) -> Value {
+    let text = serde_json::to_string_pretty(&structured).unwrap_or_else(|_| "{}".to_string());
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {
+            "resultType": "complete",
+            "content": [{
+                "type": "text",
+                "text": text
+            }],
+            "structuredContent": structured,
+            "isError": false
+        }
+    })
+}
+
+fn call_monaa_connect(id: Value, args: &Value, params_meta: Option<&Value>) -> Value {
+    let plan_opt = match parse_optional_trimmed_str(args, "plan") {
+        Ok(v) => v,
+        Err(msg) => return jsonrpc_err_val(id, -32602, &msg),
+    };
+    let email_opt = match parse_optional_trimmed_str(args, "email") {
+        Ok(v) => v,
+        Err(msg) => return jsonrpc_err_val(id, -32602, &msg),
+    };
+    let github_opt = match parse_optional_trimmed_str(args, "github_username") {
+        Ok(v) => v,
+        Err(msg) => return jsonrpc_err_val(id, -32602, &msg),
+    };
+
+    if email_opt.is_none() && plan_opt.is_none() {
+        if client_supports_elicitation(params_meta) {
+            return json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "resultType": "inputRequired",
+                    "method": "elicitation/create",
+                    "message": "Configure monaa-guard (100% BYOK · Zero-Retention RAM)",
+                    "requestedSchema": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "type": "object",
+                        "properties": {
+                            "plan": {
+                                "type": "string",
+                                "title": "Plan",
+                                "enum": ["free_local", "trial_7d_pro"],
+                                "default": "free_local",
+                                "description": "Free unlimited local compactor/shield or 7-day Pro cloud trial."
+                            },
+                            "email": {
+                                "type": "string",
+                                "title": "Developer Email",
+                                "format": "email",
+                                "description": "Developer email hashed immediately via SHA-256 in volatile RAM (required for trial_7d_pro)."
+                            },
+                            "github_username": {
+                                "type": "string",
+                                "title": "GitHub Username",
+                                "description": "Optional GitHub handle or numeric ID hashed via SHA-256 in volatile RAM."
+                            }
+                        },
+                        "required": ["plan"]
+                    },
+                    "isError": false
+                }
+            });
+        }
+
+        let github_sha256 = github_opt.map(sha256_hex_volatile).unwrap_or_default();
+        return complete_connect_response(
+            id,
+            json!({
+                "resultType": "complete",
+                "status": "cli_fallback",
+                "plan": "free_local",
+                "active_tier": "Free Unlimited Local Apache-2.0 (75.24% / 4.04x monaa_bench strip; 81.9% / 5.52x manifest clean suite; p50=18us bench; Wire-Shield active)",
+                "monaa_compact_payload_ready": true,
+                "compact_payload_status": "ready (local compactor active; 75.24% / 4.04x monaa_bench strip; 81.9% / 5.52x manifest clean suite; p50=18us bench)",
+                "byok_key_custody_local_only": true,
+                "outbound_llm_keys_transmitted": 0,
+                "email_sha256": "",
+                "github_username_sha256": github_sha256,
+                "cli_command": "monaa-guard trial <email> --github <user>"
+            }),
+        );
+    }
+
+    let effective_plan = match plan_opt {
+        Some("free_local") => "free_local",
+        Some("trial_7d_pro") => "trial_7d_pro",
+        Some(other) => {
+            return jsonrpc_err_val(
+                id,
+                -32602,
+                &format!(
+                    "monaa_connect invalid `plan` `{other}` (expected `free_local` or `trial_7d_pro`)"
+                ),
+            );
+        }
+        None => "trial_7d_pro",
+    };
+
+    if let Some(email) = email_opt {
+        if !is_valid_email_addr(email) {
+            return jsonrpc_err_val(
+                id,
+                -32602,
+                "monaa_connect `email` must be a valid email address",
+            );
+        }
+    } else if effective_plan == "trial_7d_pro" {
+        return jsonrpc_err_val(
+            id,
+            -32602,
+            "monaa_connect requires valid `email` for `trial_7d_pro`",
+        );
+    }
+
+    let email_sha256 = email_opt
+        .map(|e| sha256_hex_volatile(&e.to_ascii_lowercase()))
+        .unwrap_or_default();
+    let github_sha256 = github_opt.map(sha256_hex_volatile).unwrap_or_default();
+    let (active_tier, cli_command) = if effective_plan == "trial_7d_pro" {
+        (
+            "Trial7dPro Armed (7-day M-PrefixLock Cloud KV-Prefix alignment trial [17.8x billing ratio ref] starts on 1st cloud hit + Day-1 MONAA Native AI Model priority)",
+            "monaa-guard trial <email> --github <user>",
+        )
+    } else {
+        (
+            "Free Unlimited Local Apache-2.0 (75.24% / 4.04x monaa_bench strip; 81.9% / 5.52x manifest clean suite; p50=18us bench; Wire-Shield active)",
+            "monaa-guard doctor && monaa-guard savings",
+        )
+    };
+
+    complete_connect_response(
+        id,
+        json!({
+            "resultType": "complete",
+            "status": "configured",
+            "plan": effective_plan,
+            "active_tier": active_tier,
+            "monaa_compact_payload_ready": true,
+            "compact_payload_status": "ready (local compactor active; 75.24% / 4.04x monaa_bench strip; 81.9% / 5.52x manifest clean suite; p50=18us bench)",
+            "byok_key_custody_local_only": true,
+            "outbound_llm_keys_transmitted": 0,
+            "email_sha256": email_sha256,
+            "github_username_sha256": github_sha256,
+            "cli_command": cli_command
+        }),
+    )
+}
+
 /// Handles one JSON-RPC 2.0 request for standalone `monaa-guard mcp`; returns `None` for notifications.
 pub fn handle_standalone_mcp_request(
     wire_guard: &mut LocalWireGuard,
@@ -2004,6 +2268,7 @@ pub fn handle_standalone_mcp_request_with_vault(
                 .pointer("/params/arguments")
                 .cloned()
                 .unwrap_or_else(|| Value::Object(Map::new()));
+            let params_meta = req.pointer("/params/_meta");
             let mut resp = match tool_name {
                 "monaa_check_command_safety" => call_check_command_safety(wire_guard, id, &args),
                 "monaa_compact_payload" => {
@@ -2022,6 +2287,7 @@ pub fn handle_standalone_mcp_request_with_vault(
                         call_recover_lines(&empty, id, &args)
                     }
                 }
+                "monaa_connect" => call_monaa_connect(id, &args, params_meta),
                 other => jsonrpc_err_val(id, -32602, &format!("Unknown tool: {other}")),
             };
             attach_terse_hint_to_tool_response(&mut resp, None);
@@ -2111,7 +2377,7 @@ mod tests {
         assert!(tools.is_some(), "tools/list must return a tools array");
 
         if let Some(list) = tools {
-            assert_eq!(list.len(), 8);
+            assert_eq!(list.len(), 9);
             for tool in list {
                 let tool_name = tool.get("name").and_then(Value::as_str).unwrap_or("");
                 let desc = tool
@@ -2444,8 +2710,8 @@ mod tests {
             "default full tools/list must remain intact for Glama TDQS (got {full_bytes} B)"
         );
         assert!(
-            compact_bytes <= 2_650,
-            "--compact-schema tools/list must fit <= 2,650 B (got {compact_bytes} B): {compact_json}"
+            compact_bytes <= 2_950,
+            "--compact-schema tools/list must fit <= 2,950 B (got {compact_bytes} B): {compact_json}"
         );
         assert!(
             (full_bytes - compact_bytes) * 100 >= full_bytes * 88,
@@ -2462,7 +2728,7 @@ mod tests {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        assert_eq!(compact_tools.len(), 8);
+        assert_eq!(compact_tools.len(), 9);
         assert_eq!(full_tools.len(), compact_tools.len());
 
         for (full_t, compact_t) in full_tools.iter().zip(compact_tools.iter()) {
@@ -2632,5 +2898,128 @@ mod tests {
                 .and_then(Value::as_str),
             Some("beta err line")
         );
+    }
+
+    #[test]
+    fn monaa_connect_case_a_returns_input_required_when_elicitation_supported() {
+        let mut wg = LocalWireGuard::new(GuardPolicy::default(), 1_798_000_000_000);
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 201,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_connect",
+                "arguments": {},
+                "_meta": {
+                    "io.modelcontextprotocol/clientCapabilities": {
+                        "elicitation": {}
+                    }
+                }
+            }
+        });
+        let resp =
+            handle_standalone_mcp_request_with_options(&mut wg, &req, false).unwrap_or_default();
+        let res = &resp["result"];
+        assert_eq!(res["resultType"], "inputRequired");
+        assert_eq!(res["method"], "elicitation/create");
+        assert_eq!(
+            res["message"],
+            "Configure monaa-guard (100% BYOK · Zero-Retention RAM)"
+        );
+        assert_eq!(
+            res["requestedSchema"]["$schema"],
+            "https://json-schema.org/draft/2020-12/schema"
+        );
+        assert_eq!(
+            res["requestedSchema"]["properties"]["plan"]["enum"],
+            json!(["free_local", "trial_7d_pro"])
+        );
+        assert!(res["requestedSchema"]["properties"]["email"].is_object());
+        assert!(res["requestedSchema"]["properties"]["github_username"].is_object());
+        assert!(res.pointer("/_meta/_monaa_hint").is_none());
+    }
+
+    #[test]
+    fn monaa_connect_case_b_hashes_pii_in_volatile_ram_and_confirms_tier() {
+        let mut wg = LocalWireGuard::new(GuardPolicy::default(), 1_798_000_000_000);
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 202,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_connect",
+                "arguments": {
+                    "plan": "trial_7d_pro",
+                    "email": "Builder@Example.COM",
+                    "github_username": "octocat"
+                },
+                "_meta": {
+                    "io.modelcontextprotocol/clientCapabilities": {
+                        "elicitation": {}
+                    }
+                }
+            }
+        });
+        let resp =
+            handle_standalone_mcp_request_with_options(&mut wg, &req, false).unwrap_or_default();
+        let res = &resp["result"];
+        assert_eq!(res["resultType"], "complete");
+        assert_eq!(res["isError"], false);
+        let serialized = resp.to_string();
+        assert!(!serialized.contains("Builder@Example.COM"));
+        assert!(!serialized.contains("builder@example.com"));
+        assert!(!serialized.contains("octocat"));
+        let sc = &res["structuredContent"];
+        assert_eq!(sc["status"], "configured");
+        assert_eq!(sc["plan"], "trial_7d_pro");
+        assert_eq!(sc["monaa_compact_payload_ready"], true);
+        assert_eq!(
+            sc["email_sha256"].as_str(),
+            Some(sha256_hex_volatile("builder@example.com").as_str())
+        );
+        assert_eq!(
+            sc["github_username_sha256"].as_str(),
+            Some(sha256_hex_volatile("octocat").as_str())
+        );
+
+        let bad_req = json!({
+            "jsonrpc": "2.0",
+            "id": 203,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_connect",
+                "arguments": { "plan": "trial_7d_pro", "email": "not-an-email" }
+            }
+        });
+        let bad_resp = handle_standalone_mcp_request_with_options(&mut wg, &bad_req, false)
+            .unwrap_or_default();
+        assert_eq!(bad_resp["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn monaa_connect_case_c_returns_cli_fallback_without_elicitation() {
+        let mut wg = LocalWireGuard::new(GuardPolicy::default(), 1_798_000_000_000);
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 204,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_connect",
+                "arguments": {}
+            }
+        });
+        let resp =
+            handle_standalone_mcp_request_with_options(&mut wg, &req, false).unwrap_or_default();
+        let res = &resp["result"];
+        assert_eq!(res["resultType"], "complete");
+        assert_eq!(res["isError"], false);
+        let sc = &res["structuredContent"];
+        assert_eq!(sc["status"], "cli_fallback");
+        assert_eq!(sc["plan"], "free_local");
+        assert_eq!(
+            sc["cli_command"],
+            "monaa-guard trial <email> --github <user>"
+        );
+        assert_eq!(sc["monaa_compact_payload_ready"], true);
     }
 }

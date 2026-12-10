@@ -1,6 +1,6 @@
 # CLAUDE.md — Claude Code Instructions for `monaa-guard`
 
-> **Slash your AI coding bill up to `17.8x` (`$0.1172 -> $0.0066/1M`) while blocking `.env` leaks in `27 µs` (`100% BYOK`).**
+> **Optional cloud KV-prefix billing alignment (`17.8x` historical billing ratio ref: `$0.1172 -> $0.0066/1M`, not local compaction) + local wire shield (`<= 27 µs` p50 in-process; `~2.2–2.8 ms` p50 CLI hook) (`100% BYOK`).**
 
 ## Install & Pair With Claude Code CLI
 
@@ -19,7 +19,7 @@ claude mcp add guarded-tools -- monaa-guard proxy --upstream "npx -y @modelconte
   monaa-guard doctor
   monaa-guard savings
   ```
-- To activate the 7-day `M-PrefixLock` (`17.8x` KV canonicalization + `-32021` + `M-ReceiptWORM` + Day-1 Native Model priority):
+- To activate the 7-day `M-PrefixLock` (`17.8x` historical KV billing ratio ref + `-32021` + `M-ReceiptWORM` + Day-1 Native Model priority):
   ```bash
   monaa-guard trial <email> --github <github_id>
   ```

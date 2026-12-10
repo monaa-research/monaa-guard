@@ -69,6 +69,7 @@ fn has_sibling_differentiation(name: &str, desc: &str) -> bool {
         "monaa_route_effort",
         "monaa_evict_history",
         "monaa_recover_lines",
+        "monaa_connect",
     ];
     let mentions_other = siblings.iter().any(|&s| s != name && desc.contains(s));
     let has_guidance = desc.contains("Use this")
@@ -403,7 +404,7 @@ fn rlvr_tdqs_gate_verifies_glama_de_redundant_schemas_and_output_contracts() -> 
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .ok_or("tools/list missing result.tools array")?;
-    assert_eq!(tools.len(), 8, "expected 8 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 9, "expected 9 MCP tools, got {}", tools.len());
     assert_eq!(
         tools,
         &standalone_mcp_tools(),
@@ -414,7 +415,7 @@ fn rlvr_tdqs_gate_verifies_glama_de_redundant_schemas_and_output_contracts() -> 
     let avg = scores.iter().map(|s| s.total).sum::<f64>() / (scores.len() as f64);
 
     println!(
-        "\nGlama-Aligned RLVR TDQS Scorecard (8 tools, avg={:.2}/5.00, tools/list={} bytes):",
+        "\nGlama-Aligned RLVR TDQS Scorecard (9 tools, avg={:.2}/5.00, tools/list={} bytes):",
         avg,
         stdout_str.lines().nth(1).map_or(0, str::len)
     );

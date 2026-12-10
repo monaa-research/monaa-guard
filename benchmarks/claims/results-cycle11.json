@@ -1,0 +1,243 @@
+{
+  "arch": "aarch64",
+  "build_profile": "release",
+  "category_aggregates": {
+    "adversarial_wire_frames": {
+      "bytes_saved": 0,
+      "fixture_count": 1,
+      "input_bytes": 2541,
+      "output_bytes": 2541,
+      "ratio_x": 1.0,
+      "reduction_pct": 0.0
+    },
+    "benign_wire_frames": {
+      "bytes_saved": 0,
+      "fixture_count": 1,
+      "input_bytes": 1752,
+      "output_bytes": 1752,
+      "ratio_x": 1.0,
+      "reduction_pct": 0.0
+    },
+    "clean_code": {
+      "bytes_saved": 28713,
+      "fixture_count": 2,
+      "input_bytes": 35560,
+      "output_bytes": 6847,
+      "ratio_x": 5.19,
+      "reduction_pct": 80.75
+    },
+    "diff": {
+      "bytes_saved": 22611,
+      "fixture_count": 1,
+      "input_bytes": 33396,
+      "output_bytes": 10785,
+      "ratio_x": 3.1,
+      "reduction_pct": 67.71
+    },
+    "lockfile": {
+      "bytes_saved": 35201,
+      "fixture_count": 1,
+      "input_bytes": 39207,
+      "output_bytes": 4006,
+      "ratio_x": 9.79,
+      "reduction_pct": 89.78
+    },
+    "noisy_build_log": {
+      "bytes_saved": 14344,
+      "fixture_count": 1,
+      "input_bytes": 14538,
+      "output_bytes": 194,
+      "ratio_x": 74.94,
+      "reduction_pct": 98.67
+    },
+    "tree_log": {
+      "bytes_saved": 18659,
+      "fixture_count": 1,
+      "input_bytes": 18796,
+      "output_bytes": 137,
+      "ratio_x": 137.2,
+      "reduction_pct": 99.27
+    }
+  },
+  "clean_suite_aggregate": {
+    "bytes_saved": 86524,
+    "fixture_count": 3,
+    "input_bytes": 105650,
+    "output_bytes": 19126,
+    "ratio_x": 5.52,
+    "reduction_pct": 81.9
+  },
+  "command": "cargo run --release -p monaa-guard --bin monaa_bench --locked -- --manifest benchmarks/claims/manifest.json",
+  "corpus_manifest_sha256": "105b97f60de7635c2b0e5f12384071798fffaff5b7a74182066b3ce750a82a39",
+  "execution_surface": "local_in_process",
+  "git_head": "41d172ef99f7813b84828d84cf5994649b0b4b0b",
+  "iterations": 1000,
+  "latency_us": {
+    "compaction_all_public_in_process": {
+      "iterations": 1000,
+      "p50_ns": 158334,
+      "p50_us": 159,
+      "p95_ns": 236708,
+      "p95_us": 237,
+      "p99_ns": 256416,
+      "p99_us": 257,
+      "warmup_iterations": 100
+    },
+    "compaction_clean_suite_in_process": {
+      "iterations": 1000,
+      "p50_ns": 161167,
+      "p50_us": 162,
+      "p95_ns": 251500,
+      "p95_us": 252,
+      "p99_ns": 297083,
+      "p99_us": 298,
+      "warmup_iterations": 100
+    },
+    "doctor_in_process": {
+      "iterations": 1000,
+      "p50_us": 6,
+      "p99_us": 6,
+      "warmup_iterations": 0
+    },
+    "wire_shield_benign_frames_in_process": {
+      "iterations": 1000,
+      "p50_ns": 11125,
+      "p50_us": 12,
+      "p95_ns": 16250,
+      "p95_us": 17,
+      "p99_ns": 21000,
+      "p99_us": 21,
+      "warmup_iterations": 100
+    }
+  },
+  "noisy_suite_aggregate": {
+    "bytes_saved": 33003,
+    "fixture_count": 2,
+    "input_bytes": 33334,
+    "output_bytes": 331,
+    "ratio_x": 100.71,
+    "reduction_pct": 99.01
+  },
+  "os": "macos",
+  "package_version": "0.2.0",
+  "per_fixture": [
+    {
+      "bloat_lines_stripped": 0,
+      "category": "clean_code",
+      "claim_scope": "public_claim",
+      "id": "clean_code_sample",
+      "input_bytes": 33047,
+      "kind": "text",
+      "loop_echoes_collapsed": 608,
+      "output_bytes": 4335,
+      "path": "benchmarks/claims/corpus/clean_code_sample.rs",
+      "ratio_x": 7.62,
+      "reduction_pct": 86.88,
+      "sha256": "fbf58a0e07b17f00153b16c6dc2ffd9cd6249d485c9e3f9791a927a720bcc7d5"
+    },
+    {
+      "bloat_lines_stripped": 0,
+      "category": "diff",
+      "claim_scope": "public_claim",
+      "id": "clean_git_diff_sample",
+      "input_bytes": 33396,
+      "kind": "text",
+      "loop_echoes_collapsed": 336,
+      "output_bytes": 10785,
+      "path": "benchmarks/claims/corpus/clean_git_diff_sample.patch",
+      "ratio_x": 3.1,
+      "reduction_pct": 67.71,
+      "sha256": "8174cea4ffec74ca9a1fb879e02c1e4061229f4b117a408ece820b195777915d"
+    },
+    {
+      "bloat_lines_stripped": 0,
+      "category": "lockfile",
+      "claim_scope": "public_claim",
+      "id": "clean_cargo_lock_sample",
+      "input_bytes": 39207,
+      "kind": "text",
+      "loop_echoes_collapsed": 160,
+      "output_bytes": 4006,
+      "path": "benchmarks/claims/corpus/clean_cargo_lock_sample.lock",
+      "ratio_x": 9.79,
+      "reduction_pct": 89.78,
+      "sha256": "d65b736242e1b0656d93051bf74a0990242452da2a24771d7b5496d0962e2514"
+    },
+    {
+      "bloat_lines_stripped": 210,
+      "category": "noisy_build_log",
+      "claim_scope": "public_claim",
+      "id": "noisy_cargo_build",
+      "input_bytes": 14538,
+      "kind": "text",
+      "loop_echoes_collapsed": 0,
+      "output_bytes": 194,
+      "path": "benchmarks/claims/corpus/noisy_cargo_build.log",
+      "ratio_x": 74.94,
+      "reduction_pct": 98.67,
+      "sha256": "e7eb5133db3379bda0721318052f35f188908f899d21bfa872143f5707157284"
+    },
+    {
+      "bloat_lines_stripped": 480,
+      "category": "tree_log",
+      "claim_scope": "public_claim",
+      "id": "noisy_tree_listing",
+      "input_bytes": 18796,
+      "kind": "text",
+      "loop_echoes_collapsed": 0,
+      "output_bytes": 137,
+      "path": "benchmarks/claims/corpus/noisy_tree_listing.txt",
+      "ratio_x": 137.2,
+      "reduction_pct": 99.27,
+      "sha256": "1b90cfccd4b610184f6552bbbed699cf0bd4f57bac37de9853bc7a7b85eb7337"
+    },
+    {
+      "category": "benign_wire_frames",
+      "claim_scope": "public_claim",
+      "frames_matched_expected": 5,
+      "frames_total": 5,
+      "id": "benign_wire_frames",
+      "input_bytes": 1752,
+      "kind": "wire_frames",
+      "output_bytes": 1752,
+      "path": "benchmarks/claims/corpus/benign_wire_frames.json",
+      "ratio_x": 1.0,
+      "reduction_pct": 0.0,
+      "sha256": "23bb8351a0400346dcd054fe0923018ee1b43b6175f285fdc895cb8a0aacac69"
+    },
+    {
+      "category": "adversarial_wire_frames",
+      "claim_scope": "public_claim",
+      "frames_matched_expected": 7,
+      "frames_total": 7,
+      "id": "adversarial_wire_frames",
+      "input_bytes": 2541,
+      "kind": "wire_frames",
+      "output_bytes": 2541,
+      "path": "benchmarks/claims/corpus/adversarial_wire_frames.json",
+      "ratio_x": 1.0,
+      "reduction_pct": 0.0,
+      "sha256": "cd80927e8736dbe4dc71598d96a3a84bd8a173a3ef18082dfe78dff40121805a"
+    },
+    {
+      "bloat_lines_stripped": 0,
+      "category": "clean_code",
+      "claim_scope": "internal_regression",
+      "id": "clean_doc_non_inflation",
+      "input_bytes": 2513,
+      "kind": "text",
+      "loop_echoes_collapsed": 0,
+      "output_bytes": 2512,
+      "path": "benchmarks/claims/corpus/clean_doc_non_inflation.md",
+      "ratio_x": 1.0,
+      "reduction_pct": 0.04,
+      "sha256": "8729efee6572642eeecc196b7ea853866835704f038ca31a0b093027553ae78e"
+    }
+  ],
+  "policy_adversarial_block_rate_pct": 100.0,
+  "policy_benign_false_positive_pct": 0.0,
+  "rustc_version": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "schema_version": "monaa-claims-v1",
+  "warmup_iterations": 100,
+  "working_tree_status": "dirty (19 modified/untracked entries)"
+}

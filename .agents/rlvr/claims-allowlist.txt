@@ -1,0 +1,12 @@
+# RLVR Gate 06 Retired Claims Allowlist
+# Format: repo/relative/path:line | non-empty one-line justification
+# Empty lines or entries lacking justification fail gate06_claims.sh (exit 1).
+README.md:47 | Cycle 11 historical reconciliation disclosure explaining legacy README values vs live ./bench.sh
+README.md:51 | Cycle 11 historical reconciliation disclosure marking old 6-9 us latency claim unreproduced
+.agents/skills/monaa-rlvr/reference/retired-claims.md:7 | RLVR retired-claims reference table defining C01 replacement
+.agents/skills/monaa-rlvr/reference/retired-claims.md:8 | RLVR retired-claims reference table defining C02 replacement
+.agents/skills/monaa-rlvr/reference/retired-claims.md:9 | RLVR retired-claims reference table defining C03 replacement
+.agents/skills/monaa-rlvr/reference/retired-claims.md:10 | RLVR retired-claims reference table defining C04 replacement
+.agents/skills/monaa-rlvr/reference/retired-claims.md:11 | RLVR retired-claims reference table defining C05 replacement
+.agents/skills/monaa-rlvr/reference/retired-claims.md:12 | RLVR retired-claims reference table defining C06 replacement
+.agents/skills/monaa-rlvr/reference/retired-claims.md:14 | RLVR retired-claims reference table defining C08 replacement

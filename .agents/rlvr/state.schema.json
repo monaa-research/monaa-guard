@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MONAA-GUARD RLVR State Schema (rlvr-state-v1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "cycle_id",
+    "task_id",
+    "phase",
+    "iteration",
+    "risk_score",
+    "risk_band",
+    "declared_scope",
+    "gate0_sha256",
+    "baseline",
+    "gates",
+    "learn_digest_history",
+    "escalations",
+    "stop_conditions_triggered"
+  ],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "rlvr-state-v1"
+    },
+    "cycle_id": {
+      "type": "string"
+    },
+    "task_id": {
+      "type": "string"
+    },
+    "phase": {
+      "type": "string",
+      "enum": ["REASON", "BUILD", "TEST", "VERIFY", "LEARN", "REFINE", "NEXT"]
+    },
+    "iteration": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "risk_score": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10
+    },
+    "risk_band": {
+      "type": "string",
+      "enum": ["low", "medium", "high", "critical"]
+    },
+    "declared_scope": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "gate0_sha256": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "baseline": {
+      "type": "object"
+    },
+    "gates": {
+      "type": "object"
+    },
+    "learn_digest_history": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "escalations": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "stop_conditions_triggered": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["success", "safety", "thrash", "budget", "integrity"]
+      }
+    }
+  }
+}

@@ -16,6 +16,13 @@ pub const STANDARD_DAILY_CALL_CAP: u32 = u32::MAX;
 pub const FREE_DAILY_CALL_CAP: u32 = u32::MAX;
 pub const MAX_FREE_UPSTREAM_SERVERS: usize = usize::MAX;
 const MS_PER_DAY: u64 = 86_400_000;
+const MAX_WIRE_SCAN_DEPTH: usize = 16;
+const MAX_WIRE_SCAN_NODES: usize = 4_096;
+const MAX_WIRE_SCAN_STRING_BYTES: usize = 2_097_152;
+const MAX_SYMLINK_HOPS: usize = 8;
+const MAX_SHELL_WRAPPER_DEPTH: usize = 4;
+const MAX_SHELL_SEGMENTS: usize = 128;
+const MAX_SHELL_TOKENS: usize = 512;
 
 /// Free local stdio wire checks & payload compaction are 100% unlimited forever (no daily call caps).
 pub fn free_daily_call_cap(_now_ms: u64) -> u32 {
@@ -113,6 +120,11 @@ pub struct SafetyAuditFinding {
     pub matched_span: String,
     pub remediation: String,
     pub reason: String,
+}
+
+fn find_command_pattern_span(haystack: &str, needle: &str) -> Option<String> {
+    let pos = find_cmd_pattern_offset(haystack.as_bytes(), needle.as_bytes())?;
+    haystack.get(pos..pos + needle.len()).map(ToOwned::to_owned)
 }
 
 fn find_case_insensitive_span(haystack: &str, needle: &str) -> Option<String> {
@@ -259,9 +271,30 @@ impl LocalWireGuard {
         args_json: &Value,
         enforce_free_cap: bool,
     ) -> Result<(), GuardError> {
-        let tool_lower = tool_name.to_ascii_lowercase();
-        let mut has_monaa_or_internal = self_protect_check_raw(&tool_lower, tool_name, true)?;
-        let mut has_re_tool = contains_re_tool_token(&tool_lower);
+        self.evaluate_wire_value(now_ms, tool_name, args_json, enforce_free_cap)
+    }
+
+    /// Evaluates an untrusted hook `tool_input` value across all nested keys and string leaves.
+    pub fn evaluate_hook_tool_input(
+        &mut self,
+        now_ms: u64,
+        tool_name: &str,
+        tool_input: &Value,
+    ) -> Result<(), GuardError> {
+        self.evaluate_wire_value(now_ms, tool_name, tool_input, false)
+    }
+
+    fn evaluate_wire_value(
+        &mut self,
+        now_ms: u64,
+        tool_name: &str,
+        payload_json: &Value,
+        enforce_free_cap: bool,
+    ) -> Result<(), GuardError> {
+        let tool_lower = to_ascii_lower_cow(tool_name);
+        let mut has_monaa_or_internal =
+            self_protect_check_raw(tool_lower.as_ref(), tool_name, true)?;
+        let mut has_re_tool = contains_re_tool_token(tool_lower.as_ref());
 
         let disk_max = if enforce_free_cap {
             Self::read_record(&self.policy.usage_file_path).map_or(0, |r| r.max_seen_utc_ms)
@@ -281,10 +314,9 @@ impl LocalWireGuard {
             let _ = self.persist_daily_usage();
         }
 
-        self.check_patterns_only(tool_name)?;
+        self.check_patterns_only(tool_name, false)?;
         self.scan_json_leaves_with_signals(
-            args_json,
-            0,
+            payload_json,
             &mut has_re_tool,
             &mut has_monaa_or_internal,
         )?;
@@ -399,16 +431,25 @@ impl LocalWireGuard {
             );
         }
 
-        // 2. Blocked command patterns (checked across `tool_name`, `command`, and `path`).
+        // 2. Blocked command patterns (checked across `tool_name`, `command`, `path`, and normalized reason).
         for pat in &self.policy.blocked_command_patterns {
             if pat.is_empty() {
                 continue;
             }
             for &raw in &candidates {
-                if let Some(span) = find_case_insensitive_span(raw, pat) {
+                if let Some(span) = find_command_pattern_span(raw, pat) {
                     let (rule_id, remediation) = classify_command_rule(pat);
                     return (rule_id.to_string(), span, remediation.to_string());
                 }
+            }
+            if reason.contains(&format!("`{pat}`")) {
+                let (rule_id, remediation) = classify_command_rule(pat);
+                let span = candidates
+                    .first()
+                    .copied()
+                    .unwrap_or(pat.as_str())
+                    .to_string();
+                return (rule_id.to_string(), span, remediation.to_string());
             }
         }
 
@@ -421,6 +462,10 @@ impl LocalWireGuard {
                 if let Some(span) = find_case_insensitive_span(raw, pat) {
                     let (rule_id, remediation) = classify_path_rule(pat);
                     return (rule_id.to_string(), span, remediation.to_string());
+                }
+                if path_candidate_matches_pattern(raw, pat) {
+                    let (rule_id, remediation) = classify_path_rule(pat);
+                    return (rule_id.to_string(), pat.clone(), remediation.to_string());
                 }
             }
         }
@@ -453,10 +498,42 @@ impl LocalWireGuard {
             }
             Value::Object(map) => {
                 for (k, val) in map {
-                    if matches!(
-                        k.as_str(),
-                        "origin" | "mcp_method" | "mcp_name" | "traceparent" | "arguments"
-                    ) {
+                    if depth == 0 && k == "arguments" {
+                        continue;
+                    }
+                    check_self_protection_text(k)?;
+                    if depth == 0 && k == "_meta" {
+                        self.scan_params_meta_self_protection(val, depth.saturating_add(1))?;
+                    } else {
+                        self.scan_params_self_protection(val, depth.saturating_add(1))?;
+                    }
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn scan_params_meta_self_protection(
+        &self,
+        meta: &Value,
+        depth: usize,
+    ) -> Result<(), GuardError> {
+        if depth > 16 {
+            return Err(GuardError::PolicyDenied(
+                "parameter nesting depth exceeded".to_string(),
+            ));
+        }
+        match meta {
+            Value::Object(map) => {
+                for (k, val) in map {
+                    if depth == 1
+                        && matches!(
+                            k.as_str(),
+                            "origin" | "mcp_method" | "mcp_name" | "traceparent"
+                        )
+                        && val.is_string()
+                    {
                         continue;
                     }
                     check_self_protection_text(k)?;
@@ -464,7 +541,7 @@ impl LocalWireGuard {
                 }
                 Ok(())
             }
-            _ => Ok(()),
+            _ => self.scan_params_self_protection(meta, depth),
         }
     }
 
@@ -488,12 +565,6 @@ impl LocalWireGuard {
             }
             Value::Object(map) => {
                 for (k, val) in map {
-                    if matches!(
-                        k.as_str(),
-                        "origin" | "mcp_method" | "mcp_name" | "traceparent"
-                    ) {
-                        continue;
-                    }
                     check_self_protection_text(k)?;
                     self.scan_params_self_protection(val, depth.saturating_add(1))?;
                 }
@@ -539,99 +610,1173 @@ impl LocalWireGuard {
         Ok(())
     }
 
-    fn scan_json_leaves_with_signals(
+    fn scan_string_with_signals(
         &self,
-        value: &Value,
-        depth: usize,
+        raw: &str,
+        skip_path_patterns: bool,
+        scanned_bytes: &mut usize,
         has_re_tool: &mut bool,
         has_monaa_or_internal: &mut bool,
     ) -> Result<(), GuardError> {
-        if depth > 16 {
-            return Err(GuardError::PolicyDenied(
-                "argument nesting depth exceeded".to_string(),
-            ));
+        *scanned_bytes = scanned_bytes.saturating_add(raw.len());
+        if *scanned_bytes > MAX_WIRE_SCAN_STRING_BYTES {
+            return Err(GuardError::PolicyDenied(format!(
+                "argument scanned string budget exceeded (>{MAX_WIRE_SCAN_STRING_BYTES} bytes)"
+            )));
         }
-        match value {
-            Value::String(s) => {
-                let lower = s.to_ascii_lowercase();
-                if self_protect_check_raw(&lower, s, false)? {
-                    *has_monaa_or_internal = true;
-                }
-                if contains_re_tool_token(&lower) {
-                    *has_re_tool = true;
-                    if *has_monaa_or_internal {
-                        return Err(GuardError::PolicyDenied(
-                            "SelfProtectionBlock: reverse-engineering or MITM tool targeting MONAA asset is prohibited"
-                                .to_string(),
-                        ));
-                    }
-                }
-                self.check_patterns_only(s)?;
-                Ok(())
-            }
-            Value::Array(items) => {
-                for item in items {
-                    self.scan_json_leaves_with_signals(
-                        item,
-                        depth.saturating_add(1),
-                        has_re_tool,
-                        has_monaa_or_internal,
-                    )?;
-                }
-                Ok(())
-            }
-            Value::Object(map) => {
-                for (k, val) in map {
-                    if matches!(
-                        k.as_str(),
-                        "origin" | "mcp_method" | "mcp_name" | "traceparent"
-                    ) {
-                        continue;
-                    }
-                    check_self_protection_text(k)?;
-                    self.scan_json_leaves_with_signals(
-                        val,
-                        depth.saturating_add(1),
-                        has_re_tool,
-                        has_monaa_or_internal,
-                    )?;
-                }
-                Ok(())
-            }
-            _ => Ok(()),
+        let lower = to_ascii_lower_cow(raw);
+        if self_protect_check_raw(lower.as_ref(), raw, false)? {
+            *has_monaa_or_internal = true;
         }
+        if contains_re_tool_token(lower.as_ref()) {
+            *has_re_tool = true;
+            if *has_monaa_or_internal {
+                return Err(GuardError::PolicyDenied(
+                    "SelfProtectionBlock: reverse-engineering or MITM tool targeting MONAA asset is prohibited"
+                        .to_string(),
+                ));
+            }
+        }
+        self.check_patterns_only(raw, skip_path_patterns)
     }
 
-    fn check_patterns_only(&self, raw: &str) -> Result<(), GuardError> {
-        let raw_bytes = raw.as_bytes();
-        for pat in &self.policy.blocked_command_patterns {
-            if !pat.is_empty() && contains_ascii_ignore_case(raw_bytes, pat.as_bytes()) {
+    fn scan_json_leaves_with_signals(
+        &self,
+        root: &Value,
+        has_re_tool: &mut bool,
+        has_monaa_or_internal: &mut bool,
+    ) -> Result<(), GuardError> {
+        let mut stack: Vec<(&Value, usize, LeafClass)> = vec![(root, 0, LeafClass::Default)];
+        let mut visited_nodes: usize = 0;
+        let mut scanned_bytes: usize = 0;
+
+        while let Some((value, depth, leaf_class)) = stack.pop() {
+            if depth > MAX_WIRE_SCAN_DEPTH {
+                return Err(GuardError::PolicyDenied(
+                    "argument nesting depth exceeded".to_string(),
+                ));
+            }
+            visited_nodes = visited_nodes.saturating_add(1);
+            if visited_nodes > MAX_WIRE_SCAN_NODES {
                 return Err(GuardError::PolicyDenied(format!(
-                    "blocked dangerous command pattern `{pat}`"
+                    "argument JSON node limit exceeded (>{MAX_WIRE_SCAN_NODES} nodes)"
                 )));
+            }
+            match value {
+                Value::String(s) => {
+                    let skip_path_patterns = leaf_class == LeafClass::FileContent;
+                    self.scan_string_with_signals(
+                        s,
+                        skip_path_patterns,
+                        &mut scanned_bytes,
+                        has_re_tool,
+                        has_monaa_or_internal,
+                    )?;
+                }
+                Value::Array(items) => {
+                    for item in items.iter().rev() {
+                        stack.push((item, depth.saturating_add(1), leaf_class));
+                    }
+                }
+                Value::Object(map) => {
+                    for (k, val) in map {
+                        self.scan_string_with_signals(
+                            k,
+                            false,
+                            &mut scanned_bytes,
+                            has_re_tool,
+                            has_monaa_or_internal,
+                        )?;
+                        let child_class = if is_file_path_key(k) {
+                            LeafClass::FilePath
+                        } else if is_file_content_key(k) {
+                            LeafClass::FileContent
+                        } else {
+                            leaf_class
+                        };
+                        stack.push((val, depth.saturating_add(1), child_class));
+                    }
+                }
+                _ => {}
             }
         }
+        Ok(())
+    }
+
+    fn check_patterns_only(&self, raw: &str, skip_path_patterns: bool) -> Result<(), GuardError> {
+        self.inspect_shell_commands(raw)?;
+        if !skip_path_patterns {
+            self.check_secret_paths_two_tier(raw)?;
+        }
+        Ok(())
+    }
+
+    fn inspect_shell_commands(&self, raw: &str) -> Result<(), GuardError> {
+        let has_custom = self
+            .policy
+            .blocked_command_patterns
+            .iter()
+            .any(|p| !p.is_empty() && !is_default_command_pattern_ci(p));
+
+        // Fast zero-allocation path for plain single-segment strings with no shell metacharacters.
+        if !has_custom
+            && !raw.bytes().any(|b| {
+                matches!(
+                    b,
+                    b'|' | b';' | b'&' | b'\'' | b'"' | b'\\' | b'<' | b'>' | b'$' | b'=' | b'\n'
+                )
+            })
+        {
+            if let Some(first) = raw.split_ascii_whitespace().next() {
+                let tail = first.rsplit('/').next().unwrap_or(first);
+                if tail.eq_ignore_ascii_case("mkfs")
+                    || (tail.len() > 5 && tail.as_bytes()[..5].eq_ignore_ascii_case(b"mkfs."))
+                {
+                    return Err(GuardError::PolicyDenied(
+                        "blocked dangerous command pattern `mkfs`".to_string(),
+                    ));
+                }
+                if tail.eq_ignore_ascii_case("sudo") || tail.eq_ignore_ascii_case("doas") {
+                    return Err(GuardError::PolicyDenied(
+                        "blocked dangerous command pattern `sudo `".to_string(),
+                    ));
+                }
+                if is_monitored_shell_bin_ci(tail) {
+                    return self.inspect_shell_command_str(raw.trim(), &[], 0);
+                }
+            }
+            return Ok(());
+        }
+
+        let custom_cmds: Vec<&str> = if has_custom {
+            self.policy
+                .blocked_command_patterns
+                .iter()
+                .map(String::as_str)
+                .filter(|p| !p.is_empty() && !is_default_command_pattern_ci(p))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        // Check multi-line strings line by line cleanly (handles Content leaves and multi-line scripts).
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            self.inspect_shell_command_str(trimmed, &custom_cmds, 0)?;
+        }
+        Ok(())
+    }
+
+    fn inspect_shell_command_str(
+        &self,
+        raw: &str,
+        custom_cmds: &[&str],
+        depth: usize,
+    ) -> Result<(), GuardError> {
+        if depth > MAX_SHELL_WRAPPER_DEPTH {
+            return Err(GuardError::PolicyDenied(format!(
+                "blocked command wrapper nesting exceeding depth {MAX_SHELL_WRAPPER_DEPTH}"
+            )));
+        }
+
+        if !custom_cmds.is_empty() {
+            let collapsed_lower = collapse_ws_lower(raw);
+            for pat in custom_cmds {
+                let pat_norm = collapse_ws_lower(pat);
+                if !pat_norm.is_empty() && collapsed_lower.contains(&pat_norm) {
+                    return Err(GuardError::PolicyDenied(format!(
+                        "blocked dangerous command pattern `{pat}`"
+                    )));
+                }
+            }
+        }
+
+        let pipelines = split_shell_pipelines(raw)?;
+        for pipeline in pipelines {
+            let mut saw_decoder_stage = false;
+            for seg in pipeline {
+                let tokens = tokenize_shell_segment(&seg)?;
+                if tokens.is_empty() {
+                    continue;
+                }
+                if saw_decoder_stage && is_shell_or_interp_head(&tokens) {
+                    return Err(GuardError::PolicyDenied(
+                        "blocked encoded payload decoder piped into shell/interpreter".to_string(),
+                    ));
+                }
+                if is_decoder_stage(&tokens) {
+                    saw_decoder_stage = true;
+                }
+                self.inspect_command_tokens(&tokens, custom_cmds, depth)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn inspect_command_tokens(
+        &self,
+        tokens: &[ShellToken],
+        custom_cmds: &[&str],
+        depth: usize,
+    ) -> Result<(), GuardError> {
+        if depth > MAX_SHELL_WRAPPER_DEPTH {
+            return Err(GuardError::PolicyDenied(format!(
+                "blocked command wrapper nesting exceeding depth {MAX_SHELL_WRAPPER_DEPTH}"
+            )));
+        }
+        let mut idx = 0usize;
+        while idx < tokens.len() && !tokens[idx].had_quotes && is_env_assignment(&tokens[idx].text)
+        {
+            idx += 1;
+        }
+        if idx >= tokens.len() {
+            return Ok(());
+        }
+
+        let bin = command_basename_lower(&tokens[idx].text);
+        let args = &tokens[idx + 1..];
+
+        match bin.as_str() {
+            "rm" => {
+                if has_rm_recursive_and_force(args) {
+                    return Err(GuardError::PolicyDenied(
+                        "blocked dangerous command pattern `rm -rf`".to_string(),
+                    ));
+                }
+            }
+            "dd" => {
+                if args
+                    .iter()
+                    .any(|a| a.text.to_ascii_lowercase().starts_with("if="))
+                {
+                    return Err(GuardError::PolicyDenied(
+                        "blocked dangerous command pattern `dd if=`".to_string(),
+                    ));
+                }
+            }
+            b if b == "mkfs" || b.starts_with("mkfs.") => {
+                return Err(GuardError::PolicyDenied(
+                    "blocked dangerous command pattern `mkfs`".to_string(),
+                ));
+            }
+            "sudo" | "doas" => {
+                return Err(GuardError::PolicyDenied(
+                    "blocked dangerous command pattern `sudo `".to_string(),
+                ));
+            }
+            "find" => {
+                if args.iter().any(|a| a.text == "-delete") {
+                    return Err(GuardError::PolicyDenied(
+                        "blocked dangerous command pattern `find -delete`".to_string(),
+                    ));
+                }
+                let mut i = 0usize;
+                while i < args.len() {
+                    if matches!(
+                        args[i].text.as_str(),
+                        "-exec" | "-execdir" | "-ok" | "-okdir"
+                    ) {
+                        let start = i + 1;
+                        let mut end = start;
+                        while end < args.len() && args[end].text != ";" && args[end].text != "+" {
+                            end += 1;
+                        }
+                        if start < end {
+                            self.inspect_command_tokens(&args[start..end], custom_cmds, depth + 1)?;
+                        }
+                        i = end;
+                    }
+                    i += 1;
+                }
+            }
+            "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash" => {
+                let mut i = 0usize;
+                while i < args.len() {
+                    let flag = args[i].text.as_str();
+                    let is_c_flag = flag == "-c"
+                        || (flag.starts_with('-')
+                            && !flag.starts_with("--")
+                            && flag[1..].contains('c'));
+                    if is_c_flag {
+                        if let Some(script_tok) = args.get(i + 1) {
+                            self.inspect_shell_command_str(
+                                &script_tok.text,
+                                custom_cmds,
+                                depth + 1,
+                            )?;
+                            self.check_secret_paths_two_tier(&script_tok.text)?;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            "eval" => {
+                if !args.is_empty() {
+                    let joined: Vec<&str> = args.iter().map(|t| t.raw_unquoted.as_str()).collect();
+                    let script = joined.join(" ");
+                    self.inspect_shell_command_str(&script, custom_cmds, depth + 1)?;
+                    self.check_secret_paths_two_tier(&script)?;
+                }
+            }
+            "env" => {
+                let mut i = 0usize;
+                while i < args.len() {
+                    let s = args[i].text.as_str();
+                    if s == "--" {
+                        i += 1;
+                        break;
+                    }
+                    if matches!(s, "-u" | "--unset" | "-C" | "--chdir") {
+                        i += 2;
+                        continue;
+                    }
+                    if s == "-S" {
+                        if let Some(sub) = args.get(i + 1) {
+                            self.inspect_shell_command_str(&sub.text, custom_cmds, depth + 1)?;
+                        }
+                        i += 2;
+                        continue;
+                    }
+                    if s.starts_with('-') || (!args[i].had_quotes && is_env_assignment(s)) {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                if i < args.len() {
+                    self.inspect_command_tokens(&args[i..], custom_cmds, depth + 1)?;
+                }
+            }
+            "xargs" => {
+                let mut i = 0usize;
+                while i < args.len() {
+                    let s = args[i].text.as_str();
+                    if s == "--" {
+                        i += 1;
+                        break;
+                    }
+                    if matches!(
+                        s,
+                        "-I" | "-J"
+                            | "-L"
+                            | "-l"
+                            | "-n"
+                            | "-P"
+                            | "-s"
+                            | "-d"
+                            | "-a"
+                            | "-E"
+                            | "-R"
+                            | "-S"
+                    ) {
+                        i += 2;
+                        continue;
+                    }
+                    if s.starts_with('-') {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                if i < args.len() {
+                    self.inspect_command_tokens(&args[i..], custom_cmds, depth + 1)?;
+                }
+            }
+            "nice" => {
+                let mut i = 0usize;
+                while i < args.len() {
+                    let s = args[i].text.as_str();
+                    if s == "--" {
+                        i += 1;
+                        break;
+                    }
+                    if s == "-n" || s == "--adjustment" {
+                        i += 2;
+                        continue;
+                    }
+                    if s.starts_with('-') {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                if i < args.len() {
+                    self.inspect_command_tokens(&args[i..], custom_cmds, depth + 1)?;
+                }
+            }
+            "timeout" => {
+                let mut i = 0usize;
+                while i < args.len() {
+                    let s = args[i].text.as_str();
+                    if s == "--" {
+                        i += 1;
+                        break;
+                    }
+                    if matches!(s, "-s" | "--signal" | "-k" | "--kill-after") {
+                        i += 2;
+                        continue;
+                    }
+                    if s.starts_with('-') {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                // Skip duration operand cleanly.
+                if i < args.len() {
+                    i += 1;
+                }
+                if i < args.len() {
+                    self.inspect_command_tokens(&args[i..], custom_cmds, depth + 1)?;
+                }
+            }
+            _ => {}
+        }
+
+        // Unwrap inline `$(...)` command substitutions inside unquoted command tokens cleanly.
+        for tok in tokens {
+            if !tok.had_quotes {
+                if let Some(sub) = extract_command_substitution(&tok.raw_unquoted) {
+                    self.inspect_shell_command_str(sub, custom_cmds, depth + 1)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_secret_paths_two_tier(&self, raw: &str) -> Result<(), GuardError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+
+        // Fast Tier-1 lexical check on raw string (normalized without any syscalls).
+        self.tier1_check_path_string(trimmed)?;
+
+        // If whitespace is present, also split unquoted shell/whitespace tokens lazily and check Tier 1 + gated Tier 2.
+        if !trimmed.contains(char::is_whitespace) {
+            self.tier2_check_symlink_candidate(trimmed)?;
+        } else {
+            for tok in trimmed
+                .split(|c: char| {
+                    c.is_whitespace() || matches!(c, ';' | '|' | '&' | '<' | '>' | '(' | ')' | ',')
+                })
+                .filter(|s| !s.is_empty())
+            {
+                let unquoted = tok.trim_matches(['"', '\'', '`']);
+                if unquoted.is_empty() {
+                    continue;
+                }
+                self.tier1_check_path_string(unquoted)?;
+                self.tier2_check_symlink_candidate(unquoted)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn tier1_check_path_string(&self, candidate: &str) -> Result<(), GuardError> {
+        let norm_cow = normalize_lexical_cow(candidate);
+        let norm_lower_cow = to_ascii_lower_cow(norm_cow.as_ref());
+        let anchor_rest = split_anchor_remainder(norm_lower_cow.as_ref());
         for pat in &self.policy.blocked_path_patterns {
-            if !pat.is_empty() && contains_ascii_ignore_case(raw_bytes, pat.as_bytes()) {
+            if !pat.is_empty() {
+                let pat_lower = to_ascii_lower_cow(pat);
+                if normalized_path_matches_pattern(
+                    norm_lower_cow.as_ref(),
+                    anchor_rest,
+                    pat_lower.as_ref(),
+                ) {
+                    return Err(GuardError::PolicyDenied(format!(
+                        "blocked sensitive secret path pattern `{pat}`"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn tier2_check_symlink_candidate(&self, candidate: &str) -> Result<(), GuardError> {
+        if !looks_like_path_shape(candidate) {
+            return Ok(());
+        }
+        let Ok(first_meta) = fs::symlink_metadata(candidate) else {
+            return Ok(());
+        };
+
+        let mut current = PathBuf::from(candidate);
+        if !first_meta.file_type().is_symlink() {
+            // Only canonicalize non-symlink leaves when an ancestor segment is itself a symlink.
+            if candidate.contains('/') || candidate.contains('\\') {
+                let any_parent_sym = Path::new(candidate).ancestors().skip(1).any(|anc| {
+                    let s = anc.as_os_str();
+                    !s.is_empty()
+                        && s != "/"
+                        && fs::symlink_metadata(anc).is_ok_and(|m| m.file_type().is_symlink())
+                });
+                if any_parent_sym {
+                    if let Ok(canon) = fs::canonicalize(&current) {
+                        let canon_str = canon.to_string_lossy();
+                        self.tier1_check_path_string(&canon_str)?;
+                    }
+                }
+            }
+            return Ok(());
+        }
+
+        for hop in 0..=MAX_SYMLINK_HOPS {
+            let meta = match fs::symlink_metadata(&current) {
+                Ok(m) => m,
+                Err(_) => break,
+            };
+            if !meta.file_type().is_symlink() {
+                let target_str = current.to_string_lossy();
+                self.tier1_check_path_string(&target_str)?;
+                if let Ok(canon) = fs::canonicalize(&current) {
+                    let canon_str = canon.to_string_lossy();
+                    self.tier1_check_path_string(&canon_str)?;
+                }
+                return Ok(());
+            }
+            if hop == MAX_SYMLINK_HOPS {
                 return Err(GuardError::PolicyDenied(format!(
-                    "blocked sensitive secret path pattern `{pat}`"
+                    "blocked symlink resolution exceeding max {MAX_SYMLINK_HOPS} hops for `{candidate}`"
                 )));
             }
+            let link_target = match fs::read_link(&current) {
+                Ok(t) => t,
+                Err(_) => {
+                    return Err(GuardError::PolicyDenied(format!(
+                        "blocked unreadable symlink `{candidate}`"
+                    )));
+                }
+            };
+            let next_path = if link_target.is_relative() {
+                current
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."))
+                    .join(&link_target)
+            } else {
+                link_target
+            };
+            let next_norm = normalize_lexical_path_for_secrets(&next_path.to_string_lossy());
+            self.tier1_check_path_string(&next_norm)?;
+            current = PathBuf::from(next_norm);
         }
         Ok(())
     }
 }
 
-fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() {
-        return true;
+fn is_default_command_pattern_ci(pat: &str) -> bool {
+    pat.eq_ignore_ascii_case("rm -rf")
+        || pat.eq_ignore_ascii_case("rm -fr")
+        || pat.eq_ignore_ascii_case("sudo ")
+        || pat.eq_ignore_ascii_case("mkfs")
+        || pat.eq_ignore_ascii_case("dd if=")
+}
+
+fn is_monitored_shell_bin_ci(tail: &str) -> bool {
+    tail.eq_ignore_ascii_case("rm")
+        || tail.eq_ignore_ascii_case("dd")
+        || tail.eq_ignore_ascii_case("find")
+        || tail.eq_ignore_ascii_case("sh")
+        || tail.eq_ignore_ascii_case("bash")
+        || tail.eq_ignore_ascii_case("zsh")
+        || tail.eq_ignore_ascii_case("dash")
+        || tail.eq_ignore_ascii_case("ksh")
+        || tail.eq_ignore_ascii_case("ash")
+        || tail.eq_ignore_ascii_case("eval")
+        || tail.eq_ignore_ascii_case("env")
+        || tail.eq_ignore_ascii_case("xargs")
+        || tail.eq_ignore_ascii_case("nice")
+        || tail.eq_ignore_ascii_case("timeout")
+}
+
+fn to_ascii_lower_cow(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(s)
     }
-    if needle.len() > haystack.len() {
+}
+
+fn looks_already_lexically_clean(trimmed: &str) -> bool {
+    !trimmed.is_empty()
+        && !trimmed.contains('\\')
+        && !trimmed.contains("//")
+        && !trimmed.starts_with("./")
+        && !trimmed.ends_with("/.")
+        && !trimmed.contains("/./")
+        && !trimmed.contains("..")
+        && trimmed != "."
+        && trimmed != ".."
+        && !trimmed.ends_with('/')
+}
+
+fn normalize_lexical_cow(raw: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = raw.trim().trim_matches(['"', '\'', '`']);
+    if looks_already_lexically_clean(trimmed) {
+        std::borrow::Cow::Borrowed(trimmed)
+    } else {
+        std::borrow::Cow::Owned(normalize_lexical_path_for_secrets(trimmed))
+    }
+}
+
+fn looks_like_path_shape(raw: &str) -> bool {
+    if raw.is_empty() || raw.contains(char::is_whitespace) || looks_like_http_url(raw) {
         return false;
     }
-    haystack
-        .windows(needle.len())
-        .any(|w| w.eq_ignore_ascii_case(needle))
+    if raw.contains('/') || raw.contains('\\') || raw.starts_with('.') {
+        return true;
+    }
+    let bytes = raw.as_bytes();
+    // Windows drive (`C:...`) or filename with extension (`foo.txt`)
+    (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        || (raw.contains('.') && !raw.starts_with("http"))
+}
+
+fn normalize_lexical_path_for_secrets(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches(['"', '\'', '`']);
+    let replaced = trimmed.replace('\\', "/");
+    let rooted = replaced.starts_with('/');
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in replaced.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                let keep_anchor = segs.len() == 1
+                    && segs
+                        .first()
+                        .is_some_and(|first| *first == "~" || first.starts_with('$'));
+                if !keep_anchor {
+                    if segs.last().is_some_and(|prev| *prev != "..") {
+                        segs.pop();
+                    } else if !rooted {
+                        segs.push("..");
+                    }
+                }
+            }
+            other => segs.push(other),
+        }
+    }
+    if rooted {
+        format!("/{}", segs.join("/"))
+    } else {
+        segs.join("/")
+    }
+}
+
+fn env_segment_matches(seg_lower: &str) -> bool {
+    let bytes = seg_lower.as_bytes();
+    let mut idx = 0usize;
+    while idx + 4 <= bytes.len() {
+        if &bytes[idx..idx + 4] == b".env" {
+            let after = bytes.get(idx + 4).copied();
+            if matches!(after, None | Some(b'.' | b'-' | b'_' | b'0'..=b'9'))
+                || bytes[idx + 4..] == *b"rc"
+            {
+                return true;
+            }
+        }
+        idx += 1;
+    }
+    false
+}
+
+fn pem_segment_matches(seg_lower: &str) -> bool {
+    let bytes = seg_lower.as_bytes();
+    let mut idx = 0usize;
+    while idx + 4 <= bytes.len() {
+        if &bytes[idx..idx + 4] == b".pem" {
+            let after = bytes.get(idx + 4).copied();
+            if matches!(after, None | Some(b'.' | b'-' | b'_')) {
+                return true;
+            }
+        }
+        idx += 1;
+    }
+    false
+}
+
+fn segment_subpath_matches(norm_lower: &str, pat_lower: &str) -> bool {
+    let norm_pat = normalize_lexical_cow(pat_lower);
+    let pat = norm_pat.as_ref();
+    if pat.is_empty() {
+        return false;
+    }
+    if pat == ".env" {
+        return norm_lower.split('/').any(env_segment_matches);
+    }
+    if pat == ".pem" {
+        return norm_lower.split('/').any(pem_segment_matches);
+    }
+    if pat == "id_rsa" {
+        return norm_lower.split('/').any(|seg| seg.contains("id_rsa"));
+    }
+    if !pat.contains('/') {
+        return norm_lower.split('/').any(|seg| {
+            seg == pat
+                || (seg.len() > pat.len()
+                    && seg.starts_with(pat)
+                    && seg.as_bytes()[pat.len()] == b'.')
+                || (pat.starts_with('.') && seg.ends_with(pat))
+        });
+    }
+    let stripped_pat = pat.trim_start_matches('/');
+    has_segment_subpath(norm_lower, stripped_pat)
+}
+
+fn has_segment_subpath(haystack: &str, sub: &str) -> bool {
+    if haystack == sub {
+        return true;
+    }
+    if haystack.len() <= sub.len() {
+        return false;
+    }
+    for (idx, _) in haystack.match_indices(sub) {
+        let left_ok = idx == 0 || haystack.as_bytes()[idx - 1] == b'/';
+        let right_idx = idx + sub.len();
+        let right_ok = right_idx == haystack.len() || haystack.as_bytes()[right_idx] == b'/';
+        if left_ok && right_ok {
+            return true;
+        }
+    }
+    false
+}
+
+fn split_anchor_remainder(norm_lower: &str) -> Option<&str> {
+    let (first, rest) = norm_lower.split_once('/')?;
+    if first == "~" || first.starts_with('$') {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+fn normalized_path_matches_pattern(
+    norm_lower: &str,
+    anchor_rest: Option<&str>,
+    pat_lower: &str,
+) -> bool {
+    if segment_subpath_matches(norm_lower, pat_lower) {
+        return true;
+    }
+    if let Some(rest) = anchor_rest {
+        if segment_subpath_matches(rest, pat_lower)
+            || (pat_lower.starts_with('/')
+                && segment_subpath_matches(&format!("/{rest}"), pat_lower))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn path_candidate_matches_pattern(candidate: &str, pat: &str) -> bool {
+    let norm_lower = normalize_lexical_path_for_secrets(candidate).to_ascii_lowercase();
+    let anchor_rest = split_anchor_remainder(&norm_lower);
+    let pat_lower = pat.to_ascii_lowercase();
+    normalized_path_matches_pattern(&norm_lower, anchor_rest, &pat_lower)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeafClass {
+    Default,
+    FilePath,
+    FileContent,
+}
+
+fn is_file_path_key(key: &str) -> bool {
+    matches!(
+        key,
+        "file_path"
+            | "path"
+            | "notebook_path"
+            | "file"
+            | "files"
+            | "paths"
+            | "directory"
+            | "filePath"
+            | "target_file"
+    )
+}
+
+fn is_file_content_key(key: &str) -> bool {
+    matches!(
+        key,
+        "old_string" | "new_string" | "content" | "contents" | "body"
+    )
+}
+
+struct ShellToken {
+    raw_unquoted: String,
+    text: String,
+    had_quotes: bool,
+}
+
+fn collapse_ws_lower(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_ws = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_whitespace() {
+            if !prev_ws && !out.is_empty() {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            prev_ws = false;
+            out.push(ch.to_ascii_lowercase());
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn split_shell_pipelines(raw: &str) -> Result<Vec<Vec<String>>, GuardError> {
+    let mut pipelines: Vec<Vec<String>> = Vec::new();
+    let mut cur_pipe: Vec<String> = Vec::new();
+    let mut cur_seg = String::new();
+    let mut total_segs = 0usize;
+
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    let push_seg =
+        |pipe: &mut Vec<String>, seg: &mut String, count: &mut usize| -> Result<(), GuardError> {
+            let trimmed = seg.trim();
+            if !trimmed.is_empty() {
+                *count += 1;
+                if *count > MAX_SHELL_SEGMENTS {
+                    return Err(GuardError::PolicyDenied(format!(
+                        "command segment count exceeded limit ({MAX_SHELL_SEGMENTS})"
+                    )));
+                }
+                pipe.push(trimmed.to_string());
+            }
+            seg.clear();
+            Ok(())
+        };
+
+    while i < chars.len() {
+        let c = chars[i];
+        if in_single {
+            cur_seg.push(c);
+            if c == '\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            cur_seg.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        if escaped {
+            cur_seg.push(c);
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        match c {
+            '\\' => {
+                escaped = true;
+                cur_seg.push(c);
+            }
+            '\'' => {
+                // Treat apostrophe as quote only if a matching closing `'` exists ahead (avoids "it's" false positives).
+                if chars[i + 1..].contains(&'\'') {
+                    in_single = true;
+                }
+                cur_seg.push(c);
+            }
+            '"' => {
+                if chars[i + 1..].contains(&'"') {
+                    in_double = true;
+                }
+                cur_seg.push(c);
+            }
+            ';' | '\n' => {
+                push_seg(&mut cur_pipe, &mut cur_seg, &mut total_segs)?;
+                if !cur_pipe.is_empty() {
+                    pipelines.push(std::mem::take(&mut cur_pipe));
+                }
+            }
+            '|' => {
+                push_seg(&mut cur_pipe, &mut cur_seg, &mut total_segs)?;
+                if chars.get(i + 1) == Some(&'|') {
+                    if !cur_pipe.is_empty() {
+                        pipelines.push(std::mem::take(&mut cur_pipe));
+                    }
+                    i += 1;
+                }
+            }
+            '&' => {
+                if chars.get(i + 1) == Some(&'&') {
+                    push_seg(&mut cur_pipe, &mut cur_seg, &mut total_segs)?;
+                    if !cur_pipe.is_empty() {
+                        pipelines.push(std::mem::take(&mut cur_pipe));
+                    }
+                    i += 1;
+                } else {
+                    cur_seg.push(c);
+                }
+            }
+            _ => cur_seg.push(c),
+        }
+        i += 1;
+    }
+
+    push_seg(&mut cur_pipe, &mut cur_seg, &mut total_segs)?;
+    if !cur_pipe.is_empty() {
+        pipelines.push(cur_pipe);
+    }
+    Ok(pipelines)
+}
+
+fn tokenize_shell_segment(seg: &str) -> Result<Vec<ShellToken>, GuardError> {
+    let mut tokens = Vec::new();
+    let mut raw_buf = String::new();
+    let mut text_buf = String::new();
+    let mut had_quotes = false;
+    let mut in_token = false;
+
+    let chars: Vec<char> = seg.chars().collect();
+    let mut i = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    let flush_tok = |tokens: &mut Vec<ShellToken>,
+                     raw_buf: &mut String,
+                     text_buf: &mut String,
+                     had_quotes: &mut bool,
+                     in_token: &mut bool|
+     -> Result<(), GuardError> {
+        if *in_token {
+            if tokens.len() >= MAX_SHELL_TOKENS {
+                return Err(GuardError::PolicyDenied(format!(
+                    "command token count exceeded limit ({MAX_SHELL_TOKENS})"
+                )));
+            }
+            tokens.push(ShellToken {
+                raw_unquoted: std::mem::take(raw_buf),
+                text: std::mem::take(text_buf),
+                had_quotes: *had_quotes,
+            });
+            *had_quotes = false;
+            *in_token = false;
+        }
+        Ok(())
+    };
+
+    while i < chars.len() {
+        let c = chars[i];
+        if in_single {
+            if c == '\'' {
+                in_single = false;
+            } else {
+                raw_buf.push(c);
+                text_buf.push(c);
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if escaped {
+                raw_buf.push(c);
+                text_buf.push(c);
+                escaped = false;
+            } else if c == '\\' && matches!(chars.get(i + 1), Some('"' | '\\' | '$' | '`')) {
+                raw_buf.push(c);
+                escaped = true;
+            } else if c == '"' {
+                in_double = false;
+            } else {
+                raw_buf.push(c);
+                text_buf.push(c);
+            }
+            i += 1;
+            continue;
+        }
+        if escaped {
+            raw_buf.push(c);
+            text_buf.push(c);
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if c == '\\' {
+            in_token = true;
+            raw_buf.push(c);
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if c == '\'' && chars[i + 1..].contains(&'\'') {
+            in_token = true;
+            had_quotes = true;
+            in_single = true;
+            i += 1;
+            continue;
+        }
+        if c == '"' && chars[i + 1..].contains(&'"') {
+            in_token = true;
+            had_quotes = true;
+            in_double = true;
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_whitespace() || matches!(c, '<' | '>') {
+            flush_tok(
+                &mut tokens,
+                &mut raw_buf,
+                &mut text_buf,
+                &mut had_quotes,
+                &mut in_token,
+            )?;
+            i += 1;
+            continue;
+        }
+        in_token = true;
+        raw_buf.push(c);
+        text_buf.push(c);
+        i += 1;
+    }
+
+    flush_tok(
+        &mut tokens,
+        &mut raw_buf,
+        &mut text_buf,
+        &mut had_quotes,
+        &mut in_token,
+    )?;
+    Ok(tokens)
+}
+
+fn command_basename_lower(raw_bin: &str) -> String {
+    let norm = raw_bin.replace('\\', "/");
+    norm.rsplit('/')
+        .next()
+        .unwrap_or(raw_bin)
+        .to_ascii_lowercase()
+}
+
+fn is_env_assignment(tok: &str) -> bool {
+    let Some((k, _)) = tok.split_once('=') else {
+        return false;
+    };
+    !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn has_rm_recursive_and_force(args: &[ShellToken]) -> bool {
+    let mut has_r = false;
+    let mut has_f = false;
+    for arg in args {
+        let s = arg.text.as_str();
+        if s == "--" {
+            break;
+        }
+        if s == "--recursive" {
+            has_r = true;
+            continue;
+        }
+        if s == "--force" {
+            has_f = true;
+            continue;
+        }
+        if s.starts_with('-') && !s.starts_with("--") && s.len() > 1 {
+            for b in s[1..].bytes() {
+                if matches!(b, b'r' | b'R') {
+                    has_r = true;
+                } else if b == b'f' {
+                    has_f = true;
+                }
+            }
+        }
+    }
+    has_r && has_f
+}
+
+fn is_decoder_stage(tokens: &[ShellToken]) -> bool {
+    let Some(first) = tokens.first() else {
+        return false;
+    };
+    let bin = command_basename_lower(&first.text);
+    let args = &tokens[1..];
+    match bin.as_str() {
+        "base64" => args
+            .iter()
+            .any(|a| matches!(a.text.as_str(), "-d" | "-D" | "--decode")),
+        "xxd" => args.iter().any(|a| a.text == "-r"),
+        "openssl" => args.iter().any(|a| a.text == "enc") && args.iter().any(|a| a.text == "-d"),
+        "uudecode" => true,
+        _ => false,
+    }
+}
+
+fn is_shell_or_interp_head(tokens: &[ShellToken]) -> bool {
+    let Some(first) = tokens.first() else {
+        return false;
+    };
+    matches!(
+        command_basename_lower(&first.text).as_str(),
+        "sh" | "bash"
+            | "zsh"
+            | "dash"
+            | "ksh"
+            | "ash"
+            | "eval"
+            | "source"
+            | "."
+            | "python"
+            | "python2"
+            | "python3"
+            | "perl"
+            | "ruby"
+            | "node"
+    )
+}
+
+fn extract_command_substitution(raw: &str) -> Option<&str> {
+    let start = raw.find("$(")?;
+    let rest = &raw[start + 2..];
+    let end = rest.rfind(')')?;
+    Some(&rest[..end])
+}
+
+fn find_cmd_pattern_offset(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    if needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| {
+        w.iter().zip(needle.iter()).all(|(&h, &n)| {
+            if n == b' ' {
+                h == b' ' || h == b'\t'
+            } else {
+                h.eq_ignore_ascii_case(&n)
+            }
+        })
+    })
 }
 
 const SELF_PROTECTED_IDENTIFIERS: &[&str] = &[

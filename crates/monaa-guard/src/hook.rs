@@ -2,7 +2,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use crate::compactor::{
     compact_text_with_metrics, default_savings_path, record_local_savings, CompactionMetrics,
@@ -11,55 +11,6 @@ use crate::error::GuardError;
 use crate::mcp::{is_terse_mode_str, is_terse_output_mode_enabled, TERSE_OUTPUT_HINT};
 use crate::now_epoch_ms;
 use crate::policy::{GuardPolicy, LocalWireGuard};
-
-const PRE_TOOL_STR_KEYS: &[&str] = &[
-    "command",
-    "cmd",
-    "file_path",
-    "path",
-    "filePath",
-    "notebook_path",
-    "target_file",
-];
-
-fn insert_non_empty_str(out: &mut Map<String, Value>, key: &str, val: Option<&Value>) {
-    if let Some(s) = val.and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        let mut unique_key = key.to_string();
-        let mut idx = 1usize;
-        while out.contains_key(&unique_key) {
-            unique_key = format!("{key}_{idx}");
-            idx = idx.saturating_add(1);
-        }
-        out.insert(unique_key, Value::String(s.to_string()));
-    }
-}
-
-fn collect_pre_tool_check_args(input: &Value) -> Map<String, Value> {
-    let mut check_args = Map::new();
-    let Some(tool_input) = input.get("tool_input").and_then(Value::as_object) else {
-        return check_args;
-    };
-
-    for &key in PRE_TOOL_STR_KEYS {
-        insert_non_empty_str(&mut check_args, key, tool_input.get(key));
-    }
-
-    for array_key in ["edits", "paths"] {
-        if let Some(items) = tool_input.get(array_key).and_then(Value::as_array) {
-            for item in items {
-                if let Some(s) = item.as_str() {
-                    insert_non_empty_str(&mut check_args, "path", Some(&Value::String(s.into())));
-                } else if let Some(obj) = item.as_object() {
-                    for &key in PRE_TOOL_STR_KEYS {
-                        insert_non_empty_str(&mut check_args, key, obj.get(key));
-                    }
-                }
-            }
-        }
-    }
-
-    check_args
-}
 
 /// Resolves `monaa-guard.toml` from `--config`, hook `cwd`, or current directory, defaulting cleanly when absent.
 pub fn resolve_hook_policy(
@@ -88,15 +39,21 @@ pub fn evaluate_pre_tool_json(
     wire_guard: &mut LocalWireGuard,
     now_ms: u64,
 ) -> Result<(), GuardError> {
+    if !input.is_object() {
+        return Err(GuardError::Schema(
+            "PreToolUse hook payload must be a JSON object".to_string(),
+        ));
+    }
     let tool_name = input
         .get("tool_name")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("unknown");
-    let check_args = Value::Object(collect_pre_tool_check_args(input));
-    wire_guard.evaluate_local_wire(now_ms, tool_name, &check_args, false)?;
-    Ok(())
+    let tool_input = input.get("tool_input").ok_or_else(|| {
+        GuardError::Schema("PreToolUse hook payload missing `tool_input`".to_string())
+    })?;
+    wire_guard.evaluate_hook_tool_input(now_ms, tool_name, tool_input)
 }
 
 /// Evaluates raw `pre-tool` stdin JSON, returning `Err((exit_code, reason))` on block (`exit_code = 2`).
@@ -106,7 +63,10 @@ pub fn process_pre_tool_stdin(
 ) -> Result<(), (u8, String)> {
     let trimmed = stdin_raw.trim();
     if trimmed.is_empty() {
-        return Ok(());
+        return Err((
+            2,
+            "[monaa-guard hook pre-tool] BLOCKED: empty hook JSON payload on stdin".to_string(),
+        ));
     }
     let input: Value = serde_json::from_str(trimmed).map_err(|e| {
         (

@@ -127,7 +127,7 @@ try {
     Write-Host '[monaa-guard] Ready (100% BYOK · Unlimited free local compactor active):'
     Write-Host '  1. Benchmark wire shield: monaa-guard doctor'
     Write-Host '  2. View compacted tokens: monaa-guard savings'
-    Write-Host '  3. Start 7-day 17.8x cloud trial + MONAA Native AI Model Day-1 priority:'
+    Write-Host '  3. Start 7-day M-PrefixLock Cloud KV-Prefix alignment trial (17.8x billing ratio ref) + MONAA Native AI Model Day-1 priority:'
     Write-Host '       monaa-guard trial <you@company.com> --github <github_id>'
 } finally {
     Remove-Item -Path $TmpDir -Recurse -Force -ErrorAction SilentlyContinue

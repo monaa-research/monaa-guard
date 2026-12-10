@@ -289,7 +289,7 @@ fn rlvr_output_quality_gate_verifies_all_seven_tools() -> DynResult<()> {
             output_schemas.insert(name.to_string(), os.clone());
         }
     }
-    assert_eq!(output_schemas.len(), 8);
+    assert_eq!(output_schemas.len(), 9);
 
     let mut scores: Vec<OutputQualityScore> = Vec::with_capacity(7);
 

@@ -1,0 +1,6 @@
+*
+!.gitignore
+!SPEC.md
+!state.schema.json
+!state.seed.json
+!claims-allowlist.txt

@@ -1,0 +1,16 @@
+{
+  "schema": "rlvr-state-v1",
+  "cycle_id": "",
+  "task_id": "",
+  "phase": "REASON",
+  "iteration": 0,
+  "risk_score": 0,
+  "risk_band": "low",
+  "declared_scope": [],
+  "gate0_sha256": {},
+  "baseline": {},
+  "gates": {},
+  "learn_digest_history": [],
+  "escalations": [],
+  "stop_conditions_triggered": []
+}

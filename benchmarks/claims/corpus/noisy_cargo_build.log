@@ -1,0 +1,214 @@
+[1;32m   Compiling[0m dep_mod_0 v0.3.0[1;32m   Compiling[0m dep_mod_0 v0.3.0 (0.0s)
+[1;32m   Compiling[0m dep_mod_1 v0.3.1[1;32m   Compiling[0m dep_mod_1 v0.3.1 (0.1s)
+[1;32m   Compiling[0m dep_mod_2 v0.3.2[1;32m   Compiling[0m dep_mod_2 v0.3.2 (0.2s)
+[1;32m   Compiling[0m dep_mod_3 v0.3.3[1;32m   Compiling[0m dep_mod_3 v0.3.3 (0.3s)
+[1;32m   Compiling[0m dep_mod_4 v0.3.4[1;32m   Compiling[0m dep_mod_4 v0.3.4 (0.4s)
+[1;32m   Compiling[0m dep_mod_5 v0.3.5[1;32m   Compiling[0m dep_mod_5 v0.3.5 (0.5s)
+[1;32m   Compiling[0m dep_mod_6 v0.3.6[1;32m   Compiling[0m dep_mod_6 v0.3.6 (0.6s)
+[1;32m   Compiling[0m dep_mod_7 v0.3.7[1;32m   Compiling[0m dep_mod_7 v0.3.7 (0.7s)
+[1;32m   Compiling[0m dep_mod_8 v0.3.8[1;32m   Compiling[0m dep_mod_8 v0.3.8 (0.8s)
+[1;32m   Compiling[0m dep_mod_9 v0.3.9[1;32m   Compiling[0m dep_mod_9 v0.3.9 (0.0s)
+[1;32m   Compiling[0m dep_mod_10 v0.3.0[1;32m   Compiling[0m dep_mod_10 v0.3.0 (0.1s)
+[1;32m   Compiling[0m dep_mod_11 v0.3.1[1;32m   Compiling[0m dep_mod_11 v0.3.1 (0.2s)
+[1;32m   Compiling[0m dep_mod_12 v0.3.2[1;32m   Compiling[0m dep_mod_12 v0.3.2 (0.3s)
+[1;32m   Compiling[0m dep_mod_13 v0.3.3[1;32m   Compiling[0m dep_mod_13 v0.3.3 (0.4s)
+[1;32m   Compiling[0m dep_mod_14 v0.3.4[1;32m   Compiling[0m dep_mod_14 v0.3.4 (0.5s)
+[1;32m   Compiling[0m dep_mod_15 v0.3.5[1;32m   Compiling[0m dep_mod_15 v0.3.5 (0.6s)
+[1;32m   Compiling[0m dep_mod_16 v0.3.6[1;32m   Compiling[0m dep_mod_16 v0.3.6 (0.7s)
+[1;32m   Compiling[0m dep_mod_17 v0.3.7[1;32m   Compiling[0m dep_mod_17 v0.3.7 (0.8s)
+[1;32m   Compiling[0m dep_mod_18 v0.3.8[1;32m   Compiling[0m dep_mod_18 v0.3.8 (0.0s)
+[1;32m   Compiling[0m dep_mod_19 v0.3.9[1;32m   Compiling[0m dep_mod_19 v0.3.9 (0.1s)
+[1;32m   Compiling[0m dep_mod_20 v0.3.0[1;32m   Compiling[0m dep_mod_20 v0.3.0 (0.2s)
+[1;32m   Compiling[0m dep_mod_21 v0.3.1[1;32m   Compiling[0m dep_mod_21 v0.3.1 (0.3s)
+[1;32m   Compiling[0m dep_mod_22 v0.3.2[1;32m   Compiling[0m dep_mod_22 v0.3.2 (0.4s)
+[1;32m   Compiling[0m dep_mod_23 v0.3.3[1;32m   Compiling[0m dep_mod_23 v0.3.3 (0.5s)
+[1;32m   Compiling[0m dep_mod_24 v0.3.4[1;32m   Compiling[0m dep_mod_24 v0.3.4 (0.6s)
+[1;32m   Compiling[0m dep_mod_25 v0.3.5[1;32m   Compiling[0m dep_mod_25 v0.3.5 (0.7s)
+[1;32m   Compiling[0m dep_mod_26 v0.3.6[1;32m   Compiling[0m dep_mod_26 v0.3.6 (0.8s)
+[1;32m   Compiling[0m dep_mod_27 v0.3.7[1;32m   Compiling[0m dep_mod_27 v0.3.7 (0.0s)
+[1;32m   Compiling[0m dep_mod_28 v0.3.8[1;32m   Compiling[0m dep_mod_28 v0.3.8 (0.1s)
+[1;32m   Compiling[0m dep_mod_29 v0.3.9[1;32m   Compiling[0m dep_mod_29 v0.3.9 (0.2s)
+[1;32m   Compiling[0m dep_mod_30 v0.3.0[1;32m   Compiling[0m dep_mod_30 v0.3.0 (0.3s)
+[1;32m   Compiling[0m dep_mod_31 v0.3.1[1;32m   Compiling[0m dep_mod_31 v0.3.1 (0.4s)
+[1;32m   Compiling[0m dep_mod_32 v0.3.2[1;32m   Compiling[0m dep_mod_32 v0.3.2 (0.5s)
+[1;32m   Compiling[0m dep_mod_33 v0.3.3[1;32m   Compiling[0m dep_mod_33 v0.3.3 (0.6s)
+[1;32m   Compiling[0m dep_mod_34 v0.3.4[1;32m   Compiling[0m dep_mod_34 v0.3.4 (0.7s)
+[1;32m   Compiling[0m dep_mod_35 v0.3.5[1;32m   Compiling[0m dep_mod_35 v0.3.5 (0.8s)
+[1;32m   Compiling[0m dep_mod_36 v0.3.6[1;32m   Compiling[0m dep_mod_36 v0.3.6 (0.0s)
+[1;32m   Compiling[0m dep_mod_37 v0.3.7[1;32m   Compiling[0m dep_mod_37 v0.3.7 (0.1s)
+[1;32m   Compiling[0m dep_mod_38 v0.3.8[1;32m   Compiling[0m dep_mod_38 v0.3.8 (0.2s)
+[1;32m   Compiling[0m dep_mod_39 v0.3.9[1;32m   Compiling[0m dep_mod_39 v0.3.9 (0.3s)
+[1;32m   Compiling[0m dep_mod_40 v0.3.0[1;32m   Compiling[0m dep_mod_40 v0.3.0 (0.4s)
+[1;32m   Compiling[0m dep_mod_41 v0.3.1[1;32m   Compiling[0m dep_mod_41 v0.3.1 (0.5s)
+[1;32m   Compiling[0m dep_mod_42 v0.3.2[1;32m   Compiling[0m dep_mod_42 v0.3.2 (0.6s)
+[1;32m   Compiling[0m dep_mod_43 v0.3.3[1;32m   Compiling[0m dep_mod_43 v0.3.3 (0.7s)
+[1;32m   Compiling[0m dep_mod_44 v0.3.4[1;32m   Compiling[0m dep_mod_44 v0.3.4 (0.8s)
+[1;32m   Compiling[0m dep_mod_45 v0.3.5[1;32m   Compiling[0m dep_mod_45 v0.3.5 (0.0s)
+[1;32m   Compiling[0m dep_mod_46 v0.3.6[1;32m   Compiling[0m dep_mod_46 v0.3.6 (0.1s)
+[1;32m   Compiling[0m dep_mod_47 v0.3.7[1;32m   Compiling[0m dep_mod_47 v0.3.7 (0.2s)
+[1;32m   Compiling[0m dep_mod_48 v0.3.8[1;32m   Compiling[0m dep_mod_48 v0.3.8 (0.3s)
+[1;32m   Compiling[0m dep_mod_49 v0.3.9[1;32m   Compiling[0m dep_mod_49 v0.3.9 (0.4s)
+[1;32m   Compiling[0m dep_mod_50 v0.3.0[1;32m   Compiling[0m dep_mod_50 v0.3.0 (0.5s)
+[1;32m   Compiling[0m dep_mod_51 v0.3.1[1;32m   Compiling[0m dep_mod_51 v0.3.1 (0.6s)
+[1;32m   Compiling[0m dep_mod_52 v0.3.2[1;32m   Compiling[0m dep_mod_52 v0.3.2 (0.7s)
+[1;32m   Compiling[0m dep_mod_53 v0.3.3[1;32m   Compiling[0m dep_mod_53 v0.3.3 (0.8s)
+[1;32m   Compiling[0m dep_mod_54 v0.3.4[1;32m   Compiling[0m dep_mod_54 v0.3.4 (0.0s)
+[1;32m   Compiling[0m dep_mod_55 v0.3.5[1;32m   Compiling[0m dep_mod_55 v0.3.5 (0.1s)
+[1;32m   Compiling[0m dep_mod_56 v0.3.6[1;32m   Compiling[0m dep_mod_56 v0.3.6 (0.2s)
+[1;32m   Compiling[0m dep_mod_57 v0.3.7[1;32m   Compiling[0m dep_mod_57 v0.3.7 (0.3s)
+[1;32m   Compiling[0m dep_mod_58 v0.3.8[1;32m   Compiling[0m dep_mod_58 v0.3.8 (0.4s)
+[1;32m   Compiling[0m dep_mod_59 v0.3.9[1;32m   Compiling[0m dep_mod_59 v0.3.9 (0.5s)
+[1;32m   Compiling[0m dep_mod_60 v0.3.0[1;32m   Compiling[0m dep_mod_60 v0.3.0 (0.6s)
+[1;32m   Compiling[0m dep_mod_61 v0.3.1[1;32m   Compiling[0m dep_mod_61 v0.3.1 (0.7s)
+[1;32m   Compiling[0m dep_mod_62 v0.3.2[1;32m   Compiling[0m dep_mod_62 v0.3.2 (0.8s)
+[1;32m   Compiling[0m dep_mod_63 v0.3.3[1;32m   Compiling[0m dep_mod_63 v0.3.3 (0.0s)
+[1;32m   Compiling[0m dep_mod_64 v0.3.4[1;32m   Compiling[0m dep_mod_64 v0.3.4 (0.1s)
+[1;32m   Compiling[0m dep_mod_65 v0.3.5[1;32m   Compiling[0m dep_mod_65 v0.3.5 (0.2s)
+[1;32m   Compiling[0m dep_mod_66 v0.3.6[1;32m   Compiling[0m dep_mod_66 v0.3.6 (0.3s)
+[1;32m   Compiling[0m dep_mod_67 v0.3.7[1;32m   Compiling[0m dep_mod_67 v0.3.7 (0.4s)
+[1;32m   Compiling[0m dep_mod_68 v0.3.8[1;32m   Compiling[0m dep_mod_68 v0.3.8 (0.5s)
+[1;32m   Compiling[0m dep_mod_69 v0.3.9[1;32m   Compiling[0m dep_mod_69 v0.3.9 (0.6s)
+[1;32m   Compiling[0m dep_mod_70 v0.3.0[1;32m   Compiling[0m dep_mod_70 v0.3.0 (0.7s)
+[1;32m   Compiling[0m dep_mod_71 v0.3.1[1;32m   Compiling[0m dep_mod_71 v0.3.1 (0.8s)
+[1;32m   Compiling[0m dep_mod_72 v0.3.2[1;32m   Compiling[0m dep_mod_72 v0.3.2 (0.0s)
+[1;32m   Compiling[0m dep_mod_73 v0.3.3[1;32m   Compiling[0m dep_mod_73 v0.3.3 (0.1s)
+[1;32m   Compiling[0m dep_mod_74 v0.3.4[1;32m   Compiling[0m dep_mod_74 v0.3.4 (0.2s)
+[1;32m   Compiling[0m dep_mod_75 v0.3.5[1;32m   Compiling[0m dep_mod_75 v0.3.5 (0.3s)
+[1;32m   Compiling[0m dep_mod_76 v0.3.6[1;32m   Compiling[0m dep_mod_76 v0.3.6 (0.4s)
+[1;32m   Compiling[0m dep_mod_77 v0.3.7[1;32m   Compiling[0m dep_mod_77 v0.3.7 (0.5s)
+[1;32m   Compiling[0m dep_mod_78 v0.3.8[1;32m   Compiling[0m dep_mod_78 v0.3.8 (0.6s)
+[1;32m   Compiling[0m dep_mod_79 v0.3.9[1;32m   Compiling[0m dep_mod_79 v0.3.9 (0.7s)
+[1;32m   Compiling[0m dep_mod_80 v0.3.0[1;32m   Compiling[0m dep_mod_80 v0.3.0 (0.8s)
+[1;32m   Compiling[0m dep_mod_81 v0.3.1[1;32m   Compiling[0m dep_mod_81 v0.3.1 (0.0s)
+[1;32m   Compiling[0m dep_mod_82 v0.3.2[1;32m   Compiling[0m dep_mod_82 v0.3.2 (0.1s)
+[1;32m   Compiling[0m dep_mod_83 v0.3.3[1;32m   Compiling[0m dep_mod_83 v0.3.3 (0.2s)
+[1;32m   Compiling[0m dep_mod_84 v0.3.4[1;32m   Compiling[0m dep_mod_84 v0.3.4 (0.3s)
+[1;32m   Compiling[0m dep_mod_85 v0.3.5[1;32m   Compiling[0m dep_mod_85 v0.3.5 (0.4s)
+[1;32m   Compiling[0m dep_mod_86 v0.3.6[1;32m   Compiling[0m dep_mod_86 v0.3.6 (0.5s)
+[1;32m   Compiling[0m dep_mod_87 v0.3.7[1;32m   Compiling[0m dep_mod_87 v0.3.7 (0.6s)
+[1;32m   Compiling[0m dep_mod_88 v0.3.8[1;32m   Compiling[0m dep_mod_88 v0.3.8 (0.7s)
+[1;32m   Compiling[0m dep_mod_89 v0.3.9[1;32m   Compiling[0m dep_mod_89 v0.3.9 (0.8s)
+[1;32m   Compiling[0m dep_mod_90 v0.3.0[1;32m   Compiling[0m dep_mod_90 v0.3.0 (0.0s)
+[1;32m   Compiling[0m dep_mod_91 v0.3.1[1;32m   Compiling[0m dep_mod_91 v0.3.1 (0.1s)
+[1;32m   Compiling[0m dep_mod_92 v0.3.2[1;32m   Compiling[0m dep_mod_92 v0.3.2 (0.2s)
+[1;32m   Compiling[0m dep_mod_93 v0.3.3[1;32m   Compiling[0m dep_mod_93 v0.3.3 (0.3s)
+[1;32m   Compiling[0m dep_mod_94 v0.3.4[1;32m   Compiling[0m dep_mod_94 v0.3.4 (0.4s)
+[1;32m   Compiling[0m dep_mod_95 v0.3.5[1;32m   Compiling[0m dep_mod_95 v0.3.5 (0.5s)
+[1;32m   Compiling[0m dep_mod_96 v0.3.6[1;32m   Compiling[0m dep_mod_96 v0.3.6 (0.6s)
+[1;32m   Compiling[0m dep_mod_97 v0.3.7[1;32m   Compiling[0m dep_mod_97 v0.3.7 (0.7s)
+[1;32m   Compiling[0m dep_mod_98 v0.3.8[1;32m   Compiling[0m dep_mod_98 v0.3.8 (0.8s)
+[1;32m   Compiling[0m dep_mod_99 v0.3.9[1;32m   Compiling[0m dep_mod_99 v0.3.9 (0.0s)
+[1;32m   Compiling[0m dep_mod_100 v0.3.0[1;32m   Compiling[0m dep_mod_100 v0.3.0 (0.1s)
+[1;32m   Compiling[0m dep_mod_101 v0.3.1[1;32m   Compiling[0m dep_mod_101 v0.3.1 (0.2s)
+[1;32m   Compiling[0m dep_mod_102 v0.3.2[1;32m   Compiling[0m dep_mod_102 v0.3.2 (0.3s)
+[1;32m   Compiling[0m dep_mod_103 v0.3.3[1;32m   Compiling[0m dep_mod_103 v0.3.3 (0.4s)
+[1;32m   Compiling[0m dep_mod_104 v0.3.4[1;32m   Compiling[0m dep_mod_104 v0.3.4 (0.5s)
+[1;32m   Compiling[0m dep_mod_105 v0.3.5[1;32m   Compiling[0m dep_mod_105 v0.3.5 (0.6s)
+[1;32m   Compiling[0m dep_mod_106 v0.3.6[1;32m   Compiling[0m dep_mod_106 v0.3.6 (0.7s)
+[1;32m   Compiling[0m dep_mod_107 v0.3.7[1;32m   Compiling[0m dep_mod_107 v0.3.7 (0.8s)
+[1;32m   Compiling[0m dep_mod_108 v0.3.8[1;32m   Compiling[0m dep_mod_108 v0.3.8 (0.0s)
+[1;32m   Compiling[0m dep_mod_109 v0.3.9[1;32m   Compiling[0m dep_mod_109 v0.3.9 (0.1s)
+[1;32m   Compiling[0m dep_mod_110 v0.3.0[1;32m   Compiling[0m dep_mod_110 v0.3.0 (0.2s)
+[1;32m   Compiling[0m dep_mod_111 v0.3.1[1;32m   Compiling[0m dep_mod_111 v0.3.1 (0.3s)
+[1;32m   Compiling[0m dep_mod_112 v0.3.2[1;32m   Compiling[0m dep_mod_112 v0.3.2 (0.4s)
+[1;32m   Compiling[0m dep_mod_113 v0.3.3[1;32m   Compiling[0m dep_mod_113 v0.3.3 (0.5s)
+[1;32m   Compiling[0m dep_mod_114 v0.3.4[1;32m   Compiling[0m dep_mod_114 v0.3.4 (0.6s)
+[1;32m   Compiling[0m dep_mod_115 v0.3.5[1;32m   Compiling[0m dep_mod_115 v0.3.5 (0.7s)
+[1;32m   Compiling[0m dep_mod_116 v0.3.6[1;32m   Compiling[0m dep_mod_116 v0.3.6 (0.8s)
+[1;32m   Compiling[0m dep_mod_117 v0.3.7[1;32m   Compiling[0m dep_mod_117 v0.3.7 (0.0s)
+[1;32m   Compiling[0m dep_mod_118 v0.3.8[1;32m   Compiling[0m dep_mod_118 v0.3.8 (0.1s)
+[1;32m   Compiling[0m dep_mod_119 v0.3.9[1;32m   Compiling[0m dep_mod_119 v0.3.9 (0.2s)
+test synthetic_suite::case_000 ... ok
+test synthetic_suite::case_001 ... ok
+test synthetic_suite::case_002 ... ok
+test synthetic_suite::case_003 ... ok
+test synthetic_suite::case_004 ... ok
+test synthetic_suite::case_005 ... ok
+test synthetic_suite::case_006 ... ok
+test synthetic_suite::case_007 ... ok
+test synthetic_suite::case_008 ... ok
+test synthetic_suite::case_009 ... ok
+test synthetic_suite::case_010 ... ok
+test synthetic_suite::case_011 ... ok
+test synthetic_suite::case_012 ... ok
+test synthetic_suite::case_013 ... ok
+test synthetic_suite::case_014 ... ok
+test synthetic_suite::case_015 ... ok
+test synthetic_suite::case_016 ... ok
+test synthetic_suite::case_017 ... ok
+test synthetic_suite::case_018 ... ok
+test synthetic_suite::case_019 ... ok
+test synthetic_suite::case_020 ... ok
+test synthetic_suite::case_021 ... ok
+test synthetic_suite::case_022 ... ok
+test synthetic_suite::case_023 ... ok
+test synthetic_suite::case_024 ... ok
+test synthetic_suite::case_025 ... ok
+test synthetic_suite::case_026 ... ok
+test synthetic_suite::case_027 ... ok
+test synthetic_suite::case_028 ... ok
+test synthetic_suite::case_029 ... ok
+test synthetic_suite::case_030 ... ok
+test synthetic_suite::case_031 ... ok
+test synthetic_suite::case_032 ... ok
+test synthetic_suite::case_033 ... ok
+test synthetic_suite::case_034 ... ok
+test synthetic_suite::case_035 ... ok
+test synthetic_suite::case_036 ... ok
+test synthetic_suite::case_037 ... ok
+test synthetic_suite::case_038 ... ok
+test synthetic_suite::case_039 ... ok
+test synthetic_suite::case_040 ... ok
+test synthetic_suite::case_041 ... ok
+test synthetic_suite::case_042 ... ok
+test synthetic_suite::case_043 ... ok
+test synthetic_suite::case_044 ... ok
+test synthetic_suite::case_045 ... ok
+test synthetic_suite::case_046 ... ok
+test synthetic_suite::case_047 ... ok
+test synthetic_suite::case_048 ... ok
+test synthetic_suite::case_049 ... ok
+test synthetic_suite::case_050 ... ok
+test synthetic_suite::case_051 ... ok
+test synthetic_suite::case_052 ... ok
+test synthetic_suite::case_053 ... ok
+test synthetic_suite::case_054 ... ok
+test synthetic_suite::case_055 ... ok
+test synthetic_suite::case_056 ... ok
+test synthetic_suite::case_057 ... ok
+test synthetic_suite::case_058 ... ok
+test synthetic_suite::case_059 ... ok
+test synthetic_suite::case_060 ... ok
+test synthetic_suite::case_061 ... ok
+test synthetic_suite::case_062 ... ok
+test synthetic_suite::case_063 ... ok
+test synthetic_suite::case_064 ... ok
+test synthetic_suite::case_065 ... ok
+test synthetic_suite::case_066 ... ok
+test synthetic_suite::case_067 ... ok
+test synthetic_suite::case_068 ... ok
+test synthetic_suite::case_069 ... ok
+test synthetic_suite::case_070 ... ok
+test synthetic_suite::case_071 ... ok
+test synthetic_suite::case_072 ... ok
+test synthetic_suite::case_073 ... ok
+test synthetic_suite::case_074 ... ok
+test synthetic_suite::case_075 ... ok
+test synthetic_suite::case_076 ... ok
+test synthetic_suite::case_077 ... ok
+test synthetic_suite::case_078 ... ok
+test synthetic_suite::case_079 ... ok
+test synthetic_suite::case_080 ... ok
+test synthetic_suite::case_081 ... ok
+test synthetic_suite::case_082 ... ok
+test synthetic_suite::case_083 ... ok
+test synthetic_suite::case_084 ... ok
+test synthetic_suite::case_085 ... ok
+test synthetic_suite::case_086 ... ok
+test synthetic_suite::case_087 ... ok
+test synthetic_suite::case_088 ... ok
+test synthetic_suite::case_089 ... ok
+[1;31merror[E0308][0m: mismatched types
+ --> src/router.rs:142:9
+thread 'router::dispatch_gate' panicked at src/router.rs:142:9:
+test router::dispatch_gate ... [31mFAILED[0m

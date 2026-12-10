@@ -253,7 +253,7 @@ async fn main() -> ExitCode {
             match client.verify_entitlement_remote().await {
                 Ok(_) => {
                     println!(
-                        "Pro BYOK entitlement active via {cloud_base}: cloud 17.8x KV-canonicalizer, -32021 pinning & WORM receipts unlocked."
+                        "Pro BYOK entitlement active via {cloud_base}: M-PrefixLock Cloud KV-Prefix alignment (17.8x billing ratio ref), -32021 pinning & WORM receipts unlocked."
                     );
                     ExitCode::SUCCESS
                 }
@@ -310,7 +310,7 @@ async fn main() -> ExitCode {
         Commands::Doctor => {
             let cert_opt = load_persisted_cert(&PathBuf::from(DEFAULT_CERT_PATH));
             let summary = if cert_opt.is_some() {
-                format!("MONAA_LICENSE_CERT configured -> 17.8x cloud M-PrefixLock + unlimited local compactor at {cloud_base}/v1/guard/*")
+                format!("MONAA_LICENSE_CERT configured -> M-PrefixLock Cloud KV-Prefix alignment (17.8x billing ratio ref) + unlimited local compactor at {cloud_base}/v1/guard/*")
             } else {
                 "100% unlimited free local token compactor + 27 us wire shield (0 signup friction). Run `monaa-guard trial <email> --github <id>` for 7-day cloud M-PrefixLock + Day-1 MONAA Native Model priority.".to_string()
             };

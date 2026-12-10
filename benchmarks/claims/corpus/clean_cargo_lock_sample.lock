@@ -1,0 +1,1603 @@
+# This synthetic Cargo.lock extract is strictly for deterministic compaction benchmarking.
+version = 4
+
+[[package]]
+name = "synthetic-pkg-000"
+version = "0.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000000"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-001"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000001"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-002"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000002"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-003"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000003"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-004"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000004"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-005"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000005"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-006"
+version = "0.6.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000006"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-007"
+version = "0.7.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000007"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-008"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000008"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-009"
+version = "0.0.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000009"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-010"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000000a"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-011"
+version = "0.2.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000000b"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-012"
+version = "0.3.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000000c"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-013"
+version = "0.4.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000000d"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-014"
+version = "0.5.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000000e"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-015"
+version = "0.6.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000000f"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-016"
+version = "0.7.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000010"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-017"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000011"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-018"
+version = "0.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000012"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-019"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000013"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-020"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000014"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-021"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000015"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-022"
+version = "0.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000016"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-023"
+version = "0.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000017"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-024"
+version = "0.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000018"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-025"
+version = "0.7.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000019"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-026"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000001a"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-027"
+version = "0.0.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000001b"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-028"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000001c"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-029"
+version = "0.2.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000001d"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-030"
+version = "0.3.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000001e"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-031"
+version = "0.4.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000001f"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-032"
+version = "0.5.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000020"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-033"
+version = "0.6.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000021"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-034"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000022"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-035"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000023"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-036"
+version = "0.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000024"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-037"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000025"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-038"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000026"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-039"
+version = "0.3.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000027"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-040"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000028"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-041"
+version = "0.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000029"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-042"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000002a"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-043"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000002b"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-044"
+version = "0.8.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000002c"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-045"
+version = "0.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000002d"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-046"
+version = "0.1.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000002e"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-047"
+version = "0.2.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000002f"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-048"
+version = "0.3.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000030"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-049"
+version = "0.4.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000031"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-050"
+version = "0.5.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000032"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-051"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000033"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-052"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000034"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-053"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000035"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-054"
+version = "0.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000036"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-055"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000037"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-056"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000038"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-057"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000039"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-058"
+version = "0.4.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000003a"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-059"
+version = "0.5.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000003b"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-060"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000003c"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-061"
+version = "0.7.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000003d"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-062"
+version = "0.8.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000003e"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-063"
+version = "0.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000003f"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-064"
+version = "0.1.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000040"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-065"
+version = "0.2.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000041"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-066"
+version = "0.3.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000042"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-067"
+version = "0.4.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000043"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-068"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000044"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-069"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000045"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-070"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000046"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-071"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000047"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-072"
+version = "0.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000048"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-073"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000049"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-074"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000004a"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-075"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000004b"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-076"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000004c"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-077"
+version = "0.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000004d"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-078"
+version = "0.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000004e"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-079"
+version = "0.7.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000004f"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-080"
+version = "0.8.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000050"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-081"
+version = "0.0.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000051"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-082"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000052"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-083"
+version = "0.2.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000053"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-084"
+version = "0.3.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000054"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-085"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000055"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-086"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000056"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-087"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000057"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-088"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000058"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-089"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000059"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-090"
+version = "0.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000005a"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-091"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000005b"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-092"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000005c"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-093"
+version = "0.3.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000005d"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-094"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000005e"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-095"
+version = "0.5.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000005f"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-096"
+version = "0.6.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000060"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-097"
+version = "0.7.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000061"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-098"
+version = "0.8.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000062"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-099"
+version = "0.0.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000063"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-100"
+version = "0.1.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000064"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-101"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000065"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-102"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000066"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-103"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000067"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-104"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000068"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-105"
+version = "0.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000069"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-106"
+version = "0.7.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000006a"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-107"
+version = "0.8.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000006b"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-108"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000006c"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-109"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000006d"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-110"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000006e"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-111"
+version = "0.3.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000006f"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-112"
+version = "0.4.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000070"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-113"
+version = "0.5.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000071"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-114"
+version = "0.6.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000072"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-115"
+version = "0.7.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000073"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-116"
+version = "0.8.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000074"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-117"
+version = "0.0.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000075"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-118"
+version = "0.1.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000076"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-119"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000077"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-120"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000078"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-121"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000079"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-122"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000007a"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-123"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000007b"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-124"
+version = "0.7.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000007c"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-125"
+version = "0.8.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000007d"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-126"
+version = "0.0.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000007e"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-127"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000007f"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-128"
+version = "0.2.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000080"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-129"
+version = "0.3.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000081"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-130"
+version = "0.4.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000082"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-131"
+version = "0.5.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000083"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-132"
+version = "0.6.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000084"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-133"
+version = "0.7.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000085"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-134"
+version = "0.8.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000086"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-135"
+version = "0.0.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000087"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-136"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000088"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-137"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000089"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-138"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000008a"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-139"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000008b"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-140"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000008c"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-141"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000008d"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-142"
+version = "0.7.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000008e"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-143"
+version = "0.8.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000008f"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-144"
+version = "0.0.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000090"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-145"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000091"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-146"
+version = "0.2.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000092"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-147"
+version = "0.3.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000093"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-148"
+version = "0.4.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000094"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-149"
+version = "0.5.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000095"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-150"
+version = "0.6.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000096"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-151"
+version = "0.7.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000097"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-152"
+version = "0.8.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000098"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-153"
+version = "0.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000099"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-154"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000009a"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-155"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000009b"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-156"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000009c"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-157"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000009d"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-158"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000009e"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "synthetic-pkg-159"
+version = "0.6.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000000000000000000000000000000000000000000000000000000000000009f"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
