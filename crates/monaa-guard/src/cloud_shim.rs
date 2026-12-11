@@ -97,15 +97,33 @@ pub struct CloudGuardClient {
     bearer_cert: String,
 }
 
+fn allow_env_proxy_opt_in() -> bool {
+    std::env::var("MONAA_GUARD_ALLOW_ENV_PROXY")
+        .ok()
+        .is_some_and(|v| v.trim() == "1")
+}
+
+fn build_cloud_http_client() -> Result<reqwest::Client, GuardError> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
+        .connect_timeout(std::time::Duration::from_secs(3))
+        .timeout(std::time::Duration::from_secs(10));
+    if !allow_env_proxy_opt_in() {
+        builder = builder.no_proxy();
+    }
+    builder
+        .build()
+        .map_err(|e| GuardError::CloudUnavailable(format!("http client init error: {e}")))
+}
+
 impl CloudGuardClient {
     pub fn new(base_url: String, bearer_cert: String) -> Result<Self, GuardError> {
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-            .map_err(|e| GuardError::CloudUnavailable(format!("http client init error: {e}")))?;
+        let validated_base = crate::license::validate_cloud_base_url(&base_url)?;
+        let http = build_cloud_http_client()?;
         Ok(Self {
             http,
-            base_url: base_url.trim_end_matches('/').to_string(),
+            base_url: validated_base,
             bearer_cert,
         })
     }
@@ -129,6 +147,11 @@ impl CloudGuardClient {
             })?;
 
         let status = resp.status();
+        if status.is_redirection() {
+            return Err(GuardError::CloudUnavailable(format!(
+                "cloud entitlement verification redirect ({status}) blocked"
+            )));
+        }
         let val: Value = resp
             .json()
             .await
@@ -159,6 +182,11 @@ impl CloudGuardClient {
             })?;
 
         let status = resp.status();
+        if status.is_redirection() {
+            return Err(GuardError::CloudUnavailable(format!(
+                "cloud entitlement verification redirect ({status}) blocked"
+            )));
+        }
         let hdr_stage = resp
             .headers()
             .get("x-monaa-trial-reminder")
@@ -242,11 +270,9 @@ impl CloudGuardClient {
                 "--github username/id is required for 7-day cloud trial".to_string(),
             ));
         }
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-            .map_err(|e| GuardError::CloudUnavailable(format!("http client init error: {e}")))?;
-        let url = format!("{}/v1/checkout/session", base_url.trim_end_matches('/'));
+        let validated_base = crate::license::validate_cloud_base_url(base_url)?;
+        let http = build_cloud_http_client()?;
+        let url = format!("{validated_base}/v1/checkout/session");
         let resp = http
             .post(&url)
             .json(&serde_json::json!({
@@ -260,6 +286,11 @@ impl CloudGuardClient {
             .map_err(|e| GuardError::CloudUnavailable(format!("trial request failed: {e}")))?;
 
         let status = resp.status();
+        if status.is_redirection() {
+            return Err(GuardError::CloudUnavailable(format!(
+                "cloud entitlement verification redirect ({status}) blocked"
+            )));
+        }
         if status.is_success() {
             return resp.json::<TrialIssueResponse>().await.map_err(|e| {
                 GuardError::CloudUnavailable(format!("invalid trial response JSON: {e}"))

@@ -30,6 +30,143 @@ struct PersistedTokenFile {
     saved_at_ms: u64,
 }
 
+fn parse_port_component(port_str: &str) -> Option<u16> {
+    if port_str.is_empty() || port_str.len() > 5 || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    port_str.parse::<u16>().ok().filter(|&p| p >= 1)
+}
+
+fn is_valid_hostname_chars(host: &str) -> bool {
+    if host.is_empty() || host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return false;
+    }
+    host.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+}
+
+/// Validates and canonicalizes a cloud guard base URL.
+///
+/// Non-loopback hosts MUST use `https://`. Plaintext `http://` is permitted ONLY for
+/// strict loopback authorities (`127.0.0.1`, `localhost`, `[::1]`) for local harnesses.
+pub fn validate_cloud_base_url(raw: &str) -> Result<String, crate::error::GuardError> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return Err(crate::error::GuardError::Config(
+            "invalid cloud base URL: empty or contains illegal whitespace/control characters"
+                .to_string(),
+        ));
+    }
+
+    let Some((scheme_raw, rest)) = trimmed.split_once("://") else {
+        return Err(crate::error::GuardError::Config(format!(
+            "invalid cloud base URL `{trimmed}`: missing scheme://authority"
+        )));
+    };
+    let scheme = scheme_raw.to_ascii_lowercase();
+    if scheme != "https" && scheme != "http" {
+        return Err(crate::error::GuardError::Config(format!(
+            "unsupported cloud URL scheme `{scheme_raw}` (only https:// or loopback http:// allowed)"
+        )));
+    }
+
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let suffix = &rest[authority_end..];
+    if suffix.contains('?') || suffix.contains('#') {
+        return Err(crate::error::GuardError::Config(format!(
+            "cloud base URL `{trimmed}` must not contain query or fragment"
+        )));
+    }
+    if authority.is_empty() || authority.contains('@') || authority.contains('%') {
+        return Err(crate::error::GuardError::Config(format!(
+            "invalid cloud URL authority `{authority}`"
+        )));
+    }
+
+    let (norm_host, canonical_authority, is_strict_loopback) = if let Some(after_open) =
+        authority.strip_prefix('[')
+    {
+        let Some((inner, tail)) = after_open.split_once(']') else {
+            return Err(crate::error::GuardError::Config(format!(
+                "malformed IPv6 cloud URL authority `{authority}`"
+            )));
+        };
+        let Ok(v6) = inner.parse::<std::net::Ipv6Addr>() else {
+            return Err(crate::error::GuardError::Config(format!(
+                "invalid IPv6 address in cloud URL authority `{authority}`"
+            )));
+        };
+        let port = if tail.is_empty() {
+            None
+        } else {
+            let Some(port_raw) = tail.strip_prefix(':') else {
+                return Err(crate::error::GuardError::Config(format!(
+                    "malformed port in IPv6 cloud URL authority `{authority}`"
+                )));
+            };
+            Some(parse_port_component(port_raw).ok_or_else(|| {
+                crate::error::GuardError::Config(format!("invalid port `{port_raw}` in cloud URL"))
+            })?)
+        };
+        let norm = format!("[{v6}]");
+        let canon = match port {
+            Some(p) => format!("{norm}:{p}"),
+            None => norm.clone(),
+        };
+        (norm, canon, v6.is_loopback())
+    } else if let Some((h, port_raw)) = authority.split_once(':') {
+        if port_raw.contains(':') || !is_valid_hostname_chars(h) {
+            return Err(crate::error::GuardError::Config(format!(
+                "invalid host/port in cloud URL authority `{authority}`"
+            )));
+        }
+        let port = parse_port_component(port_raw).ok_or_else(|| {
+            crate::error::GuardError::Config(format!("invalid port `{port_raw}` in cloud URL"))
+        })?;
+        let lower_h = h.to_ascii_lowercase();
+        let loopback = matches!(lower_h.as_str(), "127.0.0.1" | "localhost");
+        let canon = format!("{lower_h}:{port}");
+        (lower_h, canon, loopback)
+    } else {
+        if !is_valid_hostname_chars(authority) {
+            return Err(crate::error::GuardError::Config(format!(
+                "invalid host in cloud URL authority `{authority}`"
+            )));
+        }
+        let lower_h = authority.to_ascii_lowercase();
+        let loopback = matches!(lower_h.as_str(), "127.0.0.1" | "localhost");
+        (lower_h.clone(), lower_h, loopback)
+    };
+
+    if scheme == "http" && !is_strict_loopback {
+        return Err(crate::error::GuardError::Config(format!(
+            "plaintext http:// cloud URL rejected for non-loopback host `{norm_host}` (https:// required)"
+        )));
+    }
+
+    Ok(format!("{scheme}://{canonical_authority}{suffix}"))
+}
+
+/// Resolves and validates `MONAA_GUARD_CLOUD_URL` (defaulting to `DEFAULT_CLOUD_BASE_URL`).
+pub fn resolve_validated_cloud_base_url() -> Result<String, crate::error::GuardError> {
+    match std::env::var("MONAA_GUARD_CLOUD_URL") {
+        Ok(raw) => {
+            let trimmed = raw.trim().trim_end_matches('/');
+            if trimmed.is_empty() {
+                Ok(DEFAULT_CLOUD_BASE_URL.to_string())
+            } else {
+                validate_cloud_base_url(trimmed)
+            }
+        }
+        Err(_) => Ok(DEFAULT_CLOUD_BASE_URL.to_string()),
+    }
+}
+
 pub fn resolve_cloud_base_url() -> String {
     std::env::var("MONAA_GUARD_CLOUD_URL")
         .ok()

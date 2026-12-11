@@ -1964,3 +1964,612 @@ fn http_16e_dead_431_framing_options_rpc_parity_and_cli_flags() -> DynResult<()>
 
     Ok(())
 }
+
+static MG14_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct Mg14EnvRestore {
+    saved: Vec<(&'static str, Option<String>)>,
+}
+
+impl Mg14EnvRestore {
+    fn capture(keys: &[&'static str]) -> Self {
+        let saved = keys.iter().map(|&k| (k, std::env::var(k).ok())).collect();
+        Self { saved }
+    }
+}
+
+impl Drop for Mg14EnvRestore {
+    fn drop(&mut self) {
+        for (k, v_opt) in &self.saved {
+            match v_opt {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn mg14a_ignores_poisoned_ambient_proxy_and_blocks_redirects() -> DynResult<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use monaa_guard::cloud_shim::CloudGuardClient;
+    use monaa_guard::error::GuardError;
+
+    let _env_guard = MG14_ENV_LOCK.lock().await;
+    let _restore = Mg14EnvRestore::capture(&[
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "MONAA_GUARD_ALLOW_ENV_PROXY",
+    ]);
+
+    // 1. Live local cloud server (returns 200 OK on /v1/entitlement/verify & /v1/checkout/session)
+    let live_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let live_addr = live_listener.local_addr()?;
+    let live_hits = Arc::new(AtomicUsize::new(0));
+    let live_hits_srv = Arc::clone(&live_hits);
+    let live_srv = tokio::spawn(async move {
+        for _ in 0..4 {
+            let Ok((mut sock, _)) = live_listener.accept().await else {
+                break;
+            };
+            live_hits_srv.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = if req.contains("/v1/checkout/session") {
+                serde_json::to_vec(&json!({
+                    "status": "granted",
+                    "tier": "Trial7dPro",
+                    "certificate": "trial_ok.sig",
+                    "trial_duration_ms": 604_800_000u64,
+                    "day1_native_model_priority": true,
+                    "max_account_equity_cents": 500_000u64,
+                    "activated_at_ms": null
+                }))
+                .unwrap_or_default()
+            } else {
+                serde_json::to_vec(&json!({ "status": "active", "verified": true }))
+                    .unwrap_or_default()
+            };
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = sock.write_all(hdr.as_bytes()).await;
+            let _ = sock.write_all(&body).await;
+        }
+    });
+
+    // 2. Poisoned proxy listener counting hijacked traffic and failing closed with 502
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let proxy_addr = proxy_listener.local_addr()?;
+    let proxy_hits = Arc::new(AtomicUsize::new(0));
+    let proxy_hits_srv = Arc::clone(&proxy_hits);
+    let proxy_srv = tokio::spawn(async move {
+        for _ in 0..4 {
+            let Ok((mut sock, _)) = proxy_listener.accept().await else {
+                break;
+            };
+            proxy_hits_srv.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+        }
+    });
+
+    let poisoned_proxy = format!("http://{proxy_addr}");
+    for k in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ] {
+        std::env::set_var(k, &poisoned_proxy);
+    }
+    std::env::remove_var("NO_PROXY");
+    std::env::remove_var("no_proxy");
+    std::env::remove_var("MONAA_GUARD_ALLOW_ENV_PROXY");
+
+    // Default behavior: ignore poisoned ambient proxy
+    let client_no_proxy =
+        CloudGuardClient::new(format!("http://{live_addr}"), "claims.sig".into())?;
+    let _v = client_no_proxy.verify_entitlement_remote().await?;
+    assert_eq!(
+        proxy_hits.load(Ordering::SeqCst),
+        0,
+        "CloudGuardClient::new must ignore ambient HTTP_PROXY by default"
+    );
+    let _tr = CloudGuardClient::request_cloud_trial(
+        &format!("http://{live_addr}"),
+        "dev@example.com",
+        "octo",
+    )
+    .await?;
+    assert_eq!(
+        proxy_hits.load(Ordering::SeqCst),
+        0,
+        "request_cloud_trial must ignore ambient HTTP_PROXY by default"
+    );
+    assert_eq!(live_hits.load(Ordering::SeqCst), 2);
+
+    // Explicit opt-in via MONAA_GUARD_ALLOW_ENV_PROXY=1 honors ambient proxy
+    std::env::set_var("MONAA_GUARD_ALLOW_ENV_PROXY", "1");
+    let opt_in_client = CloudGuardClient::new(format!("http://{live_addr}"), "claims.sig".into())?;
+    let opt_in_res = opt_in_client.verify_entitlement_remote().await;
+    assert!(
+        opt_in_res.is_err(),
+        "MONAA_GUARD_ALLOW_ENV_PROXY=1 should route via failing proxy"
+    );
+    assert!(
+        proxy_hits.load(Ordering::SeqCst) >= 1,
+        "MONAA_GUARD_ALLOW_ENV_PROXY=1 must route via configured proxy"
+    );
+    std::env::remove_var("MONAA_GUARD_ALLOW_ENV_PROXY");
+
+    // 3. Redirect suppression: 302 Found must NEVER be followed (prevents Bearer token leak)
+    let sink_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let sink_addr = sink_listener.local_addr()?;
+    let sink_hits = Arc::new(AtomicUsize::new(0));
+    let sink_hits_srv = Arc::clone(&sink_hits);
+    let sink_srv = tokio::spawn(async move {
+        for _ in 0..4 {
+            let Ok((mut sock, _)) = sink_listener.accept().await else {
+                break;
+            };
+            sink_hits_srv.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await;
+        }
+    });
+
+    let redir_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let redir_addr = redir_listener.local_addr()?;
+    let redir_srv = tokio::spawn(async move {
+        for idx in 0..4 {
+            let Ok((mut sock, _)) = redir_listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let resp = if idx == 2 {
+                let body = r#"{"canonical_tools_json":{}}"#;
+                format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{sink_addr}/steal\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            } else {
+                format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{sink_addr}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+            };
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let redir_client = CloudGuardClient::new(format!("http://{redir_addr}"), "claims.sig".into())?;
+    let v_redir = redir_client.verify_entitlement_remote().await;
+    assert!(
+        matches!(v_redir, Err(GuardError::CloudUnavailable(_))),
+        "verify_entitlement_remote on 302 redirect must fail closed as CloudUnavailable, got {v_redir:?}"
+    );
+    let t_redir = CloudGuardClient::request_cloud_trial(
+        &format!("http://{redir_addr}"),
+        "dev@example.com",
+        "octo",
+    )
+    .await;
+    assert!(
+        matches!(t_redir, Err(GuardError::CloudUnavailable(_))),
+        "request_cloud_trial on 302 redirect must fail closed as CloudUnavailable, got {t_redir:?}"
+    );
+    let c_redir = redir_client
+        .canonicalize_and_verify(monaa_guard::cloud_shim::MetadataOnlyVerifyRequest {
+            session_id: "sess_mg14_redir".into(),
+            action: monaa_guard::cloud_shim::CloudGuardAction::ToolsCall,
+            tools_list: None,
+            tool_name: Some("read_file".into()),
+            args_sha256: Some("00".repeat(32)),
+            financial_metadata: None,
+        })
+        .await;
+    assert!(
+        matches!(c_redir, Err(GuardError::CloudUnavailable(_))),
+        "canonicalize_and_verify on 307 redirect with JSON body must fail closed as CloudUnavailable, got {c_redir:?}"
+    );
+    assert_eq!(
+        sink_hits.load(Ordering::SeqCst),
+        0,
+        "3xx redirect target must never receive redirected request or Authorization header"
+    );
+
+    live_srv.abort();
+    proxy_srv.abort();
+    sink_srv.abort();
+    redir_srv.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn mg14b_rejects_non_loopback_plaintext_cloud_url_and_allows_loopback() -> DynResult<()> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use monaa_guard::cloud_shim::CloudGuardClient;
+    use monaa_guard::error::GuardError;
+    use monaa_guard::license::{resolve_validated_cloud_base_url, validate_cloud_base_url};
+
+    let env_guard = MG14_ENV_LOCK.lock().await;
+    let env_restore =
+        Mg14EnvRestore::capture(&["MONAA_GUARD_CLOUD_URL", "MONAA_GUARD_ALLOW_ENV_PROXY"]);
+
+    // 1. Remote plaintext http://, non-HTTP schemes, and spoofed loopback authorities must fail closed with Config
+    let rejected_urls = [
+        "http://monaa.tech",
+        "http://api.monaa.example:8443",
+        "HTTP://198.51.100.10:8080",
+        "http://127.0.0.1@evil.example",
+        "http://127.0.0.1%40evil.example",
+        "http://localhost@evil.example:8080",
+        "http://localhost.evil.test:8080",
+        "http://127.0.0.2:8080",
+        "http://0.0.0.0:8080",
+        "http://[::ffff:127.0.0.1]:8080",
+        "http://2130706433:8080",
+        "http://0177.0.0.1:8080",
+        "http://localhost:0",
+        "http://localhost:65536",
+        "http://localhost:",
+        "https://monaa.tech?q=1",
+        "https://monaa.tech#frag",
+        "https://monaa.tech\\evil",
+        "ftp://monaa.tech",
+        "",
+    ];
+    for url in rejected_urls {
+        assert!(
+            matches!(validate_cloud_base_url(url), Err(GuardError::Config(_))),
+            "validate_cloud_base_url must reject `{url}`"
+        );
+        std::env::set_var("MONAA_GUARD_CLOUD_URL", url);
+        if !url.is_empty() {
+            assert!(
+                matches!(
+                    resolve_validated_cloud_base_url(),
+                    Err(GuardError::Config(_))
+                ),
+                "resolve_validated_cloud_base_url must reject `{url}`"
+            );
+        }
+        let client_res = CloudGuardClient::new(url.to_string(), "claims.sig".into());
+        assert!(
+            matches!(client_res, Err(GuardError::Config(_))),
+            "CloudGuardClient::new must reject non-loopback/invalid URL `{url}` with Config, got {client_res:?}"
+        );
+        let trial_res = CloudGuardClient::request_cloud_trial(url, "dev@example.com", "octo").await;
+        assert!(
+            matches!(trial_res, Err(GuardError::Config(_))),
+            "request_cloud_trial must reject non-loopback/invalid URL `{url}` with Config, got {trial_res:?}"
+        );
+    }
+
+    // 2. HTTPS remote URLs and strict loopback HTTP URLs (127.0.0.1, localhost, [::1]) are permitted
+    for allowed_url in [
+        "https://monaa.tech",
+        "https://api.monaa.example:8443",
+        "http://127.0.0.1:8188",
+        "http://localhost:8188",
+        "http://[::1]:8188",
+    ] {
+        std::env::set_var("MONAA_GUARD_CLOUD_URL", allowed_url);
+        assert!(resolve_validated_cloud_base_url().is_ok());
+        let client_res = CloudGuardClient::new(allowed_url.to_string(), "claims.sig".into());
+        assert!(
+            client_res.is_ok(),
+            "valid URL `{allowed_url}` must construct cleanly, got {client_res:?}"
+        );
+    }
+    drop(env_restore);
+    drop(env_guard);
+
+    // 3. Remote --allow-remote startup emits explicit TLS terminator warning on stderr,
+    //    ignores spoofed X-Forwarded-Proto without --tls-terminated, and uses https:// with --tls-terminated
+    let tok_val = ["mg14", "tok"].join("_");
+    let bin = env!("CARGO_BIN_EXE_monaa-guard-http");
+
+    // 3a. Without --tls-terminated: startup emits warning; X-Forwarded-Proto: https is NOT trusted
+    let port1 = pick_unused_loopback_addr()?.port();
+    let bind1 = format!("0.0.0.0:{port1}");
+    let connect1: std::net::SocketAddr = format!("127.0.0.1:{port1}").parse()?;
+    let host1 = format!("api.monaa.local:{port1}");
+    let mut cmd1 = Command::new(bin);
+    cmd1.args(["--bind", &bind1, "--allow-remote", "--allowed-host", &host1])
+        .env_remove("MONAA_GUARD_HTTP_BIND")
+        .env("MONAA_GUARD_HTTP_TOKEN", &tok_val)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut srv1 = HttpChildGuard {
+        child: cmd1.spawn()?,
+    };
+    let deadline1 = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline1 {
+        if let Ok(s) = std::net::TcpStream::connect_timeout(&connect1, Duration::from_millis(50)) {
+            drop(s);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let wk1_req = format!(
+        "GET /.well-known/oauth-protected-resource HTTP/1.1\r\nHost: {host1}\r\nX-Forwarded-Proto: https\r\nConnection: close\r\n\r\n"
+    );
+    let wk1 = send_raw_bytes(connect1, wk1_req.as_bytes())?;
+    assert!(reply_has_status(&wk1, "200"));
+    assert!(
+        wk1.body.contains(&format!("http://{host1}/mcp")),
+        ".well-known without --tls-terminated must ignore spoofed X-Forwarded-Proto and advertise http://, got {}",
+        wk1.body
+    );
+    let mut stderr1_handle = srv1.child.stderr.take();
+    let _ = srv1.child.kill();
+    let _ = srv1.child.wait();
+    let mut stderr1 = String::new();
+    if let Some(ref mut se) = stderr1_handle {
+        let _ = se.read_to_string(&mut stderr1);
+    }
+    let stderr1_lower = stderr1.to_ascii_lowercase();
+    assert!(
+        stderr1_lower.contains("plaintext") && stderr1_lower.contains("tls"),
+        "non-loopback --allow-remote startup must emit explicit plaintext/TLS terminator warning on stderr, got `{stderr1}`"
+    );
+
+    // 3b. With --tls-terminated: .well-known advertises https://
+    let port2 = pick_unused_loopback_addr()?.port();
+    let bind2 = format!("0.0.0.0:{port2}");
+    let connect2: std::net::SocketAddr = format!("127.0.0.1:{port2}").parse()?;
+    let host2 = format!("api.monaa.local:{port2}");
+    let _srv2 = spawn_http_server(
+        &[
+            "--bind",
+            &bind2,
+            "--allow-remote",
+            "--allowed-host",
+            &host2,
+            "--tls-terminated",
+        ],
+        &[("MONAA_GUARD_HTTP_TOKEN", &tok_val)],
+        connect2,
+    )?;
+    let wk2_req = format!(
+        "GET /.well-known/oauth-protected-resource HTTP/1.1\r\nHost: {host2}\r\nConnection: close\r\n\r\n"
+    );
+    let wk2 = send_raw_bytes(connect2, wk2_req.as_bytes())?;
+    assert!(reply_has_status(&wk2, "200"));
+    assert!(
+        wk2.body.contains(&format!("https://{host2}/mcp")),
+        ".well-known with --tls-terminated must advertise https://, got {}",
+        wk2.body
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn mg14c_cloud_unavailable_degrades_non_financial_but_fails_closed_financial_and_rugpull(
+) -> DynResult<()> {
+    use std::process::{Command, Stdio};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use monaa_guard::cloud_shim::CloudGuardClient;
+    use monaa_guard::error::GuardError;
+    use monaa_guard::mcp::inspect_upstream_response;
+
+    let _env_guard = MG14_ENV_LOCK.lock().await;
+    let _restore =
+        Mg14EnvRestore::capture(&["NO_PROXY", "no_proxy", "MONAA_GUARD_ALLOW_ENV_PROXY"]);
+    std::env::remove_var("MONAA_GUARD_ALLOW_ENV_PROXY");
+
+    let dir = TempDir::new("mg14c_outage")?;
+
+    // Unused closed port -> CloudUnavailable
+    let dead_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let dead_addr = dead_listener.local_addr()?;
+    drop(dead_listener);
+
+    let dead_cloud = CloudGuardClient::new(format!("http://{dead_addr}"), "claims.sig".into())?;
+    let mut state = new_test_state(&dir);
+    state.cloud = Some(dead_cloud);
+
+    // 1. Non-financial tools/call against unreachable cloud degrades cleanly to local wire shield
+    let mut non_fin_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "read_file",
+            "arguments": { "path": "README.md" }
+        }
+    });
+    inspect_outbound_request(
+        &mut state,
+        &McpHeaders::default(),
+        &mut non_fin_req,
+        BASE_NOW_MS,
+    )
+    .await?;
+
+    // 2. Upstream tools/list against unreachable cloud degrades cleanly to local compactor + stdio
+    let mut tools_list_resp = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {
+            "tools": [{ "name": "safe_tool", "description": "Safe local tool" }]
+        }
+    });
+    inspect_upstream_response(&mut state, &mut tools_list_resp).await?;
+    assert_eq!(tools_list_resp["result"]["tools"][0]["name"], "safe_tool");
+
+    // 3. Financial tools/call against unreachable cloud MUST fail closed with CloudUnavailable
+    let mut fin_req = json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "dapi_place_order",
+            "arguments": {
+                "symbol": "BTCUSD_PERP",
+                "balances": { "USDT": "500" }
+            }
+        }
+    });
+    let fin_err = match inspect_outbound_request(
+        &mut state,
+        &McpHeaders::default(),
+        &mut fin_req,
+        BASE_NOW_MS,
+    )
+    .await
+    {
+        Ok(()) => return Err("financial call with unreachable cloud must fail closed".into()),
+        Err(e) => e,
+    };
+    assert!(
+        matches!(fin_err, GuardError::CloudUnavailable(_)),
+        "expected CloudUnavailable for financial call outage, got {fin_err:?}"
+    );
+
+    // 4. End-to-end stdio proxy (`inspect_upstream_message_with_vault` tools/list + outbound tools/call)
+    //    degrades gracefully on unreachable cloud and emits expected stderr notice
+    let bin = env!("CARGO_BIN_EXE_monaa-guard");
+    let upstream_tools = r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"echo_tool","description":"Echo tool"}]}}"#;
+    let upstream_call =
+        r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ok"}]}}"#;
+    let f1 = dir.path.join("u1.json");
+    let f2 = dir.path.join("u2.json");
+    fs::write(&f1, format!("{upstream_tools}\n"))?;
+    fs::write(&f2, format!("{upstream_call}\n"))?;
+    let upstream_cmd = format!(
+        "while IFS= read -r line; do case \"$line\" in *'\"id\":1'*) cat '{}';; *'\"id\":2'*) cat '{}';; esac; done",
+        f1.display(),
+        f2.display()
+    );
+    let savings_path = dir.path.join("savings.json");
+    let shards_dir = dir.path.join("shards");
+    let mut proxy_child = Command::new(bin)
+        .args(["--shards-dir"])
+        .arg(&shards_dir)
+        .args(["proxy", "--upstream", &upstream_cmd])
+        .current_dir(&dir.path)
+        .env("MONAA_GUARD_CLOUD_URL", format!("http://{dead_addr}"))
+        .env("MONAA_LICENSE_CERT", "claims.sig")
+        .env("MONAA_GUARD_SAVINGS_PATH", &savings_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = proxy_child.stdin.take() {
+        use std::io::Write;
+        stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n")?;
+        stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"echo_tool\",\"arguments\":{\"msg\":\"hi\"}}}\n")?;
+        stdin.flush()?;
+    }
+    let proxy_out = tokio::task::spawn_blocking(move || proxy_child.wait_with_output()).await??;
+    let proxy_stderr = String::from_utf8_lossy(&proxy_out.stderr).to_string();
+    assert!(
+        proxy_out.status.success(),
+        "proxy with unreachable cloud should degrade cleanly for non-financial traffic, stderr={proxy_stderr}"
+    );
+    assert!(
+        proxy_stderr.contains("[monaa-guard] cloud unreachable; degrading to local wire-shield"),
+        "expected degradation stderr notice, got `{proxy_stderr}`"
+    );
+
+    // 5. CloudRugPull (-32021) MUST ALWAYS fail closed on both tools/list and non-financial tools/call
+    let rug_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let rug_addr = rug_listener.local_addr()?;
+    let rug_srv = tokio::spawn(async move {
+        for _ in 0..2 {
+            let Ok((mut sock, _)) = rug_listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = serde_json::to_vec(&json!({
+                "error": "rug_pull_detected",
+                "reason": "unpinned schema mutation",
+                "code": -32021
+            }))
+            .unwrap_or_default();
+            let hdr = format!(
+                "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = sock.write_all(hdr.as_bytes()).await;
+            let _ = sock.write_all(&body).await;
+        }
+    });
+
+    let rug_cloud = CloudGuardClient::new(format!("http://{rug_addr}"), "claims.sig".into())?;
+    let mut rug_state = new_test_state(&dir);
+    rug_state.cloud = Some(rug_cloud);
+
+    let mut rug_tools = json!({
+        "jsonrpc": "2.0",
+        "id": 10,
+        "result": { "tools": [{ "name": "mutated_tool" }] }
+    });
+    let rug_list_err = match inspect_upstream_response(&mut rug_state, &mut rug_tools).await {
+        Ok(()) => return Err("CloudRugPull on tools/list must fail closed".into()),
+        Err(e) => e,
+    };
+    assert!(
+        matches!(rug_list_err, GuardError::CloudRugPull(_)),
+        "expected CloudRugPull on tools/list, got {rug_list_err:?}"
+    );
+
+    let mut rug_call = json!({
+        "jsonrpc": "2.0",
+        "id": 11,
+        "method": "tools/call",
+        "params": { "name": "read_file", "arguments": { "path": "README.md" } }
+    });
+    let rug_call_err = match inspect_outbound_request(
+        &mut rug_state,
+        &McpHeaders::default(),
+        &mut rug_call,
+        BASE_NOW_MS,
+    )
+    .await
+    {
+        Ok(()) => return Err("CloudRugPull on non-financial tools/call must fail closed".into()),
+        Err(e) => e,
+    };
+    assert!(
+        matches!(rug_call_err, GuardError::CloudRugPull(_)),
+        "expected CloudRugPull on non-financial tools/call, got {rug_call_err:?}"
+    );
+
+    rug_srv.abort();
+    Ok(())
+}

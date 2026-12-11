@@ -81,6 +81,42 @@ impl ClientShimState {
     }
 }
 
+fn handle_cloud_verify_error(
+    err: GuardError,
+    is_financial: bool,
+    is_tools_list: bool,
+) -> Result<(), GuardError> {
+    match err {
+        GuardError::AccountCapExceeded(reason) => Err(GuardError::AccountCapExceeded(reason)),
+        GuardError::CloudRugPull(reason) => Err(GuardError::CloudRugPull(reason)),
+        GuardError::CloudUnavailable(msg) => {
+            if is_financial {
+                return Err(GuardError::CloudUnavailable(msg));
+            }
+            eprintln!("[monaa-guard] cloud unreachable; degrading to local wire-shield ({msg})");
+            Ok(())
+        }
+        GuardError::License(msg) => {
+            if is_financial {
+                return Err(GuardError::AccountCapExceeded(msg));
+            }
+            if is_tools_list {
+                eprintln!(
+                    "[monaa-guard] cloud M-PrefixLock KV canonicalizer inactive ({msg}); continuing on 100% unlimited free local compactor + stdio. {}",
+                    crate::license::UPGRADE_CTA_MESSAGE
+                );
+            } else {
+                eprintln!(
+                    "[monaa-guard] 7-day cloud trial inactive ({msg}); continuing on 100% unlimited free local compactor & 27 us wire shield. {}",
+                    crate::license::UPGRADE_CTA_MESSAGE
+                );
+            }
+            Ok(())
+        }
+        other => Err(other),
+    }
+}
+
 /// Validates W3C Trace Context v1 `00-<32hex>-<16hex>-<2hex>` in O(1) without regex allocation.
 pub fn validate_w3c_traceparent(tp: &str) -> bool {
     let bytes = tp.trim().as_bytes();
@@ -209,22 +245,9 @@ pub async fn inspect_outbound_request(
                 Ok(resp) => {
                     state.push_trial_reminder_from_cloud(&resp);
                 }
-                Err(GuardError::AccountCapExceeded(reason)) => {
-                    return Err(GuardError::AccountCapExceeded(reason));
+                Err(err) => {
+                    handle_cloud_verify_error(err, is_financial, false)?;
                 }
-                Err(GuardError::CloudRugPull(reason)) => {
-                    return Err(GuardError::CloudRugPull(reason));
-                }
-                Err(GuardError::License(msg)) => {
-                    if is_financial {
-                        return Err(GuardError::AccountCapExceeded(msg));
-                    }
-                    eprintln!(
-                        "[monaa-guard] 7-day cloud trial inactive ({msg}); continuing on 100% unlimited free local compactor & 27 us wire shield. {}",
-                        crate::license::UPGRADE_CTA_MESSAGE
-                    );
-                }
-                Err(err) => return Err(err),
             }
         } else if is_financial {
             return Err(GuardError::AccountCapExceeded(
@@ -437,16 +460,9 @@ async fn inspect_upstream_response_with_outcome(
                     );
                 }
             }
-            Err(GuardError::CloudRugPull(reason)) => {
-                return Err(GuardError::CloudRugPull(reason));
+            Err(err) => {
+                handle_cloud_verify_error(err, false, true)?;
             }
-            Err(GuardError::License(msg)) => {
-                eprintln!(
-                    "[monaa-guard] cloud M-PrefixLock KV canonicalizer inactive ({msg}); continuing on 100% unlimited free local compactor + stdio. {}",
-                    crate::license::UPGRADE_CTA_MESSAGE
-                );
-            }
-            Err(err) => return Err(err),
         }
     }
 
@@ -530,16 +546,9 @@ async fn inspect_upstream_message_with_vault(
                         );
                     }
                 }
-                Err(GuardError::CloudRugPull(reason)) => {
-                    return Err(GuardError::CloudRugPull(reason));
+                Err(err) => {
+                    handle_cloud_verify_error(err, false, true)?;
                 }
-                Err(GuardError::License(msg)) => {
-                    eprintln!(
-                        "[monaa-guard] cloud M-PrefixLock KV canonicalizer inactive ({msg}); continuing on 100% unlimited free local compactor + stdio. {}",
-                        crate::license::UPGRADE_CTA_MESSAGE
-                    );
-                }
-                Err(err) => return Err(err),
             }
         }
 

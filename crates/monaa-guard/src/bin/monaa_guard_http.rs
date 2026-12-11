@@ -163,6 +163,7 @@ struct HttpServerConfig {
     bound_port: Option<u16>,
     allowed_hosts: Vec<AllowedHostEntry>,
     bearer_token: Option<String>,
+    tls_terminated: bool,
 }
 
 #[cfg(test)]
@@ -174,6 +175,7 @@ impl HttpServerConfig {
             bound_port: None,
             allowed_hosts: Vec::new(),
             bearer_token: None,
+            tls_terminated: false,
         }
     }
 }
@@ -809,7 +811,8 @@ async fn handle_conn_with_config(mut s: TcpStream, cfg: Arc<HttpServerConfig>) {
         && (path == "/.well-known/oauth-protected-resource"
             || path == "/mcp/.well-known/oauth-protected-resource")
     {
-        let resource_url = format!("http://{validated_host}/mcp");
+        let scheme = if cfg.tls_terminated { "https" } else { "http" };
+        let resource_url = format!("{scheme}://{validated_host}/mcp");
         let bearer_methods = if cfg.bearer_token.is_some() {
             json!(["header"])
         } else {
@@ -891,6 +894,7 @@ async fn main() -> ExitCode {
         std::env::var("MONAA_GUARD_HTTP_BIND").unwrap_or_else(|_| "127.0.0.1:8188".into());
     let mut region = std::env::var("MONAA_REGION").unwrap_or_else(|_| "us-east-1".into());
     let mut allow_remote = false;
+    let mut tls_terminated = false;
     let mut allowed_hosts: Vec<AllowedHostEntry> = Vec::new();
     let mut i = 1;
     while i < args.len() {
@@ -921,6 +925,10 @@ async fn main() -> ExitCode {
             }
             "--allow-remote" => {
                 allow_remote = true;
+                i += 1;
+            }
+            "--tls-terminated" => {
+                tls_terminated = true;
                 i += 1;
             }
             "--allowed-host" => {
@@ -1003,12 +1011,23 @@ async fn main() -> ExitCode {
         "[monaa-guard-http] listening on http://{local_addr}/mcp region={region} remote={}",
         !is_loopback
     );
+    if !is_loopback {
+        eprintln!(
+            "[monaa-guard-http] SECURITY WARNING: remote bind http://{local_addr} serves plaintext HTTP; place behind an upstream TLS terminator or encrypted tunnel{}",
+            if tls_terminated {
+                " (--tls-terminated enabled: .well-known advertises https://)"
+            } else {
+                ""
+            }
+        );
+    }
     let cfg = Arc::new(HttpServerConfig {
         region,
         is_loopback,
         bound_port: Some(local_addr.port()),
         allowed_hosts,
         bearer_token,
+        tls_terminated,
     });
     let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
     loop {
