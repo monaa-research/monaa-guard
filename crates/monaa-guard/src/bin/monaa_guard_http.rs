@@ -9,13 +9,21 @@ use monaa_guard::{
     policy::{GuardPolicy, LocalWireGuard},
 };
 use serde_json::{json, Value};
-use std::{collections::HashMap, net::SocketAddr, process::ExitCode, time::Duration};
+use std::{
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
+    process::ExitCode,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
+    sync::Semaphore,
 };
 
-const MAX_BODY: usize = 65_536;
+const MAX_BODY_BYTES: usize = 65_536;
+const MAX_CONCURRENT_CONNS: usize = 128;
 const MCP_VER: &str = "2026-07-28";
 const VERSIONS: [&str; 5] = [
     "2026-07-28",
@@ -89,6 +97,10 @@ async fn send_json(
     send_http(s, status, origin, &hdrs, &body).await;
 }
 
+fn jsonrpc_err(id: Value, code: i64, msg: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } })
+}
+
 async fn send_err(
     s: &mut TcpStream,
     status: &str,
@@ -102,9 +114,205 @@ async fn send_err(
         status,
         origin,
         &[("MCP-Protocol-Version", MCP_VER)],
-        &json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } }),
+        &jsonrpc_err(id, code, msg),
     )
     .await;
+}
+
+async fn send_status_err(
+    s: &mut TcpStream,
+    status: &str,
+    origin: Option<&str>,
+    extra: &[(&str, &str)],
+    code: i64,
+    msg: &str,
+) {
+    let mut hdrs = vec![("MCP-Protocol-Version", MCP_VER)];
+    hdrs.extend_from_slice(extra);
+    send_json(
+        s,
+        status,
+        origin,
+        &hdrs,
+        &jsonrpc_err(Value::Null, code, msg),
+    )
+    .await;
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let max_len = a.len().max(b.len());
+    let mut diff = a.len() ^ b.len();
+    for idx in 0..max_len {
+        let ab = a.get(idx).copied().unwrap_or(0);
+        let bb = b.get(idx).copied().unwrap_or(0);
+        diff |= usize::from(ab ^ bb);
+    }
+    diff == 0
+}
+
+#[derive(Debug, Clone)]
+struct AllowedHostEntry {
+    host: String,
+    port: Option<u16>,
+}
+
+#[derive(Debug, Clone)]
+struct HttpServerConfig {
+    region: String,
+    is_loopback: bool,
+    bound_port: Option<u16>,
+    allowed_hosts: Vec<AllowedHostEntry>,
+    bearer_token: Option<String>,
+}
+
+#[cfg(test)]
+impl HttpServerConfig {
+    fn loopback_default(region: String) -> Self {
+        Self {
+            region,
+            is_loopback: true,
+            bound_port: None,
+            allowed_hosts: Vec::new(),
+            bearer_token: None,
+        }
+    }
+}
+
+fn is_valid_host_label_chars(host: &str) -> bool {
+    let bytes = host.as_bytes();
+    if bytes.is_empty() || bytes[0] == b'.' || bytes[bytes.len() - 1] == b'.' {
+        return false;
+    }
+    let mut prev_dot = false;
+    for &b in bytes {
+        if b == b'.' {
+            if prev_dot {
+                return false;
+            }
+            prev_dot = true;
+        } else if b.is_ascii_alphanumeric() || b == b'-' {
+            prev_dot = false;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn parse_port_str(raw: &str) -> Option<u16> {
+    if raw.is_empty() || raw.len() > 5 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse::<u16>().ok().filter(|&p| p >= 1)
+}
+
+fn parse_host_authority(raw: &str) -> Option<(String, Option<u16>, String)> {
+    let trimmed = raw.trim_matches([' ', '\t']);
+    if trimmed.is_empty() || trimmed.contains([' ', '\t', '/', '?', '#', '@', '\\', '\r', '\n']) {
+        return None;
+    }
+    if let Some(after_open) = trimmed.strip_prefix('[') {
+        let (inner, rest) = after_open.split_once(']')?;
+        if inner.is_empty() || !inner.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
+            return None;
+        }
+        let port = if rest.is_empty() {
+            None
+        } else {
+            let p_raw = rest.strip_prefix(':')?;
+            Some(parse_port_str(p_raw)?)
+        };
+        let norm_host = format!("[{}]", inner.to_ascii_lowercase());
+        let canonical = match port {
+            Some(p) => format!("{norm_host}:{p}"),
+            None => norm_host.clone(),
+        };
+        return Some((norm_host, port, canonical));
+    }
+
+    if let Some((h, rest)) = trimmed.split_once(':') {
+        if h.is_empty() || rest.contains(':') || !is_valid_host_label_chars(h) {
+            return None;
+        }
+        let port = parse_port_str(rest)?;
+        let norm_host = h.to_ascii_lowercase();
+        let canonical = format!("{norm_host}:{port}");
+        return Some((norm_host, Some(port), canonical));
+    }
+
+    if !is_valid_host_label_chars(trimmed) {
+        return None;
+    }
+    let norm_host = trimmed.to_ascii_lowercase();
+    Some((norm_host.clone(), None, norm_host))
+}
+
+fn parse_allowed_host_entry(raw: &str) -> Option<AllowedHostEntry> {
+    let (host, port, _) = parse_host_authority(raw)?;
+    Some(AllowedHostEntry { host, port })
+}
+
+fn format_bound_ip_host(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{v6}]"),
+    }
+}
+
+fn validate_host_header(cfg: &HttpServerConfig, raw_host: Option<&str>) -> Result<String, u16> {
+    let Some(raw) = raw_host.map(|h| h.trim_matches([' ', '\t'])) else {
+        return Err(400);
+    };
+    if raw.is_empty() {
+        return Err(400);
+    }
+    let Some((req_host, req_port, canonical)) = parse_host_authority(raw) else {
+        return Err(400);
+    };
+    if cfg.is_loopback {
+        let allowed_name = matches!(req_host.as_str(), "127.0.0.1" | "localhost" | "[::1]");
+        if !allowed_name {
+            return Err(403);
+        }
+        if let Some(p) = req_port {
+            if cfg.bound_port.is_some_and(|bp| bp != p) {
+                return Err(403);
+            }
+        }
+        return Ok(canonical);
+    }
+
+    let matched = cfg.allowed_hosts.iter().any(|entry| {
+        if entry.host != req_host {
+            return false;
+        }
+        match entry.port {
+            Some(ep) => req_port == Some(ep),
+            None => match req_port {
+                None => true,
+                Some(rp) => cfg.bound_port.is_some_and(|bp| bp == rp),
+            },
+        }
+    });
+    if matched {
+        Ok(canonical)
+    } else {
+        Err(403)
+    }
+}
+
+fn check_bearer_auth(expected_tok: &str, auth_hdr: Option<&str>) -> bool {
+    let Some(raw) = auth_hdr.map(str::trim) else {
+        return false;
+    };
+    let Some((scheme, token)) = raw.split_once(' ') else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return false;
+    }
+    let clean_tok = token.trim();
+    !clean_tok.is_empty() && constant_time_eq(clean_tok.as_bytes(), expected_tok.as_bytes())
 }
 
 async fn read_chunked<R: AsyncBufReadExt + AsyncReadExt + Unpin>(
@@ -113,22 +321,61 @@ async fn read_chunked<R: AsyncBufReadExt + AsyncReadExt + Unpin>(
     let mut out = Vec::new();
     loop {
         let mut line = String::new();
-        if r.read_line(&mut line).await.map_err(|_| 400u16)? == 0 {
+        let n = r.read_line(&mut line).await.map_err(|_| 400u16)?;
+        if n == 0 || n > 4096 || !line.ends_with("\r\n") {
             return Err(400);
         }
-        let size = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16)
-            .map_err(|_| 400u16)?;
-        if size == 0 {
-            return Ok(out);
+        let size_hex = line
+            .trim_end_matches(['\r', '\n'])
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if size_hex.is_empty() || !size_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(400);
         }
-        if out.len().saturating_add(size) > MAX_BODY {
+        let size = usize::from_str_radix(size_hex, 16).map_err(|_| 400u16)?;
+        if size == 0 {
+            let mut trailer_bytes = 0usize;
+            loop {
+                let mut tline = String::new();
+                let tn = r.read_line(&mut tline).await.map_err(|_| 400u16)?;
+                if tn == 0 {
+                    return Err(400);
+                }
+                trailer_bytes = trailer_bytes.saturating_add(tn);
+                if trailer_bytes > 16_384 {
+                    return Err(431);
+                }
+                if !tline.ends_with("\r\n") {
+                    return Err(400);
+                }
+                if tline == "\r\n" {
+                    return Ok(out);
+                }
+                let t_trimmed = &tline[..tline.len() - 2];
+                if t_trimmed.starts_with([' ', '\t']) || t_trimmed.contains('\r') {
+                    return Err(400);
+                }
+                let Some((tk, _)) = t_trimmed.split_once(':') else {
+                    return Err(400);
+                };
+                if tk.is_empty() || tk.bytes().any(|b| b <= b' ' || b >= 0x7f || b == b':') {
+                    return Err(400);
+                }
+            }
+        }
+        if out.len().saturating_add(size) > MAX_BODY_BYTES {
             return Err(413);
         }
-        let mut chunk = vec![0u8; size];
-        r.read_exact(&mut chunk).await.map_err(|_| 400u16)?;
-        out.extend_from_slice(&chunk);
+        let start = out.len();
+        out.resize(start + size, 0);
+        r.read_exact(&mut out[start..]).await.map_err(|_| 400u16)?;
         let mut crlf = [0u8; 2];
         r.read_exact(&mut crlf).await.map_err(|_| 400u16)?;
+        if crlf != *b"\r\n" {
+            return Err(400);
+        }
     }
 }
 
@@ -137,47 +384,94 @@ async fn read_request(
 ) -> Result<(String, String, HashMap<String, String>, Vec<u8>), u16> {
     let mut r = BufReader::new(s);
     let mut req_line = String::new();
-    if r.read_line(&mut req_line).await.map_err(|_| 400u16)? == 0 {
+    let req_n = r.read_line(&mut req_line).await.map_err(|_| 400u16)?;
+    if req_n == 0 || req_n > 8_192 || !req_line.ends_with("\r\n") {
         return Err(400);
     }
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next().ok_or(400u16)?.to_string();
-    let path = parts
+    let req_trimmed = &req_line[..req_line.len() - 2];
+    let mut parts = req_trimmed.split(' ');
+    let method = parts
         .next()
+        .filter(|m| !m.is_empty())
         .ok_or(400u16)?
-        .split('?')
-        .next()
-        .unwrap_or("/")
         .to_string();
+    let raw_target = parts.next().filter(|p| !p.is_empty()).ok_or(400u16)?;
+    let http_ver = parts.next().ok_or(400u16)?;
+    if http_ver != "HTTP/1.1" || parts.next().is_some() {
+        return Err(400);
+    }
+    let path = raw_target.split('?').next().unwrap_or("/").to_string();
     let (mut hdrs, mut n_hdr) = (HashMap::new(), 0usize);
     loop {
         let mut line = String::new();
         let n = r.read_line(&mut line).await.map_err(|_| 400u16)?;
+        if n == 0 {
+            return Err(400);
+        }
         n_hdr = n_hdr.saturating_add(n);
-        if n == 0 || n_hdr > 16_384 {
+        if n_hdr > 16_384 {
             return Err(431);
         }
-        let t = line.trim_end_matches(['\r', '\n']);
+        if !line.ends_with("\r\n") {
+            return Err(400);
+        }
+        let t = &line[..line.len() - 2];
         if t.is_empty() {
             break;
         }
-        if let Some((k, v)) = t.split_once(':') {
-            hdrs.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        if t.starts_with([' ', '\t']) || t.contains('\r') {
+            return Err(400);
         }
+        let Some((raw_k, raw_v)) = t.split_once(':') else {
+            return Err(400);
+        };
+        if raw_k.is_empty() || raw_k.bytes().any(|b| b <= b' ' || b >= 0x7f || b == b':') {
+            return Err(400);
+        }
+        if raw_v.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
+            return Err(400);
+        }
+        let k = raw_k.to_ascii_lowercase();
+        let v = raw_v.trim_matches([' ', '\t']).to_string();
+        let is_singleton = matches!(
+            k.as_str(),
+            "content-length"
+                | "transfer-encoding"
+                | "host"
+                | "origin"
+                | "authorization"
+                | "content-type"
+                | "mcp-session-id"
+                | "mcp-protocol-version"
+                | "mcp-method"
+                | "mcp-name"
+        );
+        if is_singleton && hdrs.contains_key(&k) {
+            return Err(400);
+        }
+        hdrs.insert(k, v);
     }
-    let body = if hdrs
-        .get("transfer-encoding")
-        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
-    {
+    if hdrs.contains_key("transfer-encoding") && hdrs.contains_key("content-length") {
+        return Err(400);
+    }
+    let body = if let Some(te) = hdrs.get("transfer-encoding") {
+        if !te.eq_ignore_ascii_case("chunked") {
+            return Err(400);
+        }
         read_chunked(&mut r).await?
     } else if let Some(raw_len) = hdrs.get("content-length") {
-        let len = raw_len.parse::<usize>().map_err(|_| 400u16)?;
-        if len > MAX_BODY {
+        if raw_len.is_empty() || !raw_len.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(400);
+        }
+        let len: usize = raw_len.parse().map_err(|_| 400u16)?;
+        if len > MAX_BODY_BYTES {
             return Err(413);
         }
         let mut buf = vec![0u8; len];
         r.read_exact(&mut buf).await.map_err(|_| 400u16)?;
         buf
+    } else if method == "POST" {
+        return Err(411);
     } else {
         Vec::new()
     };
@@ -240,23 +534,66 @@ async fn handle_post_mcp(
         .await;
     }
     let valid = req.get("jsonrpc").and_then(Value::as_str) == Some("2.0");
-    let Some(method) = req
-        .get("method")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|m| valid && !m.is_empty())
-        .map(str::to_string)
-    else {
+    let Some(raw_method) = req.get("method").and_then(Value::as_str) else {
         return send_err(
             s,
             "400 Bad Request",
             origin,
             req.get("id").cloned().unwrap_or(Value::Null),
             -32600,
-            "Invalid JSON-RPC 2.0 Request",
+            "Invalid Request: missing method",
         )
         .await;
     };
+    if !valid || raw_method.is_empty() || raw_method.trim() != raw_method {
+        return send_err(
+            s,
+            "400 Bad Request",
+            origin,
+            req.get("id").cloned().unwrap_or(Value::Null),
+            -32600,
+            "Invalid Request: malformed or whitespace-padded method",
+        )
+        .await;
+    }
+    let method = raw_method.to_string();
+    let has_id = req.get("id").is_some();
+    if method.starts_with("notifications/") {
+        if has_id {
+            return send_err(
+                s,
+                "400 Bad Request",
+                origin,
+                req.get("id").cloned().unwrap_or(Value::Null),
+                -32600,
+                "Invalid Request: notification must not include id",
+            )
+            .await;
+        }
+        if hdrs.get("mcp-method").is_some_and(|m| m.trim() != method) {
+            return send_err(
+                s,
+                "400 Bad Request",
+                origin,
+                Value::Null,
+                ERR_MCP_METHOD_MISMATCH,
+                "Mcp-Method header mismatch",
+            )
+            .await;
+        }
+        return send_http(s, "202 Accepted", origin, &mcp_hdrs, &[]).await;
+    }
+    if !has_id {
+        return send_err(
+            s,
+            "400 Bad Request",
+            origin,
+            Value::Null,
+            -32600,
+            "Invalid Request: missing id",
+        )
+        .await;
+    }
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     if hdrs.get("mcp-method").is_some_and(|m| m.trim() != method) {
         return send_err(
@@ -270,12 +607,29 @@ async fn handle_post_mcp(
         .await;
     }
     if method == "tools/call" {
-        let name = req
-            .pointer("/params/name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if hdrs.get("mcp-name").is_some_and(|n| n.trim() != name) {
+        let Some(raw_name) = req.pointer("/params/name").and_then(Value::as_str) else {
+            return send_err(
+                s,
+                "400 Bad Request",
+                origin,
+                id,
+                -32602,
+                "Invalid tool name",
+            )
+            .await;
+        };
+        if raw_name.is_empty() || raw_name.trim() != raw_name {
+            return send_err(
+                s,
+                "400 Bad Request",
+                origin,
+                id,
+                -32602,
+                "Invalid tool name",
+            )
+            .await;
+        }
+        if hdrs.get("mcp-name").is_some_and(|n| n.trim() != raw_name) {
             return send_err(
                 s,
                 "400 Bad Request",
@@ -286,7 +640,7 @@ async fn handle_post_mcp(
             )
             .await;
         }
-        if name == "monaa_compact_payload" {
+        if raw_name == "monaa_compact_payload" {
             if let Some(a) = req
                 .pointer_mut("/params/arguments")
                 .and_then(Value::as_object_mut)
@@ -294,9 +648,6 @@ async fn handle_post_mcp(
                 a.insert("record_savings".into(), json!(false));
             }
         }
-    }
-    if method.starts_with("notifications/") || req.get("id").is_none() {
-        return send_http(s, "202 Accepted", origin, &mcp_hdrs, &[]).await;
     }
     if method == "server/discover" {
         return send_json(s, "200 OK", origin, &mcp_hdrs, &json!({ "jsonrpc": "2.0", "id": id, "result": { "resultType": "complete", "supportedVersions": VERSIONS, "protocolVersions": VERSIONS, "capabilities": { "tools": { "listChanged": false } }, "_meta": meta_obj(), "serverInfo": { "name": "monaa-guard", "version": env!("CARGO_PKG_VERSION") } } })).await;
@@ -309,30 +660,66 @@ async fn handle_post_mcp(
             }
         }
         send_json(s, "200 OK", origin, &mcp_hdrs, &resp).await;
+    } else {
+        send_json(
+            s,
+            "200 OK",
+            origin,
+            &mcp_hdrs,
+            &jsonrpc_err(id, -32601, "Method not found"),
+        )
+        .await;
     }
 }
 
-async fn handle_conn(mut s: TcpStream, region: String) {
+#[cfg(test)]
+async fn handle_conn(s: TcpStream, region: String) {
+    handle_conn_with_config(s, Arc::new(HttpServerConfig::loopback_default(region))).await;
+}
+
+async fn handle_conn_with_config(mut s: TcpStream, cfg: Arc<HttpServerConfig>) {
     let (method, path, hdrs, body) =
         match tokio::time::timeout(Duration::from_secs(5), read_request(&mut s)).await {
             Ok(Ok(req)) => req,
+            Ok(Err(411)) => {
+                return send_status_err(
+                    &mut s,
+                    "411 Length Required",
+                    None,
+                    &[],
+                    -32600,
+                    "Length Required",
+                )
+                .await
+            }
             Ok(Err(413)) => {
-                return send_err(
+                return send_status_err(
                     &mut s,
                     "413 Payload Too Large",
                     None,
-                    Value::Null,
+                    &[],
                     -32600,
                     "Payload exceeds 64 KiB limit",
                 )
                 .await
             }
+            Ok(Err(431)) => {
+                return send_status_err(
+                    &mut s,
+                    "431 Request Header Fields Too Large",
+                    None,
+                    &[],
+                    -32600,
+                    "Request Header Fields Too Large",
+                )
+                .await
+            }
             Ok(Err(_)) => {
-                return send_err(
+                return send_status_err(
                     &mut s,
                     "400 Bad Request",
                     None,
-                    Value::Null,
+                    &[],
                     -32600,
                     "Malformed HTTP request",
                 )
@@ -340,22 +727,72 @@ async fn handle_conn(mut s: TcpStream, region: String) {
             }
             Err(_) => return,
         };
+
+    let validated_host = match validate_host_header(&cfg, hdrs.get("host").map(String::as_str)) {
+        Ok(h) => h,
+        Err(403) => {
+            return send_status_err(
+                &mut s,
+                "403 Forbidden",
+                None,
+                &[],
+                -32022,
+                "Forbidden: Host authority mismatch",
+            )
+            .await
+        }
+        Err(_) => {
+            return send_status_err(
+                &mut s,
+                "400 Bad Request",
+                None,
+                &[],
+                -32600,
+                "Bad Request: Missing or invalid Host header",
+            )
+            .await
+        }
+    };
+
     let raw_origin = hdrs.get("origin").map(String::as_str);
     let mut wg = LocalWireGuard::new(GuardPolicy::default(), now_epoch_ms());
-    let origin_rejection: Option<(i64, String)> = match wg.validate_origin(raw_origin) {
-        Ok(_) => None,
-        Err(e) => Some((e.rpc_code(), e.to_string())),
-    };
-    let origin = if origin_rejection.is_none() {
-        raw_origin.map(str::trim).filter(|o| !o.is_empty())
-    } else {
-        None
-    };
+    if raw_origin.is_some_and(|o| o.trim().is_empty()) {
+        return send_status_err(
+            &mut s,
+            "403 Forbidden",
+            None,
+            &[],
+            -32022,
+            "disallowed empty Origin blocked by local MCP wire policy",
+        )
+        .await;
+    }
+    if let Err(e) = wg.validate_origin(raw_origin) {
+        return send_status_err(
+            &mut s,
+            "403 Forbidden",
+            None,
+            &[],
+            e.rpc_code(),
+            &e.to_string(),
+        )
+        .await;
+    }
+    let origin = raw_origin.map(str::trim).filter(|o| !o.is_empty());
+
     if method == "OPTIONS" {
-        if let Some((code, msg)) = &origin_rejection {
-            return send_err(&mut s, "403 Forbidden", None, Value::Null, *code, msg).await;
+        if path != "/mcp" && path != "/mcp/" {
+            return send_status_err(
+                &mut s,
+                "405 Method Not Allowed",
+                origin,
+                &[("Allow", "POST, OPTIONS")],
+                -32600,
+                "Method Not Allowed",
+            )
+            .await;
         }
-        send_http(
+        return send_http(
             &mut s,
             "204 No Content",
             origin,
@@ -366,21 +803,74 @@ async fn handle_conn(mut s: TcpStream, region: String) {
             &[],
         )
         .await;
-    } else if method == "GET" && path == "/health" {
-        send_json(&mut s, "200 OK", origin, &[], &json!({ "status": "ok", "region": region, "protocol_version": MCP_VER, "service": "monaa-guard" })).await;
-    } else if method == "GET"
+    }
+
+    if method == "GET"
         && (path == "/.well-known/oauth-protected-resource"
             || path == "/mcp/.well-known/oauth-protected-resource")
     {
-        send_json(&mut s, "200 OK", origin, &[], &json!({ "resource": "https://mcp.monaa.dev/mcp", "authorization_servers": [], "bearer_methods_supported": [], "scopes_supported": [] })).await;
+        let resource_url = format!("http://{validated_host}/mcp");
+        let bearer_methods = if cfg.bearer_token.is_some() {
+            json!(["header"])
+        } else {
+            json!([])
+        };
+        return send_json(
+            &mut s,
+            "200 OK",
+            origin,
+            &[],
+            &json!({
+                "resource": resource_url,
+                "authorization_servers": [],
+                "bearer_methods_supported": bearer_methods,
+                "scopes_supported": []
+            }),
+        )
+        .await;
+    }
+
+    if let Some(expected_tok) = cfg.bearer_token.as_deref() {
+        if !check_bearer_auth(expected_tok, hdrs.get("authorization").map(String::as_str)) {
+            return send_status_err(
+                &mut s,
+                "401 Unauthorized",
+                origin,
+                &[("WWW-Authenticate", "Bearer")],
+                -32600,
+                "Unauthorized: missing or invalid Bearer token",
+            )
+            .await;
+        }
+    }
+
+    if method == "GET" && path == "/health" {
+        send_json(
+            &mut s,
+            "200 OK",
+            origin,
+            &[],
+            &json!({
+                "status": "ok",
+                "region": cfg.region,
+                "protocol_version": MCP_VER,
+                "service": "monaa-guard"
+            }),
+        )
+        .await;
     } else if path == "/mcp" || path == "/mcp/" {
         if method == "POST" {
-            if let Some((code, msg)) = &origin_rejection {
-                return send_err(&mut s, "403 Forbidden", None, Value::Null, *code, msg).await;
-            }
             handle_post_mcp(&mut s, &mut wg, &hdrs, origin, &body).await;
         } else {
-            send_json(&mut s, "405 Method Not Allowed", origin, &[("Allow", "POST, OPTIONS"), ("MCP-Protocol-Version", MCP_VER)], &json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32600, "message": "Method Not Allowed: stateless POST-only MCP server" } })).await;
+            send_status_err(
+                &mut s,
+                "405 Method Not Allowed",
+                origin,
+                &[("Allow", "POST, OPTIONS")],
+                -32600,
+                "Method Not Allowed: stateless POST-only MCP server",
+            )
+            .await;
         }
     } else {
         send_json(
@@ -400,30 +890,145 @@ async fn main() -> ExitCode {
     let mut bind =
         std::env::var("MONAA_GUARD_HTTP_BIND").unwrap_or_else(|_| "127.0.0.1:8188".into());
     let mut region = std::env::var("MONAA_REGION").unwrap_or_else(|_| "us-east-1".into());
+    let mut allow_remote = false;
+    let mut allowed_hosts: Vec<AllowedHostEntry> = Vec::new();
     let mut i = 1;
-    while i + 1 < args.len() {
-        if args[i] == "--bind" {
-            bind = args[i + 1].clone();
-            i += 2;
-        } else if args[i] == "--region" {
-            region = args[i + 1].clone();
-            i += 2;
-        } else {
-            i += 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--bind" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("missing value for --bind");
+                    return ExitCode::FAILURE;
+                };
+                if val.starts_with("--") {
+                    eprintln!("invalid value for --bind: {val}");
+                    return ExitCode::FAILURE;
+                }
+                bind = val.clone();
+                i += 2;
+            }
+            "--region" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("missing value for --region");
+                    return ExitCode::FAILURE;
+                };
+                if val.starts_with("--") {
+                    eprintln!("invalid value for --region: {val}");
+                    return ExitCode::FAILURE;
+                }
+                region = val.clone();
+                i += 2;
+            }
+            "--allow-remote" => {
+                allow_remote = true;
+                i += 1;
+            }
+            "--allowed-host" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("missing value for --allowed-host");
+                    return ExitCode::FAILURE;
+                };
+                if val.starts_with("--") {
+                    eprintln!("invalid value for --allowed-host: {val}");
+                    return ExitCode::FAILURE;
+                }
+                let mut added_any = false;
+                for part in val.split(',') {
+                    let trimmed = part.trim();
+                    if trimmed.is_empty() {
+                        eprintln!("empty --allowed-host entry");
+                        return ExitCode::FAILURE;
+                    }
+                    let Some(parsed) = parse_allowed_host_entry(trimmed) else {
+                        eprintln!("invalid --allowed-host authority: {trimmed}");
+                        return ExitCode::FAILURE;
+                    };
+                    allowed_hosts.push(parsed);
+                    added_any = true;
+                }
+                if !added_any {
+                    eprintln!("empty --allowed-host value");
+                    return ExitCode::FAILURE;
+                }
+                i += 2;
+            }
+            other => {
+                eprintln!("unknown argument: {other}");
+                return ExitCode::FAILURE;
+            }
         }
     }
+
     let Ok(addr) = bind.parse::<SocketAddr>() else {
         eprintln!("invalid bind: {bind}");
         return ExitCode::FAILURE;
     };
+    let bearer_token = std::env::var("MONAA_GUARD_HTTP_TOKEN")
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    let is_loopback = addr.ip().is_loopback();
+    if !is_loopback {
+        if !allow_remote {
+            eprintln!("refusing non-loopback bind `{addr}` without --allow-remote");
+            return ExitCode::FAILURE;
+        }
+        if bearer_token.is_none() {
+            eprintln!(
+                "refusing non-loopback bind `{addr}` without non-empty MONAA_GUARD_HTTP_TOKEN"
+            );
+            return ExitCode::FAILURE;
+        }
+        if addr.ip().is_unspecified() && allowed_hosts.is_empty() {
+            eprintln!("refusing wildcard bind `{addr}` without at least one --allowed-host");
+            return ExitCode::FAILURE;
+        }
+    }
+
     let Ok(listener) = TcpListener::bind(addr).await else {
         eprintln!("bind failed: {addr}");
         return ExitCode::FAILURE;
     };
+    let Ok(local_addr) = listener.local_addr() else {
+        eprintln!("failed reading bound listener local_addr");
+        return ExitCode::FAILURE;
+    };
+    if !is_loopback && allowed_hosts.is_empty() {
+        allowed_hosts.push(AllowedHostEntry {
+            host: format_bound_ip_host(local_addr.ip()),
+            port: None,
+        });
+    }
+    eprintln!(
+        "[monaa-guard-http] listening on http://{local_addr}/mcp region={region} remote={}",
+        !is_loopback
+    );
+    let cfg = Arc::new(HttpServerConfig {
+        region,
+        is_loopback,
+        bound_port: Some(local_addr.port()),
+        allowed_hosts,
+        bearer_token,
+    });
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
     loop {
-        if let Ok((stream, _)) = listener.accept().await {
-            let r = region.clone();
-            tokio::spawn(async move { handle_conn(stream, r).await });
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
+                    drop(stream);
+                    continue;
+                };
+                let conn_cfg = Arc::clone(&cfg);
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(15),
+                        handle_conn_with_config(stream, conn_cfg),
+                    )
+                    .await;
+                });
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
         }
     }
 }

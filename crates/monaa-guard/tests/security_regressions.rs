@@ -1244,3 +1244,723 @@ async fn mg01a_inspect_outbound_rejects_spoofed_origin() -> DynResult<()> {
     assert_eq!(accepted, Vec::<&str>::new());
     Ok(())
 }
+
+// ============================================================================
+// Cycle 16E-1: HTTP Hardening Regression Suite (MG-01D, MG-01A2, MG-11, MG-12b, 16E)
+// ============================================================================
+
+struct HttpChildGuard {
+    child: std::process::Child,
+}
+
+impl Drop for HttpChildGuard {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct RawHttpReply {
+    status_line: String,
+    headers_raw: String,
+    body: String,
+}
+
+fn pick_unused_loopback_addr() -> DynResult<std::net::SocketAddr> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    Ok(listener.local_addr()?)
+}
+
+fn spawn_http_server(
+    args: &[&str],
+    envs: &[(&str, &str)],
+    ready_addr: std::net::SocketAddr,
+) -> DynResult<HttpChildGuard> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let bin = env!("CARGO_BIN_EXE_monaa-guard-http");
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .env_remove("MONAA_GUARD_HTTP_BIND")
+        .env_remove("MONAA_GUARD_HTTP_TOKEN")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let mut guard = HttpChildGuard {
+        child: cmd.spawn()?,
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = guard.child.try_wait() {
+            let mut err_buf = String::new();
+            if let Some(mut se) = guard.child.stderr.take() {
+                let _ = se.read_to_string(&mut err_buf);
+            }
+            return Err(format!(
+                "monaa-guard-http exited early ({status}) before ready: {err_buf}"
+            )
+            .into());
+        }
+        if let Ok(s) = std::net::TcpStream::connect_timeout(&ready_addr, Duration::from_millis(50))
+        {
+            drop(s);
+            return Ok(guard);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Err(format!("timed out waiting for monaa-guard-http on {ready_addr}").into())
+}
+
+fn send_raw_bytes(addr: std::net::SocketAddr, payload: &[u8]) -> DynResult<RawHttpReply> {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    stream.write_all(payload)?;
+    stream.flush()?;
+
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    let text = String::from_utf8_lossy(&raw).to_string();
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| format!("missing HTTP header/body separator in reply: `{text}`"))?;
+    let status_line = head.lines().next().unwrap_or("").to_string();
+    Ok(RawHttpReply {
+        status_line,
+        headers_raw: head.to_string(),
+        body: body.to_string(),
+    })
+}
+
+fn reply_has_status(reply: &RawHttpReply, code: &str) -> bool {
+    reply.status_line == format!("HTTP/1.1 {code}")
+        || reply.status_line.starts_with(&format!("HTTP/1.1 {code} "))
+}
+
+const HTTP_INIT_JSON: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"http-sec-test","version":"0.2.0"}}}"#;
+const HTTP_PING_JSON: &str = r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#;
+
+#[test]
+fn http_mg11_rejects_smuggling_duplicate_headers_obsfold_and_bad_chunked() -> DynResult<()> {
+    let addr = pick_unused_loopback_addr()?;
+    let bind_str = addr.to_string();
+    let _srv = spawn_http_server(&["--bind", &bind_str], &[], addr)?;
+
+    // 1. Transfer-Encoding + Content-Length co-presence -> 400
+    let cl_te = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\nConnection: close\r\n\r\n{:x}\r\n{HTTP_PING_JSON}\r\n0\r\n\r\n",
+        HTTP_PING_JSON.len()
+    );
+    let r_cl_te = send_raw_bytes(addr, cl_te.as_bytes())?;
+    assert!(
+        reply_has_status(&r_cl_te, "400"),
+        "CL+TE smuggling must return 400, got {} ({})",
+        r_cl_te.status_line,
+        r_cl_te.body
+    );
+
+    // 2. Duplicate singleton headers -> 400
+    let dup_cases = [
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{HTTP_PING_JSON}",
+            HTTP_PING_JSON.len(),
+            HTTP_PING_JSON.len()
+        ),
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{HTTP_PING_JSON}",
+            HTTP_PING_JSON.len()
+        ),
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://localhost:3000\r\nOrigin: http://127.0.0.1:3000\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{HTTP_PING_JSON}",
+            HTTP_PING_JSON.len()
+        ),
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic YQ==\r\nAuthorization: Basic Yg==\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{HTTP_PING_JSON}",
+            HTTP_PING_JSON.len()
+        ),
+    ];
+    for raw in dup_cases {
+        let r = send_raw_bytes(addr, raw.as_bytes())?;
+        assert!(
+            reply_has_status(&r, "400"),
+            "duplicate singleton header must return 400, got {} for:\n{raw}",
+            r.status_line
+        );
+    }
+
+    // 3. Obs-fold, whitespace before ':', and bare LF -> 400
+    let obs_fold = "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Test: a\r\n folded\r\n\r\n";
+    let r_obs = send_raw_bytes(addr, obs_fold.as_bytes())?;
+    assert!(
+        reply_has_status(&r_obs, "400"),
+        "obs-fold must return 400, got {}",
+        r_obs.status_line
+    );
+
+    let sp_colon = "GET /health HTTP/1.1\r\nHost : 127.0.0.1\r\n\r\n";
+    let r_sp = send_raw_bytes(addr, sp_colon.as_bytes())?;
+    assert!(
+        reply_has_status(&r_sp, "400"),
+        "whitespace before ':' must return 400, got {}",
+        r_sp.status_line
+    );
+
+    let bare_lf = "GET /health HTTP/1.1\nHost: 127.0.0.1\r\n\r\n";
+    let r_lf = send_raw_bytes(addr, bare_lf.as_bytes())?;
+    assert!(
+        reply_has_status(&r_lf, "400"),
+        "bare LF must return 400, got {}",
+        r_lf.status_line
+    );
+
+    // 4. Chunked with valid trailers -> 200; bad chunk CRLF -> 400; bad trailer -> 400; >16KiB trailers -> 431
+    let good_trailers = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{HTTP_INIT_JSON}\r\n0\r\nX-Checksum: ok\r\n\r\n",
+        HTTP_INIT_JSON.len()
+    );
+    let r_good_tr = send_raw_bytes(addr, good_trailers.as_bytes())?;
+    assert!(
+        reply_has_status(&r_good_tr, "200"),
+        "valid chunked trailers must return 200, got {} ({})",
+        r_good_tr.status_line,
+        r_good_tr.body
+    );
+
+    let bad_chunk_crlf = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{HTTP_PING_JSON}XX0\r\n\r\n",
+        HTTP_PING_JSON.len()
+    );
+    let r_bad_crlf = send_raw_bytes(addr, bad_chunk_crlf.as_bytes())?;
+    assert!(
+        reply_has_status(&r_bad_crlf, "400"),
+        "invalid chunk CRLF must return 400, got {}",
+        r_bad_crlf.status_line
+    );
+
+    let bad_trailer = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{HTTP_PING_JSON}\r\n0\r\nbad-trailer-no-colon\r\n\r\n",
+        HTTP_PING_JSON.len()
+    );
+    let r_bad_tr = send_raw_bytes(addr, bad_trailer.as_bytes())?;
+    assert!(
+        reply_has_status(&r_bad_tr, "400"),
+        "malformed chunked trailer must return 400, got {}",
+        r_bad_tr.status_line
+    );
+
+    let big_val = "x".repeat(17_000);
+    let huge_trailer = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{HTTP_PING_JSON}\r\n0\r\nX-Big: {big_val}\r\n\r\n",
+        HTTP_PING_JSON.len()
+    );
+    let r_huge_tr = send_raw_bytes(addr, huge_trailer.as_bytes())?;
+    assert!(
+        reply_has_status(&r_huge_tr, "431"),
+        ">16KiB chunked trailers must return 431, got {}",
+        r_huge_tr.status_line
+    );
+
+    Ok(())
+}
+
+#[test]
+fn http_mg01a2_host_and_origin_enforced_across_all_routes() -> DynResult<()> {
+    let addr = pick_unused_loopback_addr()?;
+    let bind_str = addr.to_string();
+    let _srv = spawn_http_server(&["--bind", &bind_str], &[], addr)?;
+
+    // 1. Missing / empty Host -> 400 Bad Request across routes
+    for path in [
+        "GET /health",
+        "GET /.well-known/oauth-protected-resource",
+        "OPTIONS /mcp",
+        "GET /unknown",
+    ] {
+        let missing = format!("{path} HTTP/1.1\r\nConnection: close\r\n\r\n");
+        let r_missing = send_raw_bytes(addr, missing.as_bytes())?;
+        assert!(
+            reply_has_status(&r_missing, "400"),
+            "missing Host on `{path}` must return 400, got {}",
+            r_missing.status_line
+        );
+
+        let empty = format!("{path} HTTP/1.1\r\nHost: \r\nConnection: close\r\n\r\n");
+        let r_empty = send_raw_bytes(addr, empty.as_bytes())?;
+        assert!(
+            reply_has_status(&r_empty, "400"),
+            "empty Host on `{path}` must return 400, got {}",
+            r_empty.status_line
+        );
+    }
+
+    // 2. DNS-rebinding Host authority or mismatched loopback port -> 403 across ALL routes
+    for bad_host in ["evil.example", "127.0.0.1.nip.io", "127.0.0.1:1"] {
+        for req_line in [
+            "GET /health HTTP/1.1",
+            "GET /.well-known/oauth-protected-resource HTTP/1.1",
+            "GET /mcp/.well-known/oauth-protected-resource HTTP/1.1",
+            "OPTIONS /mcp HTTP/1.1",
+            "GET /unknown HTTP/1.1",
+        ] {
+            let raw = format!("{req_line}\r\nHost: {bad_host}\r\nConnection: close\r\n\r\n");
+            let r = send_raw_bytes(addr, raw.as_bytes())?;
+            assert!(
+                reply_has_status(&r, "403"),
+                "bad Host `{bad_host}` on `{req_line}` must return 403, got {} ({})",
+                r.status_line,
+                r.body
+            );
+        }
+        let post = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {bad_host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{HTTP_PING_JSON}",
+            HTTP_PING_JSON.len()
+        );
+        let r_post = send_raw_bytes(addr, post.as_bytes())?;
+        assert!(
+            reply_has_status(&r_post, "403"),
+            "bad Host `{bad_host}` on POST /mcp must return 403, got {}",
+            r_post.status_line
+        );
+    }
+
+    // 3. Disallowed Origin & empty Origin: "" -> 403 across ALL routes
+    for bad_origin in ["https://evil.example", "http://localhost.evil.test", ""] {
+        for req_line in [
+            "GET /health HTTP/1.1",
+            "GET /.well-known/oauth-protected-resource HTTP/1.1",
+            "OPTIONS /mcp HTTP/1.1",
+            "GET /unknown HTTP/1.1",
+        ] {
+            let raw = format!(
+                "{req_line}\r\nHost: 127.0.0.1\r\nOrigin: {bad_origin}\r\nConnection: close\r\n\r\n"
+            );
+            let r = send_raw_bytes(addr, raw.as_bytes())?;
+            assert!(
+                reply_has_status(&r, "403"),
+                "bad Origin `{bad_origin}` on `{req_line}` must return 403, got {} ({})",
+                r.status_line,
+                r.body
+            );
+        }
+    }
+
+    // 4. Valid Host with matching port and /.well-known dynamically reflects Host
+    let host_with_port = format!("localhost:{}", addr.port());
+    let wk_req = format!(
+        "GET /.well-known/oauth-protected-resource HTTP/1.1\r\nHost: {host_with_port}\r\nConnection: close\r\n\r\n"
+    );
+    let wk = send_raw_bytes(addr, wk_req.as_bytes())?;
+    assert!(
+        reply_has_status(&wk, "200"),
+        "expected 200 on .well-known, got {}",
+        wk.status_line
+    );
+    assert!(
+        wk.body.contains(&format!("http://{host_with_port}/mcp")),
+        ".well-known must reflect validated Host `{host_with_port}`, body={}",
+        wk.body
+    );
+    assert!(
+        !wk.body.contains("mcp.monaa.dev"),
+        ".well-known must not hardcode mcp.monaa.dev, body={}",
+        wk.body
+    );
+
+    Ok(())
+}
+
+fn assert_cli_exits_nonzero_quickly(
+    args: &[&str],
+    envs: &[(&str, &str)],
+    set_token_none: bool,
+    desc: &str,
+) -> DynResult<()> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let bin = env!("CARGO_BIN_EXE_monaa-guard-http");
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .env_remove("MONAA_GUARD_HTTP_BIND")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if set_token_none {
+        cmd.env_remove("MONAA_GUARD_HTTP_TOKEN");
+    }
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let mut guard = HttpChildGuard {
+        child: cmd.spawn()?,
+    };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(status) = guard.child.try_wait()? {
+            assert!(
+                !status.success(),
+                "{desc}: expected non-zero exit status, got {status}"
+            );
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            let _ = guard.child.kill();
+            let _ = guard.child.wait();
+            return Err(format!(
+                "{desc}: process failed to exit non-zero within 2s (bound/hung instead of failing closed)"
+            )
+            .into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn http_mg01d_non_loopback_gate_allowed_host_and_bearer_auth() -> DynResult<()> {
+    let tok_val = ["16e1", "tok", "remote99"].join("_");
+
+    // 1. Non-loopback bind without --allow-remote -> exit non-zero within 2s
+    assert_cli_exits_nonzero_quickly(
+        &["--bind", "0.0.0.0:0"],
+        &[],
+        true,
+        "non-loopback bind without --allow-remote",
+    )?;
+
+    // 2. Non-loopback bind + --allow-remote without token -> exit non-zero within 2s
+    assert_cli_exits_nonzero_quickly(
+        &[
+            "--bind",
+            "0.0.0.0:0",
+            "--allow-remote",
+            "--allowed-host",
+            "api.monaa.local",
+        ],
+        &[],
+        true,
+        "non-loopback --allow-remote without MONAA_GUARD_HTTP_TOKEN",
+    )?;
+
+    // 3. Wildcard 0.0.0.0 --allow-remote with token but without --allowed-host -> exit non-zero within 2s
+    assert_cli_exits_nonzero_quickly(
+        &["--bind", "0.0.0.0:0", "--allow-remote"],
+        &[("MONAA_GUARD_HTTP_TOKEN", &tok_val)],
+        false,
+        "wildcard 0.0.0.0 --allow-remote without --allowed-host",
+    )?;
+
+    // 4. Unlocked 0.0.0.0:<port> with --allow-remote + MONAA_GUARD_HTTP_TOKEN + --allowed-host
+    let probe = std::net::TcpListener::bind("0.0.0.0:0")?;
+    let port = probe.local_addr()?.port();
+    drop(probe);
+    let wildcard_bind = format!("0.0.0.0:{port}");
+    let loopback_connect: std::net::SocketAddr = format!("127.0.0.1:{port}").parse()?;
+    let allowed_host = format!("api.monaa.local:{port}");
+    let _srv = spawn_http_server(
+        &[
+            "--bind",
+            &wildcard_bind,
+            "--allow-remote",
+            "--allowed-host",
+            &allowed_host,
+        ],
+        &[("MONAA_GUARD_HTTP_TOKEN", &tok_val)],
+        loopback_connect,
+    )?;
+
+    // Wrong Host even with token -> 403
+    let bad_host_req = format!(
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {tok_val}\r\nConnection: close\r\n\r\n"
+    );
+    let r_bad_host = send_raw_bytes(loopback_connect, bad_host_req.as_bytes())?;
+    assert!(
+        reply_has_status(&r_bad_host, "403"),
+        "wildcard remote mode must reject non-allowlisted Host, got {}",
+        r_bad_host.status_line
+    );
+
+    // Missing Bearer on /health and /mcp -> 401 + WWW-Authenticate: Bearer
+    for req in [
+        format!("GET /health HTTP/1.1\r\nHost: {allowed_host}\r\nConnection: close\r\n\r\n"),
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: {allowed_host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{HTTP_PING_JSON}",
+            HTTP_PING_JSON.len()
+        ),
+    ] {
+        let r = send_raw_bytes(loopback_connect, req.as_bytes())?;
+        assert!(
+            reply_has_status(&r, "401"),
+            "missing Bearer must return 401, got {}",
+            r.status_line
+        );
+        assert!(
+            r.headers_raw.contains("WWW-Authenticate: Bearer"),
+            "401 must include WWW-Authenticate: Bearer header, head:\n{}",
+            r.headers_raw
+        );
+    }
+
+    // Wrong Bearer -> 401
+    let wrong_tok = ["16e1", "tok", "wrong000"].join("_");
+    let r_wrong = send_raw_bytes(
+        loopback_connect,
+        format!(
+            "GET /health HTTP/1.1\r\nHost: {allowed_host}\r\nAuthorization: Bearer {wrong_tok}\r\nConnection: close\r\n\r\n"
+        )
+        .as_bytes(),
+    )?;
+    assert!(
+        reply_has_status(&r_wrong, "401"),
+        "wrong Bearer must return 401, got {}",
+        r_wrong.status_line
+    );
+
+    // Valid Bearer -> 200 OK
+    let r_ok = send_raw_bytes(
+        loopback_connect,
+        format!(
+            "GET /health HTTP/1.1\r\nHost: {allowed_host}\r\nAuthorization: Bearer {tok_val}\r\nConnection: close\r\n\r\n"
+        )
+        .as_bytes(),
+    )?;
+    assert!(
+        reply_has_status(&r_ok, "200"),
+        "valid Bearer must return 200 OK, got {} ({})",
+        r_ok.status_line,
+        r_ok.body
+    );
+
+    // .well-known stays public per RFC 9728 and reflects validated remote Host
+    let wk = send_raw_bytes(
+        loopback_connect,
+        format!(
+            "GET /.well-known/oauth-protected-resource HTTP/1.1\r\nHost: {allowed_host}\r\nConnection: close\r\n\r\n"
+        )
+        .as_bytes(),
+    )?;
+    assert!(
+        reply_has_status(&wk, "200"),
+        ".well-known must stay public without Bearer, got {}",
+        wk.status_line
+    );
+    assert!(
+        wk.body.contains(&format!("http://{allowed_host}/mcp")),
+        ".well-known must reflect validated remote Host `{allowed_host}`, body={}",
+        wk.body
+    );
+
+    Ok(())
+}
+
+#[test]
+fn http_mg12b_semaphore_caps_concurrency_at_128_and_recovers() -> DynResult<()> {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    let addr = pick_unused_loopback_addr()?;
+    let bind_str = addr.to_string();
+    let _srv = spawn_http_server(&["--bind", &bind_str], &[], addr)?;
+
+    // Saturate all 128 concurrency permits with idle sockets
+    let mut held = Vec::with_capacity(128);
+    for _ in 0..128 {
+        let s = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+        held.push(s);
+    }
+    std::thread::sleep(Duration::from_millis(60));
+
+    // 129th request must be shed rather than served concurrently
+    let mut s_129 = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
+    s_129.set_read_timeout(Some(Duration::from_millis(400)))?;
+    let _ =
+        s_129.write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    let mut buf_129 = Vec::new();
+    let _ = s_129.read_to_end(&mut buf_129);
+    let txt_129 = String::from_utf8_lossy(&buf_129);
+    assert!(
+        !txt_129.contains("HTTP/1.1 200"),
+        "129th concurrent connection exceeded semaphore cap of 128 and still got 200 OK"
+    );
+
+    // Dropping held permits allows healthy recovery
+    held.clear();
+    std::thread::sleep(Duration::from_millis(60));
+    let r_healthy = send_raw_bytes(
+        addr,
+        b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )?;
+    assert!(
+        reply_has_status(&r_healthy, "200"),
+        "healthy request after permit release must return 200 OK, got {}",
+        r_healthy.status_line
+    );
+
+    Ok(())
+}
+
+#[test]
+fn http_16e_dead_431_framing_options_rpc_parity_and_cli_flags() -> DynResult<()> {
+    // 1. CLI flag strictness: trailing flags, flag-as-value, unknown flag -> non-zero within 2s
+    for bad_args in [
+        vec!["--bind"],
+        vec!["--region"],
+        vec!["--allowed-host"],
+        vec!["--bind", "--region", "us-east-1"],
+        vec!["--unknown-flag"],
+        vec!["--bind", "127.0.0.1:0", "--region"],
+        vec!["--bind", "127.0.0.1:0", "--unknown-flag"],
+    ] {
+        let desc = format!("malformed CLI args `{bad_args:?}`");
+        assert_cli_exits_nonzero_quickly(&bad_args, &[], false, &desc)?;
+    }
+
+    let addr = pick_unused_loopback_addr()?;
+    let bind_str = addr.to_string();
+    let _srv = spawn_http_server(&["--bind", &bind_str], &[], addr)?;
+
+    // 2. >16 KiB header section -> real 431 (not 400); premature header EOF -> 400
+    let big_hdr = "x".repeat(17_000);
+    let r_431 = send_raw_bytes(
+        addr,
+        format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: {big_hdr}\r\n\r\n").as_bytes(),
+    )?;
+    assert!(
+        reply_has_status(&r_431, "431"),
+        ">16 KiB headers must return 431, got {}",
+        r_431.status_line
+    );
+
+    // 3. Unframed POST /mcp -> 411 Length Required; Content-Length: 0 -> 400 / -32700
+    let r_411 = send_raw_bytes(
+        addr,
+        b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
+    )?;
+    assert!(
+        reply_has_status(&r_411, "411"),
+        "unframed POST /mcp must return 411, got {}",
+        r_411.status_line
+    );
+
+    let r_empty = send_raw_bytes(
+        addr,
+        b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    )?;
+    assert!(
+        reply_has_status(&r_empty, "400") && r_empty.body.contains("-32700"),
+        "empty Content-Length: 0 POST must return 400 / -32700, got {} ({})",
+        r_empty.status_line,
+        r_empty.body
+    );
+
+    // 4. OPTIONS scoped to /mcp and /mcp/; OPTIONS /health -> 405
+    let r_opt_health = send_raw_bytes(
+        addr,
+        b"OPTIONS /health HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://localhost:3000\r\nConnection: close\r\n\r\n",
+    )?;
+    assert!(
+        reply_has_status(&r_opt_health, "405"),
+        "OPTIONS /health must return 405, got {}",
+        r_opt_health.status_line
+    );
+    let r_opt_slash = send_raw_bytes(
+        addr,
+        b"OPTIONS /mcp/ HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://localhost:3000\r\nConnection: close\r\n\r\n",
+    )?;
+    assert!(
+        reply_has_status(&r_opt_slash, "204"),
+        "OPTIONS /mcp/ must return 204, got {}",
+        r_opt_slash.status_line
+    );
+
+    // 5. Notification with id -> 400 (-32600); notification without id -> 202; non-notification without id -> 400 (-32600)
+    let notif_with_id = r#"{"jsonrpc":"2.0","id":7,"method":"notifications/initialized"}"#;
+    let r_nid = send_raw_bytes(
+        addr,
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{notif_with_id}",
+            notif_with_id.len()
+        )
+        .as_bytes(),
+    )?;
+    assert!(
+        reply_has_status(&r_nid, "400") && r_nid.body.contains("-32600"),
+        "notification with id must return 400/-32600, got {} ({})",
+        r_nid.status_line,
+        r_nid.body
+    );
+
+    let notif_ok = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+    let r_nok = send_raw_bytes(
+        addr,
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{notif_ok}",
+            notif_ok.len()
+        )
+        .as_bytes(),
+    )?;
+    assert!(
+        reply_has_status(&r_nok, "202"),
+        "notification without id must return 202, got {}",
+        r_nok.status_line
+    );
+
+    let req_no_id = r#"{"jsonrpc":"2.0","method":"ping"}"#;
+    let r_rni = send_raw_bytes(
+        addr,
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{req_no_id}",
+            req_no_id.len()
+        )
+        .as_bytes(),
+    )?;
+    assert!(
+        reply_has_status(&r_rni, "400") && r_rni.body.contains("-32600"),
+        "non-notification missing id must return 400/-32600, got {} ({})",
+        r_rni.status_line,
+        r_rni.body
+    );
+
+    // 6. Whitespace-padded method -> 400 (-32600); whitespace-padded tool name -> 400 (-32602)
+    let padded_method = r#"{"jsonrpc":"2.0","id":8,"method":" ping "}"#;
+    let r_pm = send_raw_bytes(
+        addr,
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{padded_method}",
+            padded_method.len()
+        )
+        .as_bytes(),
+    )?;
+    assert!(
+        reply_has_status(&r_pm, "400") && r_pm.body.contains("-32600"),
+        "whitespace-padded method must return 400/-32600, got {} ({})",
+        r_pm.status_line,
+        r_pm.body
+    );
+
+    let padded_tool = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":" monaa_doctor ","arguments":{}}}"#;
+    let r_pt = send_raw_bytes(
+        addr,
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{padded_tool}",
+            padded_tool.len()
+        )
+        .as_bytes(),
+    )?;
+    assert!(
+        reply_has_status(&r_pt, "400") && r_pt.body.contains("-32602"),
+        "whitespace-padded tool name must return 400/-32602, got {} ({})",
+        r_pt.status_line,
+        r_pt.body
+    );
+
+    Ok(())
+}
