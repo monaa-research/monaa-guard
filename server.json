@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.monaa-research/monaa-guard",
   "title": "monaa-guard",
-  "description": "Pure-Rust MCP firewall & 4.24x (76.4% savings) compactor, hooks, recovery & evictor: 8 tools.",
+  "description": "Pure-Rust MCP firewall, 78.3%/4.60x compactor, hooks, recovery & evictor: 9 tools.",
   "repository": {
     "url": "https://github.com/monaa-research/monaa-guard",
     "source": "github",
@@ -29,7 +29,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.2.1/monaa-guard-v0.2.1-aarch64-apple-darwin.mcpb",
       "version": "0.2.1",
-      "fileSha256": "27e7f88ee88da34cb5ef3ac386226d2de16bb2a21500539c619674754255e9bf",
+      "fileSha256": "02cdf96813b949aed1a0400c8e95b3c9fc6dc31cf566df1a3858b61472ede2db",
       "transport": {
         "type": "stdio"
       }
@@ -38,7 +38,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.2.1/monaa-guard-v0.2.1-x86_64-apple-darwin.mcpb",
       "version": "0.2.1",
-      "fileSha256": "51eb4ef4738da47beee568fe656cf98534154cc96c836ba6c916c9279221164b",
+      "fileSha256": "083288cc48eeb3f7a5e95b6d711c9de55d6c93a91520a2083b2fe08d3f157f39",
       "transport": {
         "type": "stdio"
       }
@@ -47,7 +47,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.2.1/monaa-guard-v0.2.1-x86_64-unknown-linux-musl.mcpb",
       "version": "0.2.1",
-      "fileSha256": "55bd6a795e4a1aac0aa54453771b4d6de795bbd692b844ca0958bcaeaeaf7188",
+      "fileSha256": "8abbe7915540e905edc1654e80326bd8a5af2564c6d79ff95bf30cea8681b595",
       "transport": {
         "type": "stdio"
       }
@@ -56,7 +56,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.2.1/monaa-guard-v0.2.1-aarch64-unknown-linux-musl.mcpb",
       "version": "0.2.1",
-      "fileSha256": "fb40f0699815d9d2f5255486b0828f8b50dc143303fe7a457dcbe40b87ac3b74",
+      "fileSha256": "72a8730c4c41144907c1072b0fe9e2260c9dc07d163ca92c45d2c5c8d5171e88",
       "transport": {
         "type": "stdio"
       }
@@ -65,7 +65,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.2.1/monaa-guard-v0.2.1-x86_64-pc-windows-gnu.mcpb",
       "version": "0.2.1",
-      "fileSha256": "1eea77b2b8a0f49cc4789a706b12c84c7690b6c6dc21e7472c5639063cd53c69",
+      "fileSha256": "ad24bcc4d3963464b928827b86e57a171c8897f8840524644b3d1a57e76ad948",
       "transport": {
         "type": "stdio"
       }
