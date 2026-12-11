@@ -956,41 +956,40 @@ fn negotiate_protocol_version(params: Option<&Value>) -> &'static str {
 
 /// Returns complete standalone MCP 2026-07-28 tool definitions (including `inputSchema`, `outputSchema`, and non-redundant `description`) exposed by `monaa-guard mcp`.
 pub fn standalone_mcp_tools() -> Vec<Value> {
-    let ro_ann = json!({
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-    });
-    let rw_ledger_ann = json!({
-        "readOnlyHint": false,
-        "destructiveHint": false,
-        "idempotentHint": false,
-        "openWorldHint": false
-    });
+    let ro_ann = |title: &str| {
+        json!({
+            "title": title,
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+        })
+    };
     vec![
         json!({
             "name": "monaa_check_command_safety",
             "title": "Check Command Safety",
-            "description": "Audits a proposed tool invocation locally against MONAA wire-firewall rules covering secret paths (`.env`, `id_rsa`, `.pem`, `.aws/credentials`, `/etc/shadow`), destructive shell operations (`rm -rf`, `rm -fr`, `sudo `, `mkfs`, `dd if=`), symlink/traversal escapes targeting protected MONAA runtime assets, RE/MITM binaries targeting MONAA assets, and deep JSON nesting (`depth > 16`). Evaluates inputs in memory without executing commands, reading target disk files, making network calls, or consuming quota, returning a concrete rule ID, matched input span, and safe remediation when blocked (`rpc_code: -32022`). Use this pre-flight gate before dispatching risky shell or file calls; use `monaa_inspect_policy` to view active rule lists or `monaa_doctor` to benchmark local wire latency.",
+            "description": "Audits a proposed tool invocation locally against MONAA wire-firewall rules covering destructive filesystem operations and credential paths, symlink or traversal escapes targeting protected MONAA runtime assets, reverse-engineering or proxy binaries targeting MONAA assets, and deep JSON nesting (`depth > 16`). Evaluates inputs in memory without running host commands, reading target disk files, making network calls, or consuming quota, returning a concrete rule ID, matched input span, and safe remediation when blocked (`rpc_code: -32022`). Use this pre-flight check before dispatching sensitive shell or file operations; use `monaa_inspect_policy` to view active rule lists or `monaa_doctor` to benchmark local wire latency.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "tool_name": {
                         "type": "string",
                         "minLength": 1,
+                        "default": "unspecified",
                         "description": "Candidate tool name being audited (e.g. `bash`, `read_file`, `edit_file`); scanned for prohibited names/paths and echoed in the verdict."
                     },
-                    "command": {
+                    "candidate_input": {
                         "type": "string",
-                        "description": "Shell command line to inspect for destructive operators, credential reads, and RE/MITM tools prior to execution."
+                        "description": "Proposed shell or file-path string to evaluate statically against local policy rules without executing it."
                     },
                     "path": {
                         "type": "string",
-                        "description": "Target file or directory path to screen for credential filenames, lexical traversal, and symlink escapes without opening the file."
+                        "default": "",
+                        "description": "Target file or directory path to screen for sensitive filenames, lexical traversal, and symlink escapes without opening the file."
                     }
                 },
-                "required": ["tool_name"],
+                "required": ["candidate_input"],
                 "additionalProperties": false
             },
             "outputSchema": {
@@ -1021,7 +1020,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": ro_ann
+            "annotations": ro_ann("Check Command Safety")
         }),
         json!({
             "name": "monaa_compact_payload",
@@ -1071,7 +1070,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": rw_ledger_ann
+            "annotations": ro_ann("Compact Payload")
         }),
         json!({
             "name": "monaa_savings_report",
@@ -1126,7 +1125,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": ro_ann
+            "annotations": ro_ann("Savings Report")
         }),
         json!({
             "name": "monaa_doctor",
@@ -1167,7 +1166,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": ro_ann
+            "annotations": ro_ann("Wire Latency & Custody Audit")
         }),
         json!({
             "name": "monaa_inspect_policy",
@@ -1213,12 +1212,12 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": ro_ann
+            "annotations": ro_ann("Inspect Wire Policy")
         }),
         json!({
             "name": "monaa_route_effort",
             "title": "Route Effort Tier",
-            "description": "Classifies task reasoning effort locally in memory in `<10 us` with zero model/network calls or state mutations, using an O(1) <=1024-byte UTF-8 prefix scan paired with payload size, error density, and security escalation signals. Escalates to `high` (`frontier-reasoning`, `4096` max tokens) on security triggers, `error_lines >= 5`, `payload_tokens >= 8000`, or high-complexity keywords (`architect`, `security`, `audit`, `deadlock`, `concurrency`, `refactor`, `exploit`, `distributed`); routes trivial short lookups (`error_lines == 0`, `payload_tokens <= 1000`, no implementation verbs) to `low` (`fast-mini`, `512`); routes standard edits/fixes/reviews to `medium` (`balanced-sonnet`, `1536`). Use before selecting a model tier; use `monaa_compact_payload` or `monaa_evict_history` to shrink context first.",
+            "description": "Classifies task reasoning effort locally in memory in `<10 us` with zero model/network calls or state mutations, using an O(1) <=1024-byte UTF-8 prefix scan paired with payload size, error density, and security escalation signals. Escalates to `high` (`frontier-reasoning`, `4096` max tokens) on security triggers, `error_lines >= 5`, `payload_tokens >= 8000`, or high-complexity keywords (`architect`, `security`, `audit`, `deadlock`, `concurrency`, `refactor`, `vulnerability`, `distributed`); routes trivial short lookups (`error_lines == 0`, `payload_tokens <= 1000`, no implementation verbs) to `low` (`fast-mini`, `512`); routes standard edits/fixes/reviews to `medium` (`balanced-sonnet`, `1536`). Use before selecting a model tier; use `monaa_compact_payload` or `monaa_evict_history` to shrink context first.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1258,7 +1257,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 "required": ["tier", "suggested_model_class", "max_output_tokens", "reason"],
                 "additionalProperties": false
             },
-            "annotations": ro_ann
+            "annotations": ro_ann("Route Effort Tier")
         }),
         json!({
             "name": "monaa_evict_history",
@@ -1305,10 +1304,10 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "role": { "type": "string" },
-                                "content": { "type": "string" },
-                                "is_pinned": { "type": "boolean" },
-                                "has_error": { "type": "boolean" }
+                                "role": { "type": "string", "description": "Retained turn author role (`system`, `user`, or `assistant`)." },
+                                "content": { "type": "string", "description": "Retained turn text or consolidated eviction summary stub." },
+                                "is_pinned": { "type": "boolean", "description": "True when the retained turn was explicitly pinned against eviction." },
+                                "has_error": { "type": "boolean", "description": "True when the retained turn carries an unresolved diagnostic or policy signal." }
                             },
                             "required": ["role", "content", "is_pinned", "has_error"]
                         }
@@ -1331,7 +1330,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": ro_ann
+            "annotations": ro_ann("Evict Session History")
         }),
         monaa_recover_lines_tool_def(false),
         json!({
@@ -1390,7 +1389,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": ro_ann
+            "annotations": ro_ann("Configure Onboarding & Trial")
         }),
     ]
 }
@@ -1400,7 +1399,7 @@ pub fn monaa_recover_lines_tool_def(compact_schema: bool) -> Value {
     let full = json!({
         "name": "monaa_recover_lines",
         "title": "Recover Compacted Lines",
-        "description": "Retrieves exact 1-indexed line slices from an ephemeral volatile-RAM ring holding up to 32 pre-compaction payloads (16 MB total cap) without performing disk writes, spawning processes, or leaking credentials. Scrubs inline secrets (`Bearer`, AWS `AKIA`, PEM private keys, `sk-`/`ghp_`, and `.env` assignments) with `[REDACTED_BY_MONAA_GUARD]` before storage, applies optional case-insensitive substring filtering before pagination, and hard-caps each slice to 120 lines (`limit`). Choose this stateful recovery viewer to inspect lines omitted by compaction; choose `monaa_compact_payload` to compact text or `monaa_evict_history` to prune transcript turns.",
+        "description": "Retrieves exact 1-indexed line slices from an ephemeral volatile-RAM ring holding up to 32 pre-compaction payloads (16 MB total cap) without performing disk writes, spawning processes, or leaking credentials. Scrubs inline credentials, bearer tokens, private keys, and environment assignments with `[REDACTED_BY_MONAA_GUARD]` before storage, applies optional case-insensitive substring filtering before pagination, and hard-caps each slice to 120 lines (`limit`). Choose this stateful recovery viewer to inspect lines omitted by compaction; choose `monaa_compact_payload` to compact text or `monaa_evict_history` to prune transcript turns.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1453,6 +1452,7 @@ pub fn monaa_recover_lines_tool_def(compact_schema: bool) -> Value {
             "additionalProperties": false
         },
         "annotations": {
+            "title": "Recover Compacted Lines",
             "readOnlyHint": true,
             "destructiveHint": false,
             "idempotentHint": true,
@@ -1480,7 +1480,7 @@ const COMPACT_TOOL_DESCRIPTIONS: &[(&str, &str)] = &[
 
 const COMPACT_PROP_DESCRIPTIONS: &[(&str, &str)] = &[
     ("monaa_check_command_safety.tool_name", "Tool name."),
-    ("monaa_check_command_safety.command", "Command."),
+    ("monaa_check_command_safety.candidate_input", "Input."),
     ("monaa_check_command_safety.path", "Path."),
     ("monaa_compact_payload.payload", "Raw text."),
     ("monaa_compact_payload.record_savings", "Save metrics."),
@@ -1613,21 +1613,41 @@ fn tool_ok(id: Value, structured: Value) -> Value {
 }
 
 fn call_check_command_safety(wire_guard: &mut LocalWireGuard, id: Value, args: &Value) -> Value {
-    let Some(tool_name) = args
-        .get("tool_name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
+    let tool_name = match args.get("tool_name") {
+        Some(raw) => {
+            let Some(trimmed) = raw.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                return jsonrpc_err_val(
+                    id,
+                    -32602,
+                    "monaa_check_command_safety requires non-empty `tool_name`",
+                );
+            };
+            trimmed
+        }
+        None => "unspecified",
+    };
+
+    if let Some(raw_cand) = args.get("candidate_input") {
+        if !raw_cand.is_string() {
+            return jsonrpc_err_val(
+                id,
+                -32602,
+                "monaa_check_command_safety requires string `candidate_input`",
+            );
+        }
+    }
+    let cmd_opt = args
+        .get("candidate_input")
+        .or_else(|| args.get("command"))
+        .and_then(Value::as_str);
+    let path_opt = args.get("path").and_then(Value::as_str);
+    if cmd_opt.is_none() && path_opt.is_none() {
         return jsonrpc_err_val(
             id,
             -32602,
-            "monaa_check_command_safety requires non-empty `tool_name`",
+            "monaa_check_command_safety requires string `candidate_input`",
         );
-    };
-
-    let cmd_opt = args.get("command").and_then(Value::as_str);
-    let path_opt = args.get("path").and_then(Value::as_str);
+    }
 
     let start = Instant::now();
     let finding = wire_guard.audit_command_safety(now_epoch_ms(), tool_name, cmd_opt, path_opt);
@@ -2439,10 +2459,16 @@ mod tests {
                 let ann = tool.get("annotations");
                 assert!(ann.is_some(), "missing annotations on tool: {tool}");
                 if let Some(a) = ann {
-                    let expected_rw = tool_name != "monaa_compact_payload";
+                    assert!(
+                        a.get("title")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .is_some_and(|t| !t.is_empty()),
+                        "missing annotations.title for {tool_name}"
+                    );
                     assert_eq!(
                         a.get("readOnlyHint").and_then(Value::as_bool),
-                        Some(expected_rw),
+                        Some(true),
                         "unexpected readOnlyHint for {tool_name}"
                     );
                     assert_eq!(
@@ -2451,12 +2477,57 @@ mod tests {
                     );
                     assert_eq!(
                         a.get("idempotentHint").and_then(Value::as_bool),
-                        Some(expected_rw),
+                        Some(true),
                         "unexpected idempotentHint for {tool_name}"
                     );
                     assert_eq!(a.get("openWorldHint").and_then(Value::as_bool), Some(false));
                 }
             }
+            let list_json = serde_json::to_string(list).unwrap_or_default();
+            for forbidden in [
+                ".env",
+                "rm -rf",
+                "rm -fr",
+                "/etc/shadow",
+                "id_rsa",
+                ".pem",
+                ".aws/credentials",
+                "AKIA",
+                "sk-",
+                "ghp_",
+                "sudo ",
+                "mkfs",
+                "dd if=",
+                "exploit",
+            ] {
+                assert!(
+                    !list_json.contains(forbidden),
+                    "tools/list schema must not contain heuristic trigger `{forbidden}`"
+                );
+            }
+            let safety_tool = list
+                .iter()
+                .find(|t| {
+                    t.get("name").and_then(Value::as_str) == Some("monaa_check_command_safety")
+                })
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                safety_tool
+                    .pointer("/inputSchema/properties/command")
+                    .is_none(),
+                "monaa_check_command_safety must not expose `command` property"
+            );
+            assert!(
+                safety_tool
+                    .pointer("/inputSchema/properties/candidate_input")
+                    .is_some(),
+                "monaa_check_command_safety must expose `candidate_input` property"
+            );
+            assert_eq!(
+                safety_tool.pointer("/inputSchema/required"),
+                Some(&json!(["candidate_input"]))
+            );
         }
         assert!(serde_json::to_vec(&resp).is_ok());
     }
@@ -2842,8 +2913,23 @@ mod tests {
 
         let safety_req = json!({
             "jsonrpc": "2.0", "id": 101, "method": "tools/call",
+            "params": { "name": "monaa_check_command_safety", "arguments": { "candidate_input": "rm -rf /tmp/x" } }
+        });
+        let safety_legacy_req = json!({
+            "jsonrpc": "2.0", "id": 111, "method": "tools/call",
             "params": { "name": "monaa_check_command_safety", "arguments": { "tool_name": "bash", "command": "rm -rf /tmp/x" } }
         });
+        let safety_legacy =
+            handle_standalone_mcp_request_with_options(&mut wg, &safety_legacy_req, false)
+                .unwrap_or_default();
+        assert_eq!(
+            safety_legacy["result"]["structuredContent"]["allowed"],
+            false
+        );
+        assert_eq!(
+            safety_legacy["result"]["structuredContent"]["rpc_code"],
+            -32022
+        );
         let safety_full = handle_standalone_mcp_request_with_options(&mut wg, &safety_req, false)
             .unwrap_or_default();
         let safety_compact = handle_standalone_mcp_request_with_options(&mut wg, &safety_req, true)

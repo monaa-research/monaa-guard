@@ -1324,7 +1324,7 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
             "method": "tools/call",
             "params": {
                 "name": "monaa_check_command_safety",
-                "arguments": { "tool_name": "bash", "command": "cat .env" }
+                "arguments": { "tool_name": "bash", "candidate_input": "cat .env" }
             }
         }),
         json!({
@@ -1463,10 +1463,16 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
                 );
             }
         }
-        let expected_ro = expected_name != "monaa_compact_payload";
-        assert_eq!(tool["annotations"]["readOnlyHint"], expected_ro);
+        assert!(
+            tool["annotations"]["title"]
+                .as_str()
+                .map(str::trim)
+                .is_some_and(|t| !t.is_empty()),
+            "missing annotations.title for {expected_name}"
+        );
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
         assert_eq!(tool["annotations"]["destructiveHint"], false);
-        assert_eq!(tool["annotations"]["idempotentHint"], expected_ro);
+        assert_eq!(tool["annotations"]["idempotentHint"], true);
         assert_eq!(tool["annotations"]["openWorldHint"], false);
     }
 

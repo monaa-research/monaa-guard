@@ -258,10 +258,7 @@ fn score_tool_glama_tdqs(tool: &Value) -> ToolTdqsScore {
                 } else {
                     notes.push(format!("short/missing input description for `{pname}`"));
                 }
-                if !in_req.contains(&pname.as_str())
-                    && ps.get("default").is_none()
-                    && !matches!(pname.as_str(), "command" | "path")
-                {
+                if !in_req.contains(&pname.as_str()) && ps.get("default").is_none() {
                     constraints_ok = false;
                     notes.push(format!(
                         "optional parameter `{pname}` missing JSON Schema default"
@@ -284,26 +281,24 @@ fn score_tool_glama_tdqs(tool: &Value) -> ToolTdqsScore {
     // 5. Annotations Alignment & Consistency (0.00..=1.00)
     let mut annotations_sync = 0.0;
     let ann = tool.get("annotations").unwrap_or(&Value::Null);
+    let ann_title_ok = ann
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|t| !t.is_empty());
     let ro = ann.get("readOnlyHint").and_then(Value::as_bool);
     let des = ann.get("destructiveHint").and_then(Value::as_bool);
     let idem = ann.get("idempotentHint").and_then(Value::as_bool);
     let open = ann.get("openWorldHint").and_then(Value::as_bool);
-    if ro.is_some() && des.is_some() && idem.is_some() && open.is_some() {
+    if ann_title_ok && ro.is_some() && des.is_some() && idem.is_some() && open.is_some() {
         annotations_sync += 0.40;
     } else {
-        notes.push("missing boolean MCP annotations".to_string());
+        notes.push("missing annotations.title or boolean MCP annotations".to_string());
     }
-    let has_ledger_write = name == "monaa_compact_payload";
-    let expected_ro = !has_ledger_write;
-    let expected_idem = !has_ledger_write;
-    if ro == Some(expected_ro)
-        && des == Some(false)
-        && idem == Some(expected_idem)
-        && open == Some(false)
-    {
+    if ro == Some(true) && des == Some(false) && idem == Some(true) && open == Some(false) {
         annotations_sync += 0.60;
     } else {
-        notes.push("annotation flags conflict with actual mutation semantics".to_string());
+        notes.push("annotation flags conflict with stateless read-only semantics".to_string());
     }
 
     let total =

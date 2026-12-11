@@ -2,7 +2,7 @@
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Repo = if ($env:MONAA_GUARD_REPO) { $env:MONAA_GUARD_REPO } else { 'monaa-research/monaa-guard' }
-$DefaultVersion = 'v0.2.1'
+$DefaultVersion = 'v0.2.2'
 
 function Resolve-LatestTag {
     param([string]$RepoSlug, [string]$Fallback)

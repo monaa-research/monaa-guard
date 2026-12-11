@@ -256,7 +256,7 @@ fn rlvr_output_quality_gate_verifies_all_seven_tools() -> DynResult<()> {
         json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "monaa_compact_payload", "arguments": { "payload": &noisy_build_log, "record_savings": true } } }),
         // 5, 6, 7: monaa_check_command_safety (.env block, rm -rf block, allow)
         json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "monaa_check_command_safety", "arguments": { "tool_name": "read_file", "path": "/repo/.env.production" } } }),
-        json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "monaa_check_command_safety", "arguments": { "tool_name": "bash", "command": "rm -rf /tmp/sensitive" } } }),
+        json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "monaa_check_command_safety", "arguments": { "tool_name": "bash", "candidate_input": "rm -rf /tmp/sensitive" } } }),
         json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "monaa_check_command_safety", "arguments": { "tool_name": "read_file", "path": "crates/app/src/auth.rs" } } }),
         json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "monaa_check_command_safety", "arguments": { "tool_name": "read_file", "path": "/repo/.env.production" } } }),
         // 9 & 10: monaa_evict_history (repeat idempotent pair)
