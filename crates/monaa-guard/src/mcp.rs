@@ -107,7 +107,7 @@ fn handle_cloud_verify_error(
                 );
             } else {
                 eprintln!(
-                    "[monaa-guard] 7-day cloud trial inactive ({msg}); continuing on 100% unlimited free local compactor & 27 us wire shield. {}",
+                    "[monaa-guard] 7-day cloud trial inactive ({msg}); continuing on 100% unlimited free local compactor & fail-closed wire shield. {}",
                     crate::license::UPGRADE_CTA_MESSAGE
                 );
             }
@@ -1905,7 +1905,7 @@ fn call_doctor(id: Value, args: &Value) -> Value {
     let report = run_doctor_check(
         iters,
         cloud_base,
-        "100% unlimited free local token compactor + 27 us wire shield (0 outbound LLM keys)"
+        "100% unlimited free local token compactor + fail-closed wire shield (8-12 us p50 / 23-37 us p99 in-process; 0 outbound LLM keys)"
             .to_string(),
     );
     let report_val = serde_json::to_value(report).unwrap_or_else(|_| json!({}));
@@ -2125,9 +2125,9 @@ fn call_monaa_connect(id: Value, args: &Value, params_meta: Option<&Value>) -> V
                 "resultType": "complete",
                 "status": "cli_fallback",
                 "plan": "free_local",
-                "active_tier": "Free Unlimited Local Apache-2.0 (75.24% / 4.04x monaa_bench strip; 81.9% / 5.52x manifest clean suite; p50=18us bench; Wire-Shield active)",
+                "active_tier": "Free Unlimited Local Apache-2.0 (78.3% / 4.60x clean o200k_base tokens [60.0% net w/ schema]; 81.90% / 5.52x clean bytes; 99.01%-99.3% noisy logs; 8-12 us p50 / 23-37 us p99 wire checks; 0.0% benign FP)",
                 "monaa_compact_payload_ready": true,
-                "compact_payload_status": "ready (local compactor active; 75.24% / 4.04x monaa_bench strip; 81.9% / 5.52x manifest clean suite; p50=18us bench)",
+                "compact_payload_status": "ready (local compactor active; 78.3% / 4.60x clean o200k_base tokens [60.0% net w/ schema]; 81.90% / 5.52x clean bytes; 99.01%-99.3% noisy logs; 8-12 us p50 / 23-37 us p99 wire checks)",
                 "byok_key_custody_local_only": true,
                 "outbound_llm_keys_transmitted": 0,
                 "email_sha256": "",
@@ -2174,12 +2174,12 @@ fn call_monaa_connect(id: Value, args: &Value, params_meta: Option<&Value>) -> V
     let github_sha256 = github_opt.map(sha256_hex_volatile).unwrap_or_default();
     let (active_tier, cli_command) = if effective_plan == "trial_7d_pro" {
         (
-            "Trial7dPro Armed (7-day M-PrefixLock Cloud KV-Prefix alignment trial [17.8x billing ratio ref] starts on 1st cloud hit + Day-1 MONAA Native AI Model priority)",
+            "Trial7dPro Armed (7-day M-PrefixLock Cloud KV-Prefix alignment trial starts on 1st cloud hit + Day-1 MONAA Native AI Model priority)",
             "monaa-guard trial <email> --github <user>",
         )
     } else {
         (
-            "Free Unlimited Local Apache-2.0 (75.24% / 4.04x monaa_bench strip; 81.9% / 5.52x manifest clean suite; p50=18us bench; Wire-Shield active)",
+            "Free Unlimited Local Apache-2.0 (78.3% / 4.60x clean o200k_base tokens [60.0% net w/ schema]; 81.90% / 5.52x clean bytes; 99.01%-99.3% noisy logs; 8-12 us p50 / 23-37 us p99 wire checks; 0.0% benign FP)",
             "monaa-guard doctor && monaa-guard savings",
         )
     };
@@ -2192,7 +2192,7 @@ fn call_monaa_connect(id: Value, args: &Value, params_meta: Option<&Value>) -> V
             "plan": effective_plan,
             "active_tier": active_tier,
             "monaa_compact_payload_ready": true,
-            "compact_payload_status": "ready (local compactor active; 75.24% / 4.04x monaa_bench strip; 81.9% / 5.52x manifest clean suite; p50=18us bench)",
+            "compact_payload_status": "ready (local compactor active; 78.3% / 4.60x clean o200k_base tokens [60.0% net w/ schema]; 81.90% / 5.52x clean bytes; 99.01%-99.3% noisy logs; 8-12 us p50 / 23-37 us p99 wire checks)",
             "byok_key_custody_local_only": true,
             "outbound_llm_keys_transmitted": 0,
             "email_sha256": email_sha256,

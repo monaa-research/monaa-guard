@@ -2315,7 +2315,7 @@ pub fn render_savings_receipt(ledger: &SavingsLedger) -> SavingsReceiptOutput {
         .checked_div(ledger.total_raw_bytes)
         .unwrap_or(0);
 
-    // Uncached BYOK reference: $0.1172 / 1M (117_200 micro-USD) vs closed-cloud M-PrefixLock KV-cached: $0.0066 / 1M (delta $0.1106 / 1M = 110_600 micro-USD).
+    // Uncached vs closed-cloud M-PrefixLock KV-Prefix alignment reference pricing deltas.
     let local_usd_display = format_usd_from_tokens_micro_per_1m(ledger.total_tokens_saved, 117_200);
     let remaining_tokens = ledger
         .total_compacted_bytes
@@ -2325,16 +2325,16 @@ pub fn render_savings_receipt(ledger: &SavingsLedger) -> SavingsReceiptOutput {
 
     let terminal_card = format!(
         "+----------------------------------------------------------------------+\n\
-         | monaa-guard // Free Local Token Compactor & 27 us Wire Shield        |\n\
+         | monaa-guard // Free Local Token Compactor & Fail-Closed Wire Shield  |\n\
          +----------------------------------------------------------------------+\n\
          | Responses Compacted : {responses:<46} |\n\
          | Tokens Saved Local  : {tokens:<46} |\n\
          | Payload Reduction   : {pct}%{pad:<43}|\n\
          | Bloat / Loops Cut   : {bloat} bloat lines · {loops} echoes{tail:<22}|\n\
          | Est. Local Savings  : {local_usd:<46} |\n\
-         | Extra Cloud Waiting : {cloud_usd} (17.8x M-PrefixLock KV Cache){p2:<12}|\n\
+         | Extra Cloud Waiting : {cloud_usd} (M-PrefixLock Cloud KV-Prefix){p2:<12}|\n\
          +----------------------------------------------------------------------+\n\
-         | Saved {local_usd} locally • Extra {cloud_usd} in M-PrefixLock Cloud KV-Prefix (17.8x billing ratio ref)\n\
+         | Saved {local_usd} locally • Extra {cloud_usd} in M-PrefixLock Cloud KV-Prefix\n\
          | Unlock 7-day Cloud Trial + MONAA Native Model Day-1 Priority:       |\n\
          |   monaa-guard trial <your@email.com> --github <github_username>      |\n\
          +----------------------------------------------------------------------+",
@@ -2352,7 +2352,7 @@ pub fn render_savings_receipt(ledger: &SavingsLedger) -> SavingsReceiptOutput {
 
     let markdown_badge = format!(
         "[![monaa-guard savings](https://img.shields.io/badge/monaa--guard-Saved%20{}%20locally%20%E2%80%A2%20Extra%20{}%20via%20M--PrefixLock%20Cloud%20KV--Prefix-10B981?style=flat-square)](https://monaa.tech/guard)\n\
-         > **Saved {local_usd_display} locally** ({} tokens / {reduction_percent}% compacted via `monaa-guard` OSS) • **Extra {cloud_extra_usd_display} waiting in `M-PrefixLock` Cloud `KV-Prefix` alignment** (17.8x billing ratio ref, not local compaction; `-32021` + `M-ReceiptWORM` + Day-1 Priority on Coming Soon MONAA Native AI Model) -> run `monaa-guard trial <email> --github <id>`",
+         > **Saved {local_usd_display} locally** ({} tokens / {reduction_percent}% compacted via `monaa-guard` OSS) • **Extra {cloud_extra_usd_display} waiting in `M-PrefixLock` Cloud `KV-Prefix` alignment** (cloud KV-prefix alignment, not local compaction; `-32021` + `M-ReceiptWORM` + Day-1 Priority on Coming Soon MONAA Native AI Model) -> run `monaa-guard trial <email> --github <id>`",
         local_usd_display.replace('$', "%24"),
         cloud_extra_usd_display.replace('$', "%24"),
         ledger.total_tokens_saved,
@@ -2391,14 +2391,14 @@ pub fn format_trial_reminder_notification(
     let card = if clean_stage == "day6" {
         format!(
             "[M-PrefixLock Cumulative Saved: {cloud_usd} ({cloud_inr}) cloud KV + {local_usd} ({local_inr}) local across {} tokens]\n\
-             ⏳ ~48h left on your 7-Day Cloud Trial — keep M-PrefixLock Cloud KV-Prefix alignment (17.8x billing ratio ref) at monaa.tech/guard (₹9 India No-AutoPay | $3.90 Global).",
+             ⏳ ~48h left on your 7-Day Cloud Trial — keep M-PrefixLock Cloud KV-Prefix alignment at monaa.tech/guard (₹9 India No-AutoPay | $3.90 Global).",
             ledger.total_tokens_saved
         )
     } else {
         let h = hours_left.unwrap_or(24);
         format!(
             "[M-PrefixLock Cumulative Saved: {cloud_usd} ({cloud_inr}) cloud KV + {local_usd} ({local_inr}) local across {} tokens]\n\
-             ⏳ Final {h}h (24h window) on your 7-Day Cloud Trial — keep M-PrefixLock Cloud KV-Prefix alignment (17.8x billing ratio ref) at monaa.tech/guard (₹9 India No-AutoPay | $3.90 Global); after 168h cleanly steps back to 100% unlimited free local compactor.",
+             ⏳ Final {h}h (24h window) on your 7-Day Cloud Trial — keep M-PrefixLock Cloud KV-Prefix alignment at monaa.tech/guard (₹9 India No-AutoPay | $3.90 Global); after 168h cleanly steps back to 100% unlimited free local compactor.",
             ledger.total_tokens_saved
         )
     };

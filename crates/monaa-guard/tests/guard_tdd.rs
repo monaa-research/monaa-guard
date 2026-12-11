@@ -975,7 +975,7 @@ async fn t10_monaa_guard_savings_and_trial_cli_receipt() -> DynResult<()> {
     assert!(receipt.terminal_card.contains("Extra $"));
     assert!(receipt
         .terminal_card
-        .contains("M-PrefixLock Cloud KV-Prefix (17.8x billing ratio ref)"));
+        .contains("M-PrefixLock Cloud KV-Prefix"));
     assert!(receipt
         .markdown_badge
         .contains("shields.io/badge/monaa--guard"));
