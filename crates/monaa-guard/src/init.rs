@@ -65,16 +65,27 @@ fn upsert_claude_hook_entry(
     let Some(entries) = entries_val.as_array_mut() else {
         return;
     };
-    let already_present = entries.iter().any(|entry| {
-        entry
+    let mut found = false;
+    for entry in entries.iter_mut() {
+        let has_cmd = entry
             .get("hooks")
             .and_then(Value::as_array)
             .is_some_and(|list| {
                 list.iter()
                     .any(|h| h.get("command").and_then(Value::as_str) == Some(command))
-            })
-    });
-    if !already_present {
+            });
+        if has_cmd {
+            found = true;
+            if event_name == "PreToolUse"
+                && entry.get("matcher").and_then(Value::as_str) == Some("Bash|Read|Edit|Write")
+            {
+                if let Some(obj) = entry.as_object_mut() {
+                    obj.insert("matcher".to_string(), Value::String(matcher.to_string()));
+                }
+            }
+        }
+    }
+    if !found {
         entries.push(json!({
             "matcher": matcher,
             "hooks": [{
@@ -99,12 +110,7 @@ fn build_claude_settings_json(existing_raw: Option<&str>) -> Result<String, Guar
             *hooks_entry = Value::Object(Map::new());
         }
         if let Some(hooks_obj) = hooks_entry.as_object_mut() {
-            upsert_claude_hook_entry(
-                hooks_obj,
-                "PreToolUse",
-                "Bash|Read|Edit|Write",
-                "monaa-guard hook pre-tool",
-            );
+            upsert_claude_hook_entry(hooks_obj, "PreToolUse", ".*", "monaa-guard hook pre-tool");
             upsert_claude_hook_entry(
                 hooks_obj,
                 "PostToolUse",
@@ -279,7 +285,7 @@ mod tests {
                 settings
                     .pointer("/hooks/PreToolUse/0/matcher")
                     .and_then(Value::as_str),
-                Some("Bash|Read|Edit|Write")
+                Some(".*")
             );
             assert_eq!(
                 settings

@@ -253,13 +253,13 @@ async fn main() -> ExitCode {
             match client.verify_entitlement_remote().await {
                 Ok(_) => {
                     println!(
-                        "Pro BYOK entitlement active via {cloud_base}: cloud 17.8x KV-canonicalizer, -32021 pinning & WORM receipts unlocked."
+                        "Pro BYOK entitlement active via {cloud_base}: M-PrefixLock Cloud KV-Prefix alignment, -32021 pinning & WORM receipts unlocked."
                     );
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
                     eprintln!("Cloud license check declined ({e}).");
-                    println!("Continuing on 100% unlimited free local compactor & 27 us wire shield. {UPGRADE_CTA_MESSAGE}");
+                    println!("Continuing on 100% unlimited free local compactor & fail-closed wire shield. {UPGRADE_CTA_MESSAGE}");
                     ExitCode::FAILURE
                 }
             }
@@ -295,8 +295,8 @@ async fn main() -> ExitCode {
                     println!(
                         "7-day cloud M-PrefixLock trial cert saved to {DEFAULT_CERT_PATH}.\n\
                          Clock starts on your first cloud call (7 full days = {} ms).\n\
-                         Includes: 17.8x M-PrefixLock KV Cache + -32021 schema pinning + M-ReceiptWORM + $5,000 multi-asset cap + Day-1 Priority on Coming Soon MONAA Native AI Model.\n\
-                         After Day 7: smoothly keeps 100% unlimited free local compactor + upgrade at India ₹9 No-AutoPay / Global $3.90 (through Dec 31, 2026).",
+                         Includes: M-PrefixLock Cloud KV-Prefix alignment + -32021 schema pinning + M-ReceiptWORM + $5,000 multi-asset cap + Day-1 Priority on Coming Soon MONAA Native AI Model.\n\
+                         After Day 7: smoothly keeps 100% unlimited free local compactor + upgrade at India ₹9 No-AutoPay -> ₹999 / Global $3.90 Month 1 -> $30/mo.",
                         resp.trial_duration_ms
                     );
                     ExitCode::SUCCESS
@@ -310,9 +310,9 @@ async fn main() -> ExitCode {
         Commands::Doctor => {
             let cert_opt = load_persisted_cert(&PathBuf::from(DEFAULT_CERT_PATH));
             let summary = if cert_opt.is_some() {
-                format!("MONAA_LICENSE_CERT configured -> 17.8x cloud M-PrefixLock + unlimited local compactor at {cloud_base}/v1/guard/*")
+                format!("MONAA_LICENSE_CERT configured -> M-PrefixLock Cloud KV-Prefix alignment + unlimited local compactor at {cloud_base}/v1/guard/*")
             } else {
-                "100% unlimited free local token compactor + 27 us wire shield (0 signup friction). Run `monaa-guard trial <email> --github <id>` for 7-day cloud M-PrefixLock + Day-1 MONAA Native Model priority.".to_string()
+                "100% unlimited free local token compactor + fail-closed wire shield (8-12 us p50 / 23-37 us p99 in-process; 0 signup friction). Run `monaa-guard trial <email> --github <id>` for 7-day cloud M-PrefixLock + Day-1 MONAA Native Model priority.".to_string()
             };
             let report = run_doctor_check(1_000, cloud_base, summary);
             match serde_json::to_string_pretty(&report) {

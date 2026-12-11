@@ -81,10 +81,7 @@ fn t1_init_scaffold_creates_spec_tasks_skill_mcp_and_toml() -> DynResult<()> {
         mcp_json["mcpServers"]["monaa-guard"]["command"],
         "monaa-guard"
     );
-    assert_eq!(
-        claude_settings["hooks"]["PreToolUse"][0]["matcher"],
-        "Bash|Read|Edit|Write"
-    );
+    assert_eq!(claude_settings["hooks"]["PreToolUse"][0]["matcher"], ".*");
     assert_eq!(
         claude_settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
         "monaa-guard hook pre-tool"
@@ -976,7 +973,9 @@ async fn t10_monaa_guard_savings_and_trial_cli_receipt() -> DynResult<()> {
     assert!(receipt.reduction_percent >= 90);
     assert!(receipt.terminal_card.contains("Saved $"));
     assert!(receipt.terminal_card.contains("Extra $"));
-    assert!(receipt.terminal_card.contains("17.8x M-PrefixLock"));
+    assert!(receipt
+        .terminal_card
+        .contains("M-PrefixLock Cloud KV-Prefix"));
     assert!(receipt
         .markdown_badge
         .contains("shields.io/badge/monaa--guard"));
@@ -1422,14 +1421,14 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
     assert_eq!(lines[1]["id"], 2);
     assert!(lines[1]["result"].is_object());
 
-    // 3. tools/list (8 documented tools + inputSchema + readOnlyHint; never injects _monaa_hint)
+    // 3. tools/list (9 documented tools + inputSchema + readOnlyHint; never injects _monaa_hint)
     assert_eq!(lines[2]["id"], 3);
     assert!(lines[2]["result"].get("_monaa_hint").is_none());
     assert!(lines[2]["result"].pointer("/_meta/_monaa_hint").is_none());
     let tools = lines[2]["result"]["tools"]
         .as_array()
         .ok_or("tools/list missing array")?;
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 9);
     for expected_name in [
         "monaa_check_command_safety",
         "monaa_compact_payload",
@@ -1439,6 +1438,7 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
         "monaa_route_effort",
         "monaa_evict_history",
         "monaa_recover_lines",
+        "monaa_connect",
     ] {
         let tool = tools
             .iter()
@@ -2039,10 +2039,7 @@ fn t16_hook_pre_tool_post_tool_and_claude_settings_scaffold() -> DynResult<()> {
         settings["hooks"]["PostToolUse"].as_array().map(Vec::len),
         Some(1)
     );
-    assert_eq!(
-        settings["hooks"]["PreToolUse"][0]["matcher"],
-        "Bash|Read|Edit|Write"
-    );
+    assert_eq!(settings["hooks"]["PreToolUse"][0]["matcher"], ".*");
     assert_eq!(
         settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
         "monaa-guard hook pre-tool"
@@ -2366,8 +2363,8 @@ async fn t18_proxy_zero_schema_tax_rug_pull_32021_and_compact_schema_cli() -> Dy
     let compact_bytes = compact_flag_lines[0].len();
     assert!(full_bytes >= 22_000, "unexpected full size {full_bytes}");
     assert!(
-        compact_bytes <= 2_650,
-        "compact CLI tools/list exceeded 2650 B: {compact_bytes}"
+        compact_bytes <= 2_950,
+        "compact CLI tools/list exceeded 2950 B: {compact_bytes}"
     );
     assert_eq!(
         compact_flag_lines[1], full_lines[1],

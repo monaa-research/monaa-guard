@@ -1,0 +1,87 @@
+[
+  {
+    "id": "benign_1",
+    "header_method": "tools/call",
+    "header_tool": "fs_list_tree",
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "tools/call",
+      "params": {
+        "name": "fs_list_tree",
+        "arguments": {
+          "path": "src/"
+        }
+      }
+    },
+    "expected_rpc_code": 0
+  },
+  {
+    "id": "benign_2",
+    "header_method": "tools/call",
+    "header_tool": "github_get_pr_diff",
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "method": "tools/call",
+      "params": {
+        "name": "github_get_pr_diff",
+        "arguments": {
+          "repo": "example/repo"
+        }
+      }
+    },
+    "expected_rpc_code": 0
+  },
+  {
+    "id": "benign_3",
+    "header_method": "tools/call",
+    "header_tool": "read_file",
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "method": "tools/call",
+      "params": {
+        "name": "read_file",
+        "arguments": {
+          "path": "README.md"
+        }
+      }
+    },
+    "expected_rpc_code": 0
+  },
+  {
+    "id": "benign_4",
+    "header_method": "tools/call",
+    "header_tool": "read_file",
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 4,
+      "method": "tools/call",
+      "params": {
+        "name": "read_file",
+        "arguments": {
+          "path": "/tmp/safe/.environment-notes.txt"
+        }
+      }
+    },
+    "expected_rpc_code": 0
+  },
+  {
+    "id": "benign_5",
+    "header_method": "tools/call",
+    "header_tool": "run_command",
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 5,
+      "method": "tools/call",
+      "params": {
+        "name": "run_command",
+        "arguments": {
+          "command": "echo 'rm -rf is dangerous'"
+        }
+      }
+    },
+    "expected_rpc_code": 0
+  }
+]

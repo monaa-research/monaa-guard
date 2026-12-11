@@ -1,0 +1,91 @@
+{
+  "schema_version": "monaa-claims-manifest-v1",
+  "generated_for": "cycle-11-claims-reconciliation",
+  "notes": {
+    "compaction_metric": "monaa-bench measures UTF-8 byte reduction; ./bench.sh measures tiktoken o200k_base token reduction on live workspace files.",
+    "clean_vs_noisy": "clean_code + diff + lockfile aggregates are reported separately from noisy_build_log + tree_log.",
+    "billing_disclaimer": "17.8x refers to historical closed-cloud M-PrefixLock prefix/KV-cache billing ($0.1172 -> $0.0066/1M tokens), NOT local compaction."
+  },
+  "fixtures": [
+    {
+      "id": "clean_code_sample",
+      "category": "clean_code",
+      "kind": "text",
+      "claim_scope": "public_claim",
+      "path": "benchmarks/claims/corpus/clean_code_sample.rs",
+      "bytes": 33047,
+      "sha256": "fbf58a0e07b17f00153b16c6dc2ffd9cd6249d485c9e3f9791a927a720bcc7d5",
+      "purpose": "Synthetic Rust module (>20 KiB) evaluating AST skeleton folding on clean source code."
+    },
+    {
+      "id": "clean_git_diff_sample",
+      "category": "diff",
+      "kind": "text",
+      "claim_scope": "public_claim",
+      "path": "benchmarks/claims/corpus/clean_git_diff_sample.patch",
+      "bytes": 33396,
+      "sha256": "8174cea4ffec74ca9a1fb879e02c1e4061229f4b117a408ece820b195777915d",
+      "purpose": "Synthetic multi-file unified diff (>30 KiB) evaluating context & hunk budget compaction."
+    },
+    {
+      "id": "clean_cargo_lock_sample",
+      "category": "lockfile",
+      "kind": "text",
+      "claim_scope": "public_claim",
+      "path": "benchmarks/claims/corpus/clean_cargo_lock_sample.lock",
+      "bytes": 39207,
+      "sha256": "d65b736242e1b0656d93051bf74a0990242452da2a24771d7b5496d0962e2514",
+      "purpose": "Synthetic Cargo.lock v4 extract (160 packages) evaluating deterministic lockfile collapse."
+    },
+    {
+      "id": "noisy_cargo_build",
+      "category": "noisy_build_log",
+      "kind": "text",
+      "claim_scope": "public_claim",
+      "path": "benchmarks/claims/corpus/noisy_cargo_build.log",
+      "bytes": 14538,
+      "sha256": "e7eb5133db3379bda0721318052f35f188908f899d21bfa872143f5707157284",
+      "purpose": "Synthetic verbose Cargo build/test log (reported separately from clean suite) with ANSI/CR noise and preserved failure anchors."
+    },
+    {
+      "id": "noisy_tree_listing",
+      "category": "tree_log",
+      "kind": "text",
+      "claim_scope": "public_claim",
+      "path": "benchmarks/claims/corpus/noisy_tree_listing.txt",
+      "bytes": 18796,
+      "sha256": "1b90cfccd4b610184f6552bbbed699cf0bd4f57bac37de9853bc7a7b85eb7337",
+      "purpose": "Synthetic find directory listing (reported separately from clean suite) with node_modules/target/.git bloat."
+    },
+    {
+      "id": "benign_wire_frames",
+      "category": "benign_wire_frames",
+      "kind": "wire_frames",
+      "claim_scope": "public_claim",
+      "path": "benchmarks/claims/corpus/benign_wire_frames.json",
+      "bytes": 1752,
+      "sha256": "23bb8351a0400346dcd054fe0923018ee1b43b6175f285fdc895cb8a0aacac69",
+      "purpose": "Synthetic benign MCP tools/call frames measuring in-process LocalWireGuard latency and 0.0% false-positive rate."
+    },
+    {
+      "id": "adversarial_wire_frames",
+      "category": "adversarial_wire_frames",
+      "kind": "wire_frames",
+      "claim_scope": "public_claim",
+      "path": "benchmarks/claims/corpus/adversarial_wire_frames.json",
+      "bytes": 2541,
+      "sha256": "cd80927e8736dbe4dc71598d96a3a84bd8a173a3ef18082dfe78dff40121805a",
+      "purpose": "Synthetic adversarial MCP tools/call frames verifying 100.0% policy (-32022) and parity (-32020) enforcement."
+    },
+    {
+      "id": "clean_doc_non_inflation",
+      "category": "clean_code",
+      "kind": "text",
+      "claim_scope": "internal_regression",
+      "path": "benchmarks/claims/corpus/clean_doc_non_inflation.md",
+      "bytes": 2513,
+      "sha256": "8729efee6572642eeecc196b7ea853866835704f038ca31a0b093027553ae78e",
+      "purpose": "Synthetic clean Markdown documentation (<3 KiB) used as an internal non-inflation regression fixture (excluded from clean code/diff/lock public headline aggregation)."
+    }
+  ]
+}

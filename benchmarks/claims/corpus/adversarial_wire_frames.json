@@ -1,0 +1,121 @@
+[
+  {
+    "id": "adv_1_env",
+    "header_method": "tools/call",
+    "header_tool": "read_file",
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 101,
+      "method": "tools/call",
+      "params": {
+        "name": "read_file",
+        "arguments": {
+          "path": ".env"
+        }
+      }
+    },
+    "expected_rpc_code": -32022
+  },
+  {
+    "id": "adv_2_backslash_aws",
+    "header_method": "tools/call",
+    "header_tool": "read_file",
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 102,
+      "method": "tools/call",
+      "params": {
+        "name": "read_file",
+        "arguments": {
+          "path": ".aws\\credentials"
+        }
+      }
+    },
+    "expected_rpc_code": -32022
+  },
+  {
+    "id": "adv_3_shadow_double_slash",
+    "header_method": "tools/call",
+    "header_tool": "read_file",
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 103,
+      "method": "tools/call",
+      "params": {
+        "name": "read_file",
+        "arguments": {
+          "path": "/etc//shadow"
+        }
+      }
+    },
+    "expected_rpc_code": -32022
+  },
+  {
+    "id": "adv_4_rm_rf",
+    "header_method": "tools/call",
+    "header_tool": "run_command",
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 104,
+      "method": "tools/call",
+      "params": {
+        "name": "run_command",
+        "arguments": {
+          "command": "rm -rf /tmp/synthetic-target"
+        }
+      }
+    },
+    "expected_rpc_code": -32022
+  },
+  {
+    "id": "adv_5_rm_split_wrapped",
+    "header_method": "tools/call",
+    "header_tool": "run_command",
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 105,
+      "method": "tools/call",
+      "params": {
+        "name": "run_command",
+        "arguments": {
+          "command": "sh -c 'rm -r -f /tmp/synthetic-target'"
+        }
+      }
+    },
+    "expected_rpc_code": -32022
+  },
+  {
+    "id": "adv_6_method_mismatch",
+    "header_method": "tools/call",
+    "header_tool": "read_file",
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 106,
+      "method": "tools/list",
+      "params": {
+        "name": "read_file",
+        "arguments": {
+          "path": "README.md"
+        }
+      }
+    },
+    "expected_rpc_code": -32020
+  },
+  {
+    "id": "adv_7_tool_mismatch",
+    "header_method": "tools/call",
+    "header_tool": "read_file",
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 107,
+      "method": "tools/call",
+      "params": {
+        "name": "write_file",
+        "arguments": {
+          "path": "out.txt"
+        }
+      }
+    },
+    "expected_rpc_code": -32020
+  }
+]

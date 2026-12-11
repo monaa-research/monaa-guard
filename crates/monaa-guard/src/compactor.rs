@@ -373,6 +373,14 @@ fn fold_lockfile_skeleton(raw: &str) -> (String, u64) {
     (out.join("\n"), collapsed)
 }
 
+fn floor_utf8_boundary(s: &str, max_byte: usize) -> usize {
+    let mut end = s.len().min(max_byte);
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
 fn is_diff_commit_header(line: &str) -> bool {
     line.starts_with("commit ")
         || line.starts_with("Author:")
@@ -537,7 +545,8 @@ fn fold_git_diff_skeleton(raw: &str) -> (String, u64) {
             }
             if total_emitted_bytes >= DIFF_STAGE2_CAP_BYTES + 2_000 {
                 if line.starts_with("commit ") {
-                    let short = if line.len() > 19 { &line[..19] } else { line };
+                    let short_end = floor_utf8_boundary(line, 19);
+                    let short = line.get(..short_end).unwrap_or(line);
                     push_line(
                         &mut out,
                         &mut total_emitted_bytes,
@@ -939,11 +948,7 @@ fn looks_like_scraped_html(trimmed_start: &str) -> bool {
     if !(next.is_ascii_alphabetic() || next == b'!' || next == b'/') {
         return false;
     }
-    let head_len = trimmed_start.len().min(512);
-    let mut safe_end = head_len;
-    while safe_end > 0 && !trimmed_start.is_char_boundary(safe_end) {
-        safe_end -= 1;
-    }
+    let safe_end = floor_utf8_boundary(trimmed_start, 512);
     let head_lower = trimmed_start[..safe_end].to_ascii_lowercase();
     head_lower.starts_with("<!doctype")
         || head_lower.starts_with("<html")
@@ -1211,8 +1216,8 @@ fn fold_inline_base64_data_uris(line: &str) -> (String, u64) {
         let data_start = i + rel_data;
         out.push_str(&line[i..data_start]);
 
-        let search_limit = line.len().min(data_start + 80);
-        let prefix_slice = &line[data_start..search_limit];
+        let search_limit = floor_utf8_boundary(line, data_start.saturating_add(80));
+        let prefix_slice = line.get(data_start..search_limit).unwrap_or("");
         if let Some(rel_b64) = prefix_slice.find(";base64,") {
             let mime = &prefix_slice[5..rel_b64];
             let valid_mime = !mime.is_empty()
@@ -1277,8 +1282,9 @@ fn skip_leading_timestamp(line: &str) -> Option<(usize, usize)> {
         return None;
     }
     if bytes[0] == b'[' {
-        let close = line[1..line.len().min(42)].find(']')?;
-        let inner = &line[1..1 + close];
+        let search_end = floor_utf8_boundary(line, 42);
+        let close = line.get(1..search_end)?.find(']')?;
+        let inner = line.get(1..1 + close)?;
         if inner.contains(':')
             && inner.bytes().any(|b| b.is_ascii_digit())
             && inner.bytes().all(|b| {
@@ -2309,7 +2315,7 @@ pub fn render_savings_receipt(ledger: &SavingsLedger) -> SavingsReceiptOutput {
         .checked_div(ledger.total_raw_bytes)
         .unwrap_or(0);
 
-    // Uncached BYOK reference: $0.1172 / 1M (117_200 micro-USD) vs closed-cloud M-PrefixLock KV-cached: $0.0066 / 1M (delta $0.1106 / 1M = 110_600 micro-USD).
+    // Uncached vs closed-cloud M-PrefixLock KV-Prefix alignment reference pricing deltas.
     let local_usd_display = format_usd_from_tokens_micro_per_1m(ledger.total_tokens_saved, 117_200);
     let remaining_tokens = ledger
         .total_compacted_bytes
@@ -2319,16 +2325,16 @@ pub fn render_savings_receipt(ledger: &SavingsLedger) -> SavingsReceiptOutput {
 
     let terminal_card = format!(
         "+----------------------------------------------------------------------+\n\
-         | monaa-guard // Free Local Token Compactor & 27 us Wire Shield        |\n\
+         | monaa-guard // Free Local Token Compactor & Fail-Closed Wire Shield  |\n\
          +----------------------------------------------------------------------+\n\
          | Responses Compacted : {responses:<46} |\n\
          | Tokens Saved Local  : {tokens:<46} |\n\
          | Payload Reduction   : {pct}%{pad:<43}|\n\
          | Bloat / Loops Cut   : {bloat} bloat lines · {loops} echoes{tail:<22}|\n\
          | Est. Local Savings  : {local_usd:<46} |\n\
-         | Extra Cloud Waiting : {cloud_usd} (17.8x M-PrefixLock KV Cache){p2:<12}|\n\
+         | Extra Cloud Waiting : {cloud_usd} (M-PrefixLock Cloud KV-Prefix){p2:<12}|\n\
          +----------------------------------------------------------------------+\n\
-         | Saved {local_usd} locally • Extra {cloud_usd} waiting in 17.8x Cloud M-PrefixLock\n\
+         | Saved {local_usd} locally • Extra {cloud_usd} in M-PrefixLock Cloud KV-Prefix\n\
          | Unlock 7-day Cloud Trial + MONAA Native Model Day-1 Priority:       |\n\
          |   monaa-guard trial <your@email.com> --github <github_username>      |\n\
          +----------------------------------------------------------------------+",
@@ -2345,8 +2351,8 @@ pub fn render_savings_receipt(ledger: &SavingsLedger) -> SavingsReceiptOutput {
     );
 
     let markdown_badge = format!(
-        "[![monaa-guard savings](https://img.shields.io/badge/monaa--guard-Saved%20{}%20locally%20%E2%80%A2%20Extra%20{}%20in%2017.8x%20M--PrefixLock-10B981?style=flat-square)](https://monaa.tech/guard)\n\
-         > **Saved {local_usd_display} locally** ({} tokens / {reduction_percent}% compacted via `monaa-guard` OSS) • **Extra {cloud_extra_usd_display} waiting in `17.8x` Cloud `M-PrefixLock`** (`-32021` + `M-ReceiptWORM` + Day-1 Priority on Coming Soon MONAA Native AI Model) -> run `monaa-guard trial <email> --github <id>`",
+        "[![monaa-guard savings](https://img.shields.io/badge/monaa--guard-Saved%20{}%20locally%20%E2%80%A2%20Extra%20{}%20via%20M--PrefixLock%20Cloud%20KV--Prefix-10B981?style=flat-square)](https://monaa.tech/guard)\n\
+         > **Saved {local_usd_display} locally** ({} tokens / {reduction_percent}% compacted via `monaa-guard` OSS) • **Extra {cloud_extra_usd_display} waiting in `M-PrefixLock` Cloud `KV-Prefix` alignment** (cloud KV-prefix alignment, not local compaction; `-32021` + `M-ReceiptWORM` + Day-1 Priority on Coming Soon MONAA Native AI Model) -> run `monaa-guard trial <email> --github <id>`",
         local_usd_display.replace('$', "%24"),
         cloud_extra_usd_display.replace('$', "%24"),
         ledger.total_tokens_saved,
@@ -2385,14 +2391,14 @@ pub fn format_trial_reminder_notification(
     let card = if clean_stage == "day6" {
         format!(
             "[M-PrefixLock Cumulative Saved: {cloud_usd} ({cloud_inr}) cloud KV + {local_usd} ({local_inr}) local across {} tokens]\n\
-             ⏳ ~48h left on your 7-Day Cloud Trial — keep 17.8x KV savings at monaa.tech/guard (₹9 India No-AutoPay | $3.90 Global).",
+             ⏳ ~48h left on your 7-Day Cloud Trial — keep M-PrefixLock Cloud KV-Prefix alignment at monaa.tech/guard (₹9 India No-AutoPay | $3.90 Global).",
             ledger.total_tokens_saved
         )
     } else {
         let h = hours_left.unwrap_or(24);
         format!(
             "[M-PrefixLock Cumulative Saved: {cloud_usd} ({cloud_inr}) cloud KV + {local_usd} ({local_inr}) local across {} tokens]\n\
-             ⏳ Final {h}h (24h window) on your 7-Day Cloud Trial — keep 17.8x KV savings at monaa.tech/guard (₹9 India No-AutoPay | $3.90 Global); after 168h cleanly steps back to 100% unlimited free local compactor.",
+             ⏳ Final {h}h (24h window) on your 7-Day Cloud Trial — keep M-PrefixLock Cloud KV-Prefix alignment at monaa.tech/guard (₹9 India No-AutoPay | $3.90 Global); after 168h cleanly steps back to 100% unlimited free local compactor.",
             ledger.total_tokens_saved
         )
     };

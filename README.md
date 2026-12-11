@@ -1,40 +1,55 @@
-# MONAA-guard — Stop Claude Code & Cursor Burning $20 on `node_modules`
+# MONAA-guard — Stop Claude Code & Cursor Burning Tokens on `node_modules`
 
 [![CI Passing](https://github.com/monaa-research/monaa-guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/monaa-research/monaa-guard/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/monaa-guard.svg?style=flat-square)](https://crates.io/crates/monaa-guard)
-[![docs.rs](https://img.shields.io/docsrs/monaa-guard?style=flat-square)](https://docs.rs/monaa-guard)
+[![docs.rs](https://img.shields.io/docsrs/monaa-guard?style=flat-square)](https://docs.rs/docsrs)
 [![Glama MCP Server](https://glama.ai/mcp/servers/monaa-research/monaa-guard/badges/score.svg)](https://glama.ai/mcp/servers/monaa-research/monaa-guard)
 [![M8ven Verified](https://m8ven.ai/badge/mcp/monaa-research/monaa-guard?variant=verified)](https://m8ven.ai/mcp/monaa-research/monaa-guard?s=readme)
 [![Monaa Guard MCP on mcprush](https://mcprush.com/badge/monaa-guard-mcp/score.svg)](https://mcprush.com/to/monaa-guard-mcp?ref=badge)
 [![monaa-guard — listed on Serverdex](https://serverdex.io/brand/badge-light.svg)](https://serverdex.io/server/io-github-monaa-research-monaa-guard?utm_source=badge)
-[![Release v0.2.0](https://img.shields.io/badge/release-v0.2.0-0EA5E9?style=flat-square)](https://github.com/monaa-research/monaa-guard/releases/tag/v0.2.0)
+[![Release v0.2.1](https://img.shields.io/badge/release-v0.2.1-0EA5E9?style=flat-square)](https://github.com/monaa-research/monaa-guard/releases/tag/v0.2.1)
 [![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-10B981?style=flat-square)](./LICENSE)
 [![Pure Safe Rust](https://img.shields.io/badge/Pure%20Safe%20Rust-forbid%20unsafe__code-F97316?style=flat-square)](./crates/monaa-guard/src/lib.rs)
-[![100% BYOK](https://img.shields.io/badge/100%25%20BYOK-0%20Keys%20Sent-10B981?style=flat-square)](#free-local-vs-178x-cloud)
+[![100% BYOK](https://img.shields.io/badge/100%25%20BYOK-0%20Keys%20Sent-10B981?style=flat-square)](#free-local-vs-cloud)
 
-**Stop Claude Code, Cursor & Antigravity from burning $20 reading `node_modules`, leaking `.env`, or drifting mid-build.**
-Cut local MCP token bloat **40%–65% free forever**—or unlock **17.8x KV-cache compression** in the cloud.
+**Stop Claude Code, Cursor & Antigravity from flooding context with `node_modules`, leaking `.env`, or running destructive shell commands.**
+Cut local MCP payload bloat free forever (**`78.3%` / `4.60x`** clean `o200k_base` tokens, **`60.0%`** net w/ schema on [`./bench.sh`](./bench.sh); **`81.90%` / `5.52x`** clean bytes; **`99.01%–99.3%`** on noisy build/tree logs; **`8–12 µs` p50 / `23–37 µs` p99** in-process wire checks with **`0.0%`** benign false positives) — or pair with optional cloud KV-prefix alignment (`M-PrefixLock`).
 
-![monaa-guard demo: blocking .env leaks, rm -rf, and cutting token bills 17.8x](./assets/demo.gif)
+![monaa-guard demo: blocking .env leaks, rm -rf, and cutting local payload bloat with optional cloud KV-prefix alignment](./assets/demo.gif)
 
 ---
 
-## Verified Benchmarks (Reproduce in 5s: `./bench.sh`)
+## Verified Local Benchmarks (`Cycle 16D`, Pinned Manifest & Method)
 
-Measured with `tiktoken` (`o200k_base`) via `monaa-guard mcp` (`monaa_compact_payload` + `tools/list`):
+All local measurements below were executed in release mode against the pinned manifest [`benchmarks/claims/manifest.json`](./benchmarks/claims/manifest.json) (`corpus_manifest_sha256: 105b97f60de7635c2b0e5f12384071798fffaff5b7a74182066b3ce750a82a39`) and recorded in [`audit/16d_bench_corpus_pinning_cycle.md`](./audit/16d_bench_corpus_pinning_cycle.md):
 
-- **76.4% clean code/diff/lock reduction** (`4.24x`; `68.7%` net of the **`4,566`-token** zero-cap Glama TDQS `5.00/5.00` 7-tool `tools/list` schema w/ `outputSchema`)
-- **`6/6` GitHub Models `8,000`-token Free API survival** (vs. `1/6` raw payloads)
-- **`3.5x–3.7x` Claude Free 5h window turns** across multi-turn code/diff sessions
-- **`6–9 us` p50–p99 local latency** with **`100%` Python/YAML 4/8-space indentation preservation** and strict `compacted <= raw` non-inflation
+1. **Pinned Synthetic Claims Corpus (`cargo run --release -p monaa-guard --bin monaa_bench --locked -- --manifest benchmarks/claims/manifest.json`):**
+   - **Clean code, diff & lockfile (`3` public fixtures):** **`81.90%` clean byte reduction (`5.52x`)** (`105,650 -> 19,126` B); **`78.3%` / `4.60x`** clean `o200k_base` tokens (`60.0%` net w/ `5,786`-tok schema) via [`./bench.sh`](./bench.sh) *(smaller `<20 KiB` clean prose stays un-folded with strict `compacted <= raw` non-inflation)*.
+   - **Noisy build & tree logs (reported separately, `2` public fixtures):** **`99.01%` byte reduction** (`33,334 -> 331` B) and **`99.3%`** `o200k_base` token reduction.
+   - **Wire-firewall policy enforcement (`12` checked frames):** **`100.0%` adversarial block (`7/7`)**, **`0.0%` benign false positives (`0/5`)**, in-process wire check latency **`8–12 µs` p50 / `23–37 µs` p99**.
 
-| Workload (`./bench.sh`) | Raw (`o200k_base`) | Compacted (`o200k_base`) | Reduction |
-| --- | --- | --- | --- |
-| `Cargo.lock` (`[[package]]` collapse) | `15,299` tok | `1,718` tok | **`88.8%`** |
-| `crates/monaa-guard/src/mcp.rs` (AST skeleton fold) | `18,140` tok | `2,436` tok | **`86.6%`** |
-| `git log -p -n 5` (diff context + hunk budget, pre-tag) | `22,028` tok | `6,188` tok | **`71.9%`** |
-| `README.md + server.json` (non-inflation proof) | `3,579` tok | `3,579` tok | **`0.0%`** |
-| **Noisy `find .` tree & cold `cargo test -v`** (separate) | `366,947` / `54,000` tok | `1,286` / `3,844` tok | **`99.6%`** / **`92.9%`** |
+| Pinned Synthetic Fixture (`manifest.json`) | Category / Scope | Raw Bytes | Compacted Bytes | Reduction | Multiplier |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `clean_code_sample.rs` | `clean_code` (`public_claim`) | `33,047` | `4,335` | **`86.88%`** | **`7.62x`** |
+| `clean_git_diff_sample.patch` | `diff` (`public_claim`) | `33,396` | `10,785` | **`67.71%`** | **`3.10x`** |
+| `clean_cargo_lock_sample.lock` | `lockfile` (`public_claim`) | `39,207` | `4,006` | **`89.78%`** | **`9.79x`** |
+| **Clean Suite Aggregate** | **`clean_code + diff + lockfile`** | **`105,650`** | **`19,126`** | **`81.90%`** | **`5.52x`** |
+| `noisy_cargo_build.log` (separate) | `noisy_build_log` (`public_claim`) | `14,538` | `194` | **`98.67%`** | **`74.94x`** |
+| `noisy_tree_listing.txt` (separate) | `tree_log` (`public_claim`) | `18,796` | `137` | **`99.27%`** | **`137.20x`** |
+| `clean_doc_non_inflation.md` | Non-inflation (`internal_regression`) | `2,513` | `2,512` | **`0.04%`** | **`1.00x`** |
+
+2. **CI Smoke Benchmark (`cargo run --release -p monaa-guard --bin monaa_bench --locked`):**
+   - Fixed MCP response corpus (`corpus_sha256: 699033ea968a4876e0873b2d5a2b8de59e4bd0b72d3584c4c1e05af128c9306e`): **`75.24%` byte reduction (`4.04x`)** (`4,257 -> 1,054` B), `100.0%` adversarial block, `0.0%` benign FP.
+   - In-process benign wire-frame latency across Cycle 16D release runs (`1,000` iters): **`8–12 us` p50 / `23–37 us` p99**.
+
+3. **Pinned Corpus `./bench.sh` (`tiktoken` `o200k_base` over `benchmarks/claims/manifest.json`):**
+   - Cycle 16D deterministic runs (`monaa-guard mcp`): **`78.3%` / `4.60x` clean `o200k_base` token reduction (`60.0%` net w/ `5,786`-tok `tools/list` schema)** (`clean_code_sample.rs` `86.0%`, `clean_git_diff_sample.patch` `66.1%`, `clean_cargo_lock_sample.lock` `82.8%`, `clean_doc_non_inflation.md` `0.0%` non-inflation); separate noisy logs `noisy_cargo_build.log` (`99.3%`) and `noisy_tree_listing.txt` (`99.3%`); **`6/6` outputs `<= 8,000` tokens (`vs 3/6 raw`)**.
+   - *Historical note:* Prior `README` figures (`76.4%` / `4.24x` clean, `68.7%` net of `4,566`-tok 7-tool schema) came from an older pre-tag `./bench.sh` snapshot and are not reproduced on the current tree.
+
+4. **Latency Scope (`In-Process` vs. `CLI Subprocess Hook` — never conflated):**
+   - **In-process `LocalWireGuard` policy check (`8–12 µs` p50 / `23–37 µs` p99):** Measured across `gate04`/`monaa_bench` and `schema_pin_tdd::t4_` in persistent process mode (`<= 27 µs` p50 ceiling, `0.0%` benign false positives).
+   - **In-process payload compaction:** **`154–165 us` p50 / `250–316 us` p99** on `14.5–39 KiB` workloads *(retired `"6–9 us p50–p99"` claim was not reproduced)*.
+   - **CLI subprocess hook (`monaa-guard hook pre-tool`):** **`2.21–2.78 ms` CLI hook spawn** (fresh OS process startup runs in **milliseconds**, not microseconds).
 
 ---
 
@@ -62,54 +77,49 @@ Install and set up https://github.com/monaa-research/monaa-guard in this project
 ```
 
 What happens in ~10 seconds:
-1. Resolves the latest release (`v0.2.0`) and downloads the **SHA-256 verified** Rust binary for macOS, Linux, or Windows (`x86_64` / `arm64`, zero Python dependencies).
+1. Resolves the latest release (`v0.2.1`) and downloads the **SHA-256 verified** Rust binary for macOS, Linux, or Windows (`x86_64` / `arm64`, zero Python dependencies).
 2. Wires `.mcp.json` and `.claude/settings.json` (`PreToolUse` / `PostToolUse` hooks) — your LLM API keys stay `100%` on your machine (`0` keys transmitted).
-3. Blocks `.env` reads, `rm -rf`, symlink escapes, and reverse-engineering attempts in **`27 µs`** locally before any tool executes.
+3. Blocks `.env` reads, `.aws\credentials`, symlink escapes (`<= 8` hops), `rm -r -f` / shell wrapper bypasses, and reverse-engineering attempts (**`8–12 µs` p50 / `23–37 µs` p99 in-process** in persistent MCP proxy mode; **`2.21–2.78 ms`** per CLI hook subprocess spawn).
 
 ```sh
 monaa-guard init "Real-time invoice schema validator CLI" --output-mode terse  # SPEC.md, TASKS.md, SKILL.md, CLAUDE.md, .mcp.json, .claude/settings.json (`normal|terse|ultra`)
-monaa-guard hook pre-tool | post-tool                                         # Native Claude Code / Cursor hook firewall & compactor
-monaa-guard savings                                                           # Print your token savings card + share badge
-monaa-guard doctor                                                            # Benchmark local latency (<50 us) & key custody
-monaa-guard mcp                                                               # Run standalone MCP stdio server (7 tools incl. `monaa_route_effort` & `monaa_evict_history`)
+monaa-guard hook pre-tool | post-tool                                         # Native Claude Code / Cursor hook firewall & compactor (ms process-spawn RTT)
+monaa-guard savings                                                           # Print your local token savings card + share badge
+monaa-guard doctor                                                            # Benchmark in-process local wire latency (us) & key custody
+monaa-guard mcp                                                               # Run standalone MCP stdio server
 ```
 
 ---
 
-## Before vs. After (Real Audited Billing Proof)
+## Cloud KV-Prefix Alignment (`M-PrefixLock`) & Feature Comparison
 
-On **190.37M+ audited input tokens**, deterministic prompt/prefix alignment drops billed input cost from **`$22.31` -> `$1.25`** (`$0.1172 -> $0.0066` per `1M` tokens, **`17.8x`** cheaper):
-
-| What Changes | Unprotected Coding Agent | `monaa-guard` Free Local (`Apache-2.0`) | `monaa-guard` + 17.8x Cloud Trial |
+| What Changes | Unprotected Coding Agent | `monaa-guard` Free Local (`Apache-2.0`) | `monaa-guard` + Cloud Trial (`M-PrefixLock`) |
 | --- | --- | --- | --- |
-| **Token Bloat (`node_modules`, `target/`, loops)** | Full raw dump into context | **40%–65% smaller locally** (unlimited, free forever) | Stacks **17.8x KV-cache alignment** on top |
-| **Bill on 190.37M Tokens (`$0.1172 -> $0.0066/1M`)** | `$22.31` uncached bill | `$7.81 – $13.39` (40%–65% cut locally) | **`$1.25`** verified cached rate (`17.8x` drop) |
-| **`.env` Leaks & `rm -rf` Mistakes** | Depends on prompt luck | **Blocked in `27 µs`** deterministically before run | Blocked + signed execution audit trail |
-| **Mid-Build Tool / Schema Drift** | Silent tool/schema changes | Shared `SPEC.md` + `monaa-guard.toml` lock | Strict post-handshake schema pinning |
+| **Token Bloat (`node_modules`, `target/`, loops)** | Full raw dump into context | **`78.3%` (`4.60x`) clean `o200k_base` tokens (`60.0%` net w/ schema); `81.90%` (`5.52x`) clean bytes; `99.01%–99.3%` noisy logs** (unlimited, free forever) | Adds closed-cloud KV-prefix alignment (`M-PrefixLock`) |
+| **`.env` Leaks & `rm -rf` Mistakes** | Depends on prompt luck | **In-process `8–12 µs` p50 / `23–37 µs` p99 (`2.21–2.78 ms` CLI hook)**, **`0.0%` benign FP**, deterministically before run | Blocked + signed execution audit trail (`M-ReceiptWORM`) |
+| **Mid-Build Tool / Schema Drift** | Silent tool/schema changes | Shared `SPEC.md` + `monaa-guard.toml` lock | Strict post-handshake schema pinning (`-32021`) |
 | **LLM API Key Custody** | Depends on proxy | **100% local (`0` keys leave host)** | **100% BYOK (`0` keys leave host)** — hashes only |
 
-![Audited DeepSeek billing proof: $0.1172 down to $0.0066 per 1M tokens across 190.37M+ tokens](./assets/billing-proof.png)
-
-### Track Every Dollar Locally (`monaa-guard savings`)
+### Track Local Savings (`monaa-guard savings`, illustrative card)
 
 ```text
 +----------------------------------------------------------------------+
-| monaa-guard // Free Local Token Compactor & 27 us Wire Shield        |
+| monaa-guard // Free Local Token Compactor & Fail-Closed Wire Shield  |
 +----------------------------------------------------------------------+
 | Responses Compacted : 142                                            |
 | Tokens Saved Local  : 1,840,200                                      |
-| Payload Reduction   : 54%                                            |
+| Payload Reduction   : 78% (o200k_base clean suite; mix-dependent)    |
 | Bloat / Loops Cut   : 9,410 bloat lines · 312 echoes                 |
 | Est. Local Savings  : $0.22                                          |
-| Extra Cloud Waiting : $20.35 (17.8x KV-Cache Multiplier)             |
+| Cloud Ref Waiting   : M-PrefixLock Cloud KV-Prefix Alignment         |
 +----------------------------------------------------------------------+
 ```
 
 ---
 
-## Start Your Free 7-Day 17.8x Cloud Trial
+## Start Your Free 7-Day Cloud Trial
 
-The **local token compactor & `27 µs` firewall stay free and unlimited forever** (zero daily caps, zero credit card). When you want the **17.8x cloud KV-cache compression**, strict schema pinning, and **Day-1 priority on the upcoming MONAA Native AI Model**:
+The **local token compactor & wire firewall stay free and unlimited forever** (`8–12 µs` p50 / `23–37 µs` p99 in-process; `2.21–2.78 ms` CLI hook spawn; zero daily caps, zero credit card). When you want **cloud KV-prefix alignment** (`M-PrefixLock`), strict schema pinning, and **Day-1 priority on the upcoming MONAA Native AI Model**:
 
 ```sh
 monaa-guard trial <you@company.com> --github <your_github_username>
@@ -118,12 +128,12 @@ monaa-guard trial <you@company.com> --github <your_github_username>
 Or claim your pass visually at **[monaa.tech/guard](https://monaa.tech/guard)**!
 
 - **No wasted clock:** Your 7 full days begin only on your **first cloud request**—claiming early burns zero time.
-- **No surprise lockouts:** After Day 7, `monaa-guard` cleanly keeps your **unlimited free local compactor & `27 µs` shield** active.
-- **Launch pricing when you upgrade (through Dec 31, 2026):** `₹9` for 30 days in India (manual UPI/card, strictly no AutoPay) -> `₹999` / 30d; or `$3.90` Month 1 globally -> `$30/mo` (`$306/yr`).
+- **No surprise lockouts:** After Day 7, `monaa-guard` cleanly keeps your **unlimited free local compactor & wire firewall** active.
+- **Upgrade pricing:** `₹9` for 30 days in India (manual UPI/card, strictly no AutoPay) -> `₹999` / 30d; or `$3.90` Month 1 globally -> `$30/mo` (`$306/yr`).
 
 ---
 
-<a id="free-local-vs-178x-cloud"></a>
+<a id="free-local-vs-cloud"></a>
 ## Connect Any IDE or Terminal Agent
 
 - **Hosted Read-Only Edge MCP (`0` install · Streamable HTTP):** `https://mcp.monaa.dev/mcp` (fallback: `https://monaa.tech/mcp`)

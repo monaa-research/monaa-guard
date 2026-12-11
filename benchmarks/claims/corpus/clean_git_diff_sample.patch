@@ -1,0 +1,606 @@
+commit 1111111122222222333333334444444455555555
+Author: Synthetic Dev <dev@example.invalid>
+Date:   Thu Dec 10 00:00:00 2026 +0000
+
+    refactor(router): add bounded queue checks across synthetic handlers
+
+diff --git a/src/handler_0.rs b/src/handler_0.rs
+index 1000000..2000000 100644
+--- a/src/handler_0.rs
++++ b/src/handler_0.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_0(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_1.rs b/src/handler_1.rs
+index 1000001..2000001 100644
+--- a/src/handler_1.rs
++++ b/src/handler_1.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_1(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_2.rs b/src/handler_2.rs
+index 1000002..2000002 100644
+--- a/src/handler_2.rs
++++ b/src/handler_2.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_2(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_3.rs b/src/handler_3.rs
+index 1000003..2000003 100644
+--- a/src/handler_3.rs
++++ b/src/handler_3.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_3(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_4.rs b/src/handler_4.rs
+index 1000004..2000004 100644
+--- a/src/handler_4.rs
++++ b/src/handler_4.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_4(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_5.rs b/src/handler_5.rs
+index 1000005..2000005 100644
+--- a/src/handler_5.rs
++++ b/src/handler_5.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_5(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_6.rs b/src/handler_6.rs
+index 1000006..2000006 100644
+--- a/src/handler_6.rs
++++ b/src/handler_6.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_6(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_7.rs b/src/handler_7.rs
+index 1000007..2000007 100644
+--- a/src/handler_7.rs
++++ b/src/handler_7.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_7(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_8.rs b/src/handler_8.rs
+index 1000008..2000008 100644
+--- a/src/handler_8.rs
++++ b/src/handler_8.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_8(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_9.rs b/src/handler_9.rs
+index 1000009..2000009 100644
+--- a/src/handler_9.rs
++++ b/src/handler_9.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_9(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_10.rs b/src/handler_10.rs
+index 1000000..2000000 100644
+--- a/src/handler_10.rs
++++ b/src/handler_10.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_10(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_11.rs b/src/handler_11.rs
+index 1000001..2000001 100644
+--- a/src/handler_11.rs
++++ b/src/handler_11.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_11(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_12.rs b/src/handler_12.rs
+index 1000002..2000002 100644
+--- a/src/handler_12.rs
++++ b/src/handler_12.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_12(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_13.rs b/src/handler_13.rs
+index 1000003..2000003 100644
+--- a/src/handler_13.rs
++++ b/src/handler_13.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_13(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_14.rs b/src/handler_14.rs
+index 1000004..2000004 100644
+--- a/src/handler_14.rs
++++ b/src/handler_14.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_14(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_15.rs b/src/handler_15.rs
+index 1000005..2000005 100644
+--- a/src/handler_15.rs
++++ b/src/handler_15.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_15(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_16.rs b/src/handler_16.rs
+index 1000006..2000006 100644
+--- a/src/handler_16.rs
++++ b/src/handler_16.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_16(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_17.rs b/src/handler_17.rs
+index 1000007..2000007 100644
+--- a/src/handler_17.rs
++++ b/src/handler_17.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_17(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_18.rs b/src/handler_18.rs
+index 1000008..2000008 100644
+--- a/src/handler_18.rs
++++ b/src/handler_18.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_18(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_19.rs b/src/handler_19.rs
+index 1000009..2000009 100644
+--- a/src/handler_19.rs
++++ b/src/handler_19.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_19(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_20.rs b/src/handler_20.rs
+index 1000000..2000000 100644
+--- a/src/handler_20.rs
++++ b/src/handler_20.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_20(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_21.rs b/src/handler_21.rs
+index 1000001..2000001 100644
+--- a/src/handler_21.rs
++++ b/src/handler_21.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_21(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_22.rs b/src/handler_22.rs
+index 1000002..2000002 100644
+--- a/src/handler_22.rs
++++ b/src/handler_22.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_22(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }
+diff --git a/src/handler_23.rs b/src/handler_23.rs
+index 1000003..2000003 100644
+--- a/src/handler_23.rs
++++ b/src/handler_23.rs
+@@ -10,20 +10,21 @@ pub fn dispatch_23(limit: usize) -> usize {
+     let step_0 = limit.saturating_add(0); // context padding line 0
+     let step_1 = limit.saturating_add(1); // context padding line 1
+     let step_2 = limit.saturating_add(2); // context padding line 2
+     let step_3 = limit.saturating_add(3); // context padding line 3
+     let step_4 = limit.saturating_add(4); // context padding line 4
+     let step_5 = limit.saturating_add(5); // context padding line 5
+     let step_6 = limit.saturating_add(6); // context padding line 6
+     let step_7 = limit.saturating_add(7); // context padding line 7
+     let step_8 = limit.saturating_add(8); // context padding line 8
+     let step_9 = limit.saturating_add(9); // context padding line 9
+     let step_10 = limit.saturating_add(10); // context padding line 10
+     let step_11 = limit.saturating_add(11); // context padding line 11
+     let step_12 = limit.saturating_add(12); // context padding line 12
+     let step_13 = limit.saturating_add(13); // context padding line 13
+     let step_14 = limit.saturating_add(14); // context padding line 14
+     let step_15 = limit.saturating_add(15); // context padding line 15
+-    let max_items = 256;
++    let max_items = 512;
+     max_items
+ }

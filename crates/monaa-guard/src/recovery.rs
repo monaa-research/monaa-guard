@@ -379,7 +379,7 @@ fn scrub_inline_tokens(line: &str) -> (String, usize) {
         // 1. `Bearer <token>`
         if prev_char_is_boundary(line, i)
             && i + 7 <= bytes.len()
-            && line[i..i + 6].eq_ignore_ascii_case("bearer")
+            && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer")
             && (bytes[i + 6] == b' ' || bytes[i + 6] == b'\t')
         {
             let mut ws_end = i + 6;
@@ -406,7 +406,7 @@ fn scrub_inline_tokens(line: &str) -> (String, usize) {
 
         // 2. AWS `AKIA[0-9A-Z]{16}`
         if prev_char_is_boundary(line, i)
-            && line[i..].starts_with("AKIA")
+            && bytes[i..].starts_with(b"AKIA")
             && i + 20 <= bytes.len()
             && bytes[i + 4..i + 20]
                 .iter()
@@ -422,7 +422,7 @@ fn scrub_inline_tokens(line: &str) -> (String, usize) {
         }
 
         // 3. OpenAI/Anthropic `sk-...` (`>= 6` tail chars)
-        if prev_char_is_boundary(line, i) && line[i..].starts_with("sk-") {
+        if prev_char_is_boundary(line, i) && bytes[i..].starts_with(b"sk-") {
             let mut end = i + 3;
             while end < bytes.len()
                 && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'-' || bytes[end] == b'_')
@@ -441,7 +441,7 @@ fn scrub_inline_tokens(line: &str) -> (String, usize) {
         if prev_char_is_boundary(line, i) {
             let gh_prefix = ["ghp_", "gho_", "ghs_", "ghu_", "github_pat_"]
                 .into_iter()
-                .find(|p| line[i..].starts_with(p));
+                .find(|p| bytes[i..].starts_with(p.as_bytes()));
             if let Some(prefix) = gh_prefix {
                 let start = i + prefix.len();
                 let mut end = start;
@@ -661,5 +661,22 @@ mod tests {
         assert_eq!(page2.returned_lines, 30);
         assert!(!page2.has_more);
         assert_eq!(page2.next_start_line, None);
+    }
+
+    #[test]
+    fn scrubs_bearer_near_multibyte_utf8_without_panic() {
+        let byok = "100% BYOK · Zero-Retention RAM · Bearer secret_tok_999";
+        let (cleaned_byok, count_byok) = scrub_inline_tokens(byok);
+        assert_eq!(count_byok, 1);
+        assert!(!cleaned_byok.contains("secret_tok_999"));
+        assert!(cleaned_byok.contains(REDACTED_MARKER));
+        assert!(cleaned_byok.contains('·'));
+
+        let latency = "avg 27 µs latency · Bearer tok_alpha_42 (27 µs)";
+        let (cleaned_lat, count_lat) = scrub_inline_tokens(latency);
+        assert_eq!(count_lat, 1);
+        assert!(!cleaned_lat.contains("tok_alpha_42"));
+        assert!(cleaned_lat.contains(REDACTED_MARKER));
+        assert!(cleaned_lat.contains('µ'));
     }
 }
