@@ -79,14 +79,39 @@ impl Default for GuardPolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PolicySource {
+    MonaaGuardToml,
+    BuiltInDefaults,
+    CallerSupplied,
+}
+
+impl PolicySource {
+    #[inline]
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::MonaaGuardToml => "monaa-guard.toml",
+            Self::BuiltInDefaults => "built_in_defaults",
+            Self::CallerSupplied => "caller_supplied",
+        }
+    }
+}
+
 impl GuardPolicy {
-    pub fn load_or_default(path: &Path) -> Result<Self, GuardError> {
+    pub(crate) fn load_or_default_with_source(
+        path: &Path,
+    ) -> Result<(Self, PolicySource), GuardError> {
         if !path.exists() {
-            return Ok(Self::default());
+            return Ok((Self::default(), PolicySource::BuiltInDefaults));
         }
         let raw = fs::read_to_string(path)?;
-        toml::from_str::<Self>(&raw)
-            .map_err(|e| GuardError::Config(format!("invalid monaa-guard.toml: {e}")))
+        let policy = toml::from_str::<Self>(&raw)
+            .map_err(|e| GuardError::Config(format!("invalid monaa-guard.toml: {e}")))?;
+        Ok((policy, PolicySource::MonaaGuardToml))
+    }
+
+    pub fn load_or_default(path: &Path) -> Result<Self, GuardError> {
+        Self::load_or_default_with_source(path).map(|(policy, _)| policy)
     }
 
     pub fn to_toml_string(&self) -> Result<String, GuardError> {

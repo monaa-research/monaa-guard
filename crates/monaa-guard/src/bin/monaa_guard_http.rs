@@ -4,9 +4,8 @@
 
 use monaa_guard::{
     error::ERR_MCP_METHOD_MISMATCH,
-    mcp::{handle_standalone_mcp_request, validate_w3c_traceparent},
+    mcp::{validate_w3c_traceparent, BuiltInDefaultsMcpSession},
     now_epoch_ms,
-    policy::{GuardPolicy, LocalWireGuard},
 };
 use serde_json::{json, Value};
 use std::{
@@ -482,7 +481,7 @@ async fn read_request(
 
 async fn handle_post_mcp(
     s: &mut TcpStream,
-    wg: &mut LocalWireGuard,
+    wg: &mut BuiltInDefaultsMcpSession,
     hdrs: &HashMap<String, String>,
     origin: Option<&str>,
     body: &[u8],
@@ -654,7 +653,7 @@ async fn handle_post_mcp(
     if method == "server/discover" {
         return send_json(s, "200 OK", origin, &mcp_hdrs, &json!({ "jsonrpc": "2.0", "id": id, "result": { "resultType": "complete", "supportedVersions": VERSIONS, "protocolVersions": VERSIONS, "capabilities": { "tools": { "listChanged": false } }, "_meta": meta_obj(), "serverInfo": { "name": "monaa-guard", "version": env!("CARGO_PKG_VERSION") } } })).await;
     }
-    if let Some(mut resp) = handle_standalone_mcp_request(wg, &req) {
+    if let Some(mut resp) = wg.handle_request(&req) {
         if matches!(method.as_str(), "tools/list" | "tools/call") {
             if let Some(res) = resp.get_mut("result").and_then(Value::as_object_mut) {
                 res.entry("resultType").or_insert_with(|| json!("complete"));
@@ -757,7 +756,7 @@ async fn handle_conn_with_config(mut s: TcpStream, cfg: Arc<HttpServerConfig>) {
     };
 
     let raw_origin = hdrs.get("origin").map(String::as_str);
-    let mut wg = LocalWireGuard::new(GuardPolicy::default(), now_epoch_ms());
+    let mut wg = BuiltInDefaultsMcpSession::new(now_epoch_ms());
     if raw_origin.is_some_and(|o| o.trim().is_empty()) {
         return send_status_err(
             &mut s,

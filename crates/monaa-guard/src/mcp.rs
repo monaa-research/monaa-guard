@@ -25,6 +25,7 @@ use crate::license::resolve_cloud_base_url;
 use crate::now_epoch_ms;
 use crate::policy::{
     extract_sanitized_financial_metadata, is_financial_mcp_tool, GuardPolicy, LocalWireGuard,
+    PolicySource,
 };
 use crate::recovery::{EphemeralRecoveryVault, DEFAULT_RECOVERY_LIMIT, MAX_RECOVERY_LIMIT};
 use crate::router::classify_effort;
@@ -1188,7 +1189,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "section": { "type": "string", "enum": ["all", "firewall", "allowlist", "compactor"], "description": "Requested policy slice echoed from input." },
-                    "policy_source": { "type": "string", "description": "Configuration origin (`monaa-guard.toml` or `built_in_defaults`)." },
+                    "policy_source": { "type": "string", "description": "Configuration origin recorded at policy selection or supply (`monaa-guard.toml`, `built_in_defaults`, or `caller_supplied`); does not reflect later in-memory mutations." },
                     "byok_key_custody_local_only": { "type": "boolean", "description": "Confirms local-only BYOK key custody." },
                     "outbound_llm_keys_transmitted": { "type": "integer", "minimum": 0, "description": "Count of outbound LLM keys transmitted (`0`)." },
                     "firewall": {
@@ -1932,7 +1933,12 @@ fn call_doctor(id: Value, args: &Value) -> Value {
     tool_ok(id, report_val)
 }
 
-fn call_inspect_policy(wire_guard: &LocalWireGuard, id: Value, args: &Value) -> Value {
+fn call_inspect_policy(
+    wire_guard: &LocalWireGuard,
+    policy_source: PolicySource,
+    id: Value,
+    args: &Value,
+) -> Value {
     let section = match args.get("section") {
         None | Some(Value::Null) => "all",
         Some(Value::String(s)) => s.trim(),
@@ -1952,11 +1958,7 @@ fn call_inspect_policy(wire_guard: &LocalWireGuard, id: Value, args: &Value) -> 
         );
     }
 
-    let policy_source = if std::path::Path::new("monaa-guard.toml").exists() {
-        "monaa-guard.toml"
-    } else {
-        "built_in_defaults"
-    };
+    let policy_source = policy_source.as_str();
     let savings_path = default_savings_path();
     let ledger = load_savings_ledger(&savings_path);
 
@@ -2222,12 +2224,47 @@ fn call_monaa_connect(id: Value, args: &Value, params_meta: Option<&Value>) -> V
     )
 }
 
+/// Standalone MCP session backed by freshly constructed built-in default policy.
+#[derive(Debug)]
+pub struct BuiltInDefaultsMcpSession {
+    wire_guard: LocalWireGuard,
+}
+
+impl BuiltInDefaultsMcpSession {
+    pub fn new(now_ms: u64) -> Self {
+        Self {
+            wire_guard: LocalWireGuard::new(GuardPolicy::default(), now_ms),
+        }
+    }
+
+    #[inline]
+    pub fn validate_origin(&self, origin: Option<&str>) -> Result<(), GuardError> {
+        self.wire_guard.validate_origin(origin)
+    }
+
+    pub fn handle_request(&mut self, req: &Value) -> Option<Value> {
+        handle_standalone_mcp_request_with_source(
+            &mut self.wire_guard,
+            None,
+            req,
+            is_compact_schema_env_enabled(),
+            PolicySource::BuiltInDefaults,
+        )
+    }
+}
+
 /// Handles one JSON-RPC 2.0 request for standalone `monaa-guard mcp`; returns `None` for notifications.
 pub fn handle_standalone_mcp_request(
     wire_guard: &mut LocalWireGuard,
     req: &Value,
 ) -> Option<Value> {
-    handle_standalone_mcp_request_with_vault(wire_guard, None, req, is_compact_schema_env_enabled())
+    handle_standalone_mcp_request_with_source(
+        wire_guard,
+        None,
+        req,
+        is_compact_schema_env_enabled(),
+        PolicySource::CallerSupplied,
+    )
 }
 
 /// Handles one JSON-RPC 2.0 request for standalone `monaa-guard mcp` with explicit `--compact-schema` control.
@@ -2236,15 +2273,37 @@ pub fn handle_standalone_mcp_request_with_options(
     req: &Value,
     compact_schema: bool,
 ) -> Option<Value> {
-    handle_standalone_mcp_request_with_vault(wire_guard, None, req, compact_schema)
+    handle_standalone_mcp_request_with_source(
+        wire_guard,
+        None,
+        req,
+        compact_schema,
+        PolicySource::CallerSupplied,
+    )
 }
 
 /// Handles one JSON-RPC 2.0 request for standalone `monaa-guard mcp` with optional stateful volatile RAM recovery vault.
 pub fn handle_standalone_mcp_request_with_vault(
     wire_guard: &mut LocalWireGuard,
+    recovery_vault: Option<&mut EphemeralRecoveryVault>,
+    req: &Value,
+    compact_schema: bool,
+) -> Option<Value> {
+    handle_standalone_mcp_request_with_source(
+        wire_guard,
+        recovery_vault,
+        req,
+        compact_schema,
+        PolicySource::CallerSupplied,
+    )
+}
+
+fn handle_standalone_mcp_request_with_source(
+    wire_guard: &mut LocalWireGuard,
     mut recovery_vault: Option<&mut EphemeralRecoveryVault>,
     req: &Value,
     compact_schema: bool,
+    policy_source: PolicySource,
 ) -> Option<Value> {
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let id_opt = req.get("id").cloned();
@@ -2305,7 +2364,7 @@ pub fn handle_standalone_mcp_request_with_vault(
                 }
                 "monaa_savings_report" => call_savings_report(id),
                 "monaa_doctor" => call_doctor(id, &args),
-                "monaa_inspect_policy" => call_inspect_policy(wire_guard, id, &args),
+                "monaa_inspect_policy" => call_inspect_policy(wire_guard, policy_source, id, &args),
                 "monaa_route_effort" => call_route_effort(id, &args),
                 "monaa_evict_history" => call_evict_history(id, &args),
                 "monaa_recover_lines" => {
@@ -2343,8 +2402,8 @@ pub async fn run_standalone_mcp_server_with_options(
     eprintln!(
         "[monaa-guard] starting standalone MCP 2026-07-28 stdio server (compact_schema={use_compact_schema})"
     );
-    let policy =
-        GuardPolicy::load_or_default(&PathBuf::from("monaa-guard.toml")).unwrap_or_default();
+    let (policy, policy_source) =
+        GuardPolicy::load_or_default_with_source(&PathBuf::from("monaa-guard.toml"))?;
     let mut wire_guard = LocalWireGuard::new(policy, now_epoch_ms());
     let mut recovery_vault = EphemeralRecoveryVault::new();
 
@@ -2369,11 +2428,12 @@ pub async fn run_standalone_mcp_server_with_options(
             }
         };
 
-        if let Some(resp) = handle_standalone_mcp_request_with_vault(
+        if let Some(resp) = handle_standalone_mcp_request_with_source(
             &mut wire_guard,
             Some(&mut recovery_vault),
             &req,
             use_compact_schema,
+            policy_source,
         ) {
             let line_out = serde_json::to_string(&resp)
                 .map_err(|e| GuardError::Schema(format!("response encode error: {e}")))?;

@@ -2828,3 +2828,354 @@ fn t16_reproducible_benchmark_schema_and_sla_gates() -> DynResult<()> {
         .success());
     Ok(())
 }
+
+#[test]
+fn mg05a_standalone_mcp_rejects_malformed_policy() -> DynResult<()> {
+    use std::process::{Command, Stdio};
+
+    let dir = TempDir::new("mg05a_standalone_mcp_malformed_policy")?;
+    let config_path = dir.path.join("monaa-guard.toml");
+    std::fs::write(config_path, "allowed_origins = [\n")?;
+
+    let output = Command::new(env!("CARGO_BIN_EXE_monaa-guard"))
+        .arg("mcp")
+        .current_dir(&dir.path)
+        .env("MONAA_GUARD_SAVINGS_PATH", dir.path.join("savings.json"))
+        .env("MONAA_OUTPUT_MODE", "terse")
+        .stdin(Stdio::null())
+        .output()?;
+
+    assert!(
+        matches!(output.status.code(), Some(code) if code != 0),
+        "expected nonzero CLI exit for malformed policy; status={:?}",
+        output.status
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("invalid monaa-guard.toml"),
+        "expected the policy parse diagnostic; stderr={stderr}"
+    );
+
+    Ok(())
+}
+
+struct Mg05bChildGuard {
+    child: Option<std::process::Child>,
+}
+
+impl Mg05bChildGuard {
+    fn spawn(mut cmd: std::process::Command) -> DynResult<Self> {
+        let child = cmd.spawn()?;
+        Ok(Self { child: Some(child) })
+    }
+}
+
+impl Drop for Mg05bChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn spawn_mg05b_mcp(
+    dir: &std::path::Path,
+) -> DynResult<(
+    Mg05bChildGuard,
+    std::process::ChildStdin,
+    std::io::BufReader<std::process::ChildStdout>,
+)> {
+    use std::io::BufReader;
+    use std::process::{Command, Stdio};
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_monaa-guard"));
+    cmd.arg("mcp")
+        .current_dir(dir)
+        .env("MONAA_GUARD_SAVINGS_PATH", dir.join("savings.json"))
+        .env("MONAA_OUTPUT_MODE", "normal")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut guard = Mg05bChildGuard::spawn(cmd)?;
+    let child = guard
+        .child
+        .as_mut()
+        .ok_or("missing spawned monaa-guard mcp child")?;
+    let stdin = child.stdin.take().ok_or("missing child stdin")?;
+    let stdout = child.stdout.take().ok_or("missing child stdout")?;
+    Ok((guard, stdin, BufReader::new(stdout)))
+}
+
+fn mg05b_inspect_once(
+    stdin: &mut std::process::ChildStdin,
+    stdout: &mut std::io::BufReader<std::process::ChildStdout>,
+    id: u64,
+) -> DynResult<Value> {
+    use std::io::{BufRead, Write};
+
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": {
+            "name": "monaa_inspect_policy",
+            "arguments": { "section": "all" }
+        }
+    });
+    let encoded = serde_json::to_string(&req)?;
+    stdin.write_all(encoded.as_bytes())?;
+    stdin.write_all(b"\n")?;
+    stdin.flush()?;
+
+    let mut line = String::new();
+    let n = stdout.read_line(&mut line)?;
+    if n == 0 {
+        return Err("unexpected EOF reading monaa_inspect_policy response".into());
+    }
+    Ok(serde_json::from_str(line.trim())?)
+}
+
+fn finish_mg05b_mcp(
+    mut guard: Mg05bChildGuard,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+) -> DynResult<()> {
+    drop(stdin);
+    drop(stdout);
+    let child = guard
+        .child
+        .take()
+        .ok_or("missing monaa-guard mcp child at shutdown")?;
+    let out = child.wait_with_output()?;
+    assert!(
+        out.status.success(),
+        "monaa-guard mcp stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(())
+}
+
+#[test]
+fn mg05b_absent_policy_reports_built_in_defaults_and_ignores_later_file() -> DynResult<()> {
+    let dir = TempDir::new("mg05b_absent")?;
+    let (guard, mut stdin, mut stdout) = spawn_mg05b_mcp(&dir.path)?;
+
+    let r1 = mg05b_inspect_once(&mut stdin, &mut stdout, 1)?;
+    assert_eq!(
+        r1["result"]["structuredContent"]["policy_source"],
+        "built_in_defaults"
+    );
+
+    std::fs::write(
+        dir.path.join("monaa-guard.toml"),
+        GuardPolicy::default().to_toml_string()?,
+    )?;
+
+    let r2 = mg05b_inspect_once(&mut stdin, &mut stdout, 2)?;
+    assert_eq!(
+        r2["result"]["structuredContent"]["policy_source"],
+        "built_in_defaults"
+    );
+
+    finish_mg05b_mcp(guard, stdin, stdout)
+}
+
+#[test]
+fn mg05b_default_valued_file_reports_toml_even_after_removal() -> DynResult<()> {
+    let dir = TempDir::new("mg05b_default_toml")?;
+    let config_path = dir.path.join("monaa-guard.toml");
+    std::fs::write(&config_path, GuardPolicy::default().to_toml_string()?)?;
+
+    let (guard, mut stdin, mut stdout) = spawn_mg05b_mcp(&dir.path)?;
+
+    let r1 = mg05b_inspect_once(&mut stdin, &mut stdout, 1)?;
+    assert_eq!(
+        r1["result"]["structuredContent"]["policy_source"],
+        "monaa-guard.toml"
+    );
+
+    std::fs::remove_file(&config_path)?;
+
+    let r2 = mg05b_inspect_once(&mut stdin, &mut stdout, 2)?;
+    assert_eq!(
+        r2["result"]["structuredContent"]["policy_source"],
+        "monaa-guard.toml"
+    );
+
+    finish_mg05b_mcp(guard, stdin, stdout)
+}
+
+#[test]
+fn mg05b_default_value_distinguishes_caller_supplied_vs_built_in_session() -> DynResult<()> {
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "monaa_inspect_policy",
+            "arguments": { "section": "all" }
+        }
+    });
+
+    let mut caller_guard = LocalWireGuard::new(GuardPolicy::default(), 1_798_000_000_000);
+    let caller_resp = handle_standalone_mcp_request(&mut caller_guard, &req)
+        .ok_or("missing caller_supplied inspect response")?;
+    assert_eq!(
+        caller_resp["result"]["structuredContent"]["policy_source"],
+        "caller_supplied"
+    );
+
+    let mut session = monaa_guard::mcp::BuiltInDefaultsMcpSession::new(1_798_000_000_000);
+    let session_resp = session
+        .handle_request(&req)
+        .ok_or("missing BuiltInDefaultsMcpSession inspect response")?;
+    assert_eq!(
+        session_resp["result"]["structuredContent"]["policy_source"],
+        "built_in_defaults"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn mg05b_local_wire_guard_preserves_struct_literal_and_exhaustive_destructure() -> DynResult<()> {
+    let dir = TempDir::new("mg05b_struct_compat")?;
+    let policy = GuardPolicy {
+        usage_file_path: dir.path.join("usage.json"),
+        ..Default::default()
+    };
+    let mut guard = LocalWireGuard {
+        policy,
+        utc_day: 20_800,
+        calls_today: 7,
+        max_seen_utc_ms: 1_797_120_000_000,
+    };
+
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "monaa_inspect_policy",
+            "arguments": { "section": "all" }
+        }
+    });
+    let resp = handle_standalone_mcp_request(&mut guard, &req)
+        .ok_or("missing inspect response for struct-literal LocalWireGuard")?;
+    assert_eq!(
+        resp["result"]["structuredContent"]["policy_source"],
+        "caller_supplied"
+    );
+
+    let LocalWireGuard {
+        policy: destructured_policy,
+        utc_day,
+        calls_today,
+        max_seen_utc_ms,
+    } = guard;
+    assert_eq!(
+        destructured_policy.usage_file_path,
+        dir.path.join("usage.json")
+    );
+    assert_eq!(utc_day, 20_800);
+    assert_eq!(calls_today, 7);
+    assert_eq!(max_seen_utc_ms, 1_797_120_000_000);
+
+    Ok(())
+}
+
+#[test]
+fn mg05b_http_server_reports_built_in_defaults_even_with_toml_in_cwd() -> DynResult<()> {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let dir = TempDir::new("mg05b_http")?;
+    let file_policy = GuardPolicy {
+        allowed_origins: vec!["https://cwd-file.example".to_string()],
+        ..Default::default()
+    };
+    std::fs::write(
+        dir.path.join("monaa-guard.toml"),
+        file_policy.to_toml_string()?,
+    )?;
+
+    let probe = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let addr = probe.local_addr()?;
+    drop(probe);
+    let bind_arg = addr.to_string();
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_monaa-guard-http"));
+    cmd.args(["--bind", &bind_arg])
+        .current_dir(&dir.path)
+        .env_remove("MONAA_GUARD_HTTP_BIND")
+        .env_remove("MONAA_GUARD_HTTP_TOKEN")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut guard = Mg05bChildGuard::spawn(cmd)?;
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Some(child) = guard.child.as_mut() {
+            if let Ok(Some(status)) = child.try_wait() {
+                let mut err_buf = String::new();
+                if let Some(mut se) = child.stderr.take() {
+                    let _ = se.read_to_string(&mut err_buf);
+                }
+                return Err(format!("monaa-guard-http exited early ({status}): {err_buf}").into());
+            }
+        }
+        if let Ok(s) = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(50)) {
+            drop(s);
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("timed out waiting for monaa-guard-http on {addr}").into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "monaa_inspect_policy",
+            "arguments": { "section": "all" }
+        }
+    }))?;
+    let req_bytes = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    stream.write_all(req_bytes.as_bytes())?;
+    stream.flush()?;
+
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    let text = String::from_utf8_lossy(&raw);
+    let (head, resp_body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| format!("missing HTTP separator in reply: {text}"))?;
+    assert!(
+        head.starts_with("HTTP/1.1 200 OK"),
+        "expected HTTP 200 OK, got `{head}` with `{resp_body}`"
+    );
+    let parsed: Value = serde_json::from_str(resp_body)?;
+    assert_eq!(
+        parsed["result"]["structuredContent"]["policy_source"],
+        "built_in_defaults"
+    );
+    assert_eq!(
+        parsed["result"]["structuredContent"]["allowlist"]["allowed_origins"],
+        json!(GuardPolicy::default().allowed_origins)
+    );
+
+    Ok(())
+}
