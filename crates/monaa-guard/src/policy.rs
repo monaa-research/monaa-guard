@@ -101,10 +101,13 @@ impl GuardPolicy {
     pub(crate) fn load_or_default_with_source(
         path: &Path,
     ) -> Result<(Self, PolicySource), GuardError> {
-        if !path.exists() {
-            return Ok((Self::default(), PolicySource::BuiltInDefaults));
-        }
-        let raw = fs::read_to_string(path)?;
+        let raw = match fs::read_to_string(path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((Self::default(), PolicySource::BuiltInDefaults));
+            }
+            Err(e) => return Err(GuardError::Io(e)),
+        };
         let policy = toml::from_str::<Self>(&raw)
             .map_err(|e| GuardError::Config(format!("invalid monaa-guard.toml: {e}")))?;
         Ok((policy, PolicySource::MonaaGuardToml))
