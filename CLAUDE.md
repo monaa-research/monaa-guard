@@ -1,4 +1,4 @@
-# CLAUDE.md — Claude Code Instructions for `monaa-guard`
+# CLAUDE.md — Claude Code Instructions for `monaa-guard v0.2.2`
 
 > **Optional cloud KV-prefix alignment (`M-PrefixLock`) + local wire shield (`8–12 µs` p50 / `23–37 µs` p99 in-process; `2.21–2.78 ms` CLI hook; `0.0%` benign FP; `100% BYOK`).**
 
