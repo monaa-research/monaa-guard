@@ -668,6 +668,7 @@ fn real_host_agent_configs_remain_untouched_by_setup_tests(
             ".cursor/mcp.json",
             ".hermes/config.yaml",
             ".codex/config.toml",
+            ".gemini/config/mcp_config.json",
             ".gemini/antigravity/mcp_config.json",
         ] {
             let p = rh.join(rel);
@@ -693,5 +694,58 @@ fn real_host_agent_configs_remain_untouched_by_setup_tests(
         );
     }
 
+    Ok(())
+}
+
+#[test]
+fn setup_handles_universal_antigravity_config_and_dual_paths_with_undo(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let home = TempHome::new("ag_dual")?;
+    let fake_bin = PathBuf::from("/opt/monaa/bin/monaa-guard");
+    let cfg_path = home.write_rel(".gemini/config/mcp_config.json", CLAUDE_SAMPLE)?;
+    let ag_path = home.write_rel(".gemini/antigravity/mcp_config.json", CLAUDE_SAMPLE)?;
+
+    let dry_report = run_setup(&SetupOptions {
+        dry_run: true,
+        recoverable: true,
+        home_dir: Some(home.path().to_path_buf()),
+        binary_path: Some(fake_bin.clone()),
+        ..Default::default()
+    })?;
+    assert_eq!(dry_report.targets.len(), 2);
+    assert!(dry_report
+        .targets
+        .iter()
+        .all(|t| t.agent == "Antigravity" && t.action == TargetAction::DryRunWrap));
+    assert_eq!(fs::read_to_string(&cfg_path)?, CLAUDE_SAMPLE);
+    assert_eq!(fs::read_to_string(&ag_path)?, CLAUDE_SAMPLE);
+
+    let live_report = run_setup(&SetupOptions {
+        dry_run: false,
+        recoverable: true,
+        home_dir: Some(home.path().to_path_buf()),
+        binary_path: Some(fake_bin),
+        ..Default::default()
+    })?;
+    assert_eq!(live_report.targets.len(), 2);
+    assert!(live_report
+        .targets
+        .iter()
+        .all(|t| t.action == TargetAction::Wrapped && t.backup_created));
+
+    // Delete legacy file while leaving its .bak to confirm undo still recovers both paths.
+    fs::remove_file(&ag_path)?;
+    let undo_report = run_setup(&SetupOptions {
+        undo: true,
+        home_dir: Some(home.path().to_path_buf()),
+        ..Default::default()
+    })?;
+    assert_eq!(undo_report.targets.len(), 2);
+    assert!(undo_report
+        .targets
+        .iter()
+        .all(|t| t.action == TargetAction::RestoredFromBackup && t.backup_removed));
+    assert_eq!(fs::read_to_string(&cfg_path)?, CLAUDE_SAMPLE);
+    assert_eq!(fs::read_to_string(&ag_path)?, CLAUDE_SAMPLE);
     Ok(())
 }

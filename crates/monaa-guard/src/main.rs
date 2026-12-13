@@ -23,7 +23,7 @@ use monaa_guard::mcp::{
 };
 use monaa_guard::now_epoch_ms;
 use monaa_guard::policy::{GuardPolicy, LocalWireGuard};
-use monaa_guard::setup::{run_setup, SetupOptions};
+use monaa_guard::setup::{resolve_antigravity_mcp_configs, run_setup, SetupOptions};
 use monaa_guard::stats::resolve_shards_dir;
 
 const DEFAULT_CERT_PATH: &str = ".monaa/license.json";
@@ -315,7 +315,21 @@ async fn main() -> ExitCode {
                 "100% unlimited free local token compactor + fail-closed wire shield (8-12 us p50 / 23-37 us p99 in-process; 0 signup friction). Run `monaa-guard trial <email> --github <id>` for 7-day cloud M-PrefixLock + Day-1 MONAA Native Model priority.".to_string()
             };
             let report = run_doctor_check(1_000, cloud_base, summary);
-            match serde_json::to_string_pretty(&report) {
+            let detected_ag_configs: Vec<String> = resolve_antigravity_mcp_configs()
+                .into_iter()
+                .filter(|p| p.is_file())
+                .map(|p| p.display().to_string())
+                .collect();
+            let json_result = serde_json::to_value(&report).and_then(|mut val| {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert(
+                        "antigravity_mcp_configs".to_string(),
+                        serde_json::json!(detected_ag_configs),
+                    );
+                }
+                serde_json::to_string_pretty(&val)
+            });
+            match json_result {
                 Ok(json) => {
                     println!("{json}");
                     ExitCode::SUCCESS

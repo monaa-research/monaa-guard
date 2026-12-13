@@ -280,15 +280,6 @@ pub fn candidate_agent_targets(
             servers_key: "mcpServers",
         },
         AgentTarget {
-            agent: "Antigravity",
-            path: home
-                .join(".gemini")
-                .join("antigravity")
-                .join("mcp_config.json"),
-            format: ConfigFormat::Json,
-            servers_key: "mcpServers",
-        },
-        AgentTarget {
             agent: "Gemini CLI",
             path: home.join(".gemini").join("settings.json"),
             format: ConfigFormat::Json,
@@ -307,7 +298,54 @@ pub fn candidate_agent_targets(
             servers_key: "mcp_servers",
         },
     ]);
+    for ag_path in resolve_antigravity_mcp_configs_from(home) {
+        targets.push(AgentTarget {
+            agent: "Antigravity",
+            path: ag_path,
+            format: ConfigFormat::Json,
+            servers_key: "mcpServers",
+        });
+    }
     targets
+}
+
+/// Resolves active Antigravity MCP configuration paths under `home_dir` (`~/.gemini/config/mcp_config.json`, `~/.gemini/antigravity/mcp_config.json`, or both).
+pub fn resolve_antigravity_mcp_configs_from(home_dir: &Path) -> Vec<PathBuf> {
+    let gemini_root = home_dir.join(".gemini");
+    let candidates = [
+        gemini_root.join("config").join("mcp_config.json"),
+        gemini_root.join("antigravity").join("mcp_config.json"),
+    ];
+
+    let mut active: Vec<PathBuf> = candidates.iter().filter(|p| p.is_file()).cloned().collect();
+
+    if active.is_empty() {
+        for candidate in &candidates {
+            if candidate.parent().is_some_and(Path::is_dir) {
+                active.push(candidate.clone());
+            }
+        }
+    }
+
+    if active.is_empty() {
+        if let Some(primary) = candidates.first() {
+            active.push(primary.clone());
+        }
+    }
+
+    active
+}
+
+/// Resolves active Antigravity MCP configuration paths from `HOME` with `USERPROFILE` fallback.
+pub fn resolve_antigravity_mcp_configs() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+
+    match home {
+        Some(home_dir) => resolve_antigravity_mcp_configs_from(&home_dir),
+        None => Vec::new(),
+    }
 }
 
 /// Returns the `.monaa-guard.bak` path paired with `path`.
@@ -467,7 +505,24 @@ pub fn run_setup(options: &SetupOptions) -> Result<SetupReport, GuardError> {
         None
     };
     let monaa_bin = resolve_binary_path(options);
-    let candidates = candidate_agent_targets(&home, project_dir.as_deref(), use_env_appdata);
+    let mut candidates = candidate_agent_targets(&home, project_dir.as_deref(), use_env_appdata);
+    if options.undo {
+        let gemini_root = home.join(".gemini");
+        for ag_cand in [
+            gemini_root.join("config").join("mcp_config.json"),
+            gemini_root.join("antigravity").join("mcp_config.json"),
+        ] {
+            if backup_path_for(&ag_cand).is_file() && !candidates.iter().any(|c| c.path == ag_cand)
+            {
+                candidates.push(AgentTarget {
+                    agent: "Antigravity",
+                    path: ag_cand,
+                    format: ConfigFormat::Json,
+                    servers_key: "mcpServers",
+                });
+            }
+        }
+    }
 
     let mut report = SetupReport {
         dry_run: options.dry_run,
@@ -1632,4 +1687,88 @@ pub fn wrapped_server_names(report: &SetupReport) -> BTreeSet<String> {
         }
     }
     set
+}
+
+#[cfg(test)]
+mod antigravity_path_tests {
+    use super::resolve_antigravity_mcp_configs_from;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn unique_temp_home(tag: &str) -> Result<PathBuf, std::io::Error> {
+        let dir =
+            std::env::temp_dir().join(format!("monaa_ag_cfg_test_{}_{}", tag, std::process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir)?;
+        }
+        fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
+    #[test]
+    fn resolves_existing_gemini_config_only() -> Result<(), Box<dyn std::error::Error>> {
+        let home = unique_temp_home("config_only")?;
+        let cfg = home.join(".gemini").join("config").join("mcp_config.json");
+        if let Some(parent) = cfg.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&cfg, "{}")?;
+
+        let resolved = resolve_antigravity_mcp_configs_from(&home);
+        assert_eq!(resolved, vec![cfg]);
+        fs::remove_dir_all(&home)?;
+        Ok(())
+    }
+
+    #[test]
+    fn resolves_existing_gemini_antigravity_only() -> Result<(), Box<dyn std::error::Error>> {
+        let home = unique_temp_home("ag_only")?;
+        let cfg = home
+            .join(".gemini")
+            .join("antigravity")
+            .join("mcp_config.json");
+        if let Some(parent) = cfg.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&cfg, "{}")?;
+
+        let resolved = resolve_antigravity_mcp_configs_from(&home);
+        assert_eq!(resolved, vec![cfg]);
+        fs::remove_dir_all(&home)?;
+        Ok(())
+    }
+
+    #[test]
+    fn resolves_both_when_both_files_exist() -> Result<(), Box<dyn std::error::Error>> {
+        let home = unique_temp_home("both_files")?;
+        let cfg_a = home.join(".gemini").join("config").join("mcp_config.json");
+        let cfg_b = home
+            .join(".gemini")
+            .join("antigravity")
+            .join("mcp_config.json");
+        if let Some(p) = cfg_a.parent() {
+            fs::create_dir_all(p)?;
+        }
+        if let Some(p) = cfg_b.parent() {
+            fs::create_dir_all(p)?;
+        }
+        fs::write(&cfg_a, "{}")?;
+        fs::write(&cfg_b, "{}")?;
+
+        let resolved = resolve_antigravity_mcp_configs_from(&home);
+        assert_eq!(resolved, vec![cfg_a, cfg_b]);
+        fs::remove_dir_all(&home)?;
+        Ok(())
+    }
+
+    #[test]
+    fn falls_back_to_primary_config_on_fresh_install() -> Result<(), Box<dyn std::error::Error>> {
+        let home = unique_temp_home("fresh_install")?;
+        let expected = home.join(".gemini").join("config").join("mcp_config.json");
+
+        let resolved = resolve_antigravity_mcp_configs_from(&home);
+        assert_eq!(resolved, vec![expected]);
+        fs::remove_dir_all(&home)?;
+        Ok(())
+    }
 }
