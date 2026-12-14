@@ -20,7 +20,7 @@ pub const CONNECT_TIMEOUT_SECS: u64 = 5;
 /// Per-read / socket read timeout in seconds.
 pub const READ_TIMEOUT_SECS: u64 = 10;
 /// Total single-hop HTTP timeout in seconds.
-pub const TOTAL_REQUEST_TIMEOUT_SECS: u64 = 15;
+pub const TOTAL_REQUEST_TIMEOUT_SECS: u64 = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UrlToolError {
@@ -123,15 +123,18 @@ impl HopFetcher for ReqwestHopFetcher {
     }
 
     async fn send_hop(&self, target: &ValidatedTarget) -> Result<HopResponse, UrlToolError> {
-        let client = Client::builder()
+        let mut builder = Client::builder()
             .no_proxy()
             .redirect(Policy::none())
             .min_tls_version(Version::TLS_1_2)
             .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
             .read_timeout(Duration::from_secs(READ_TIMEOUT_SECS))
             .timeout(Duration::from_secs(TOTAL_REQUEST_TIMEOUT_SECS))
-            .user_agent(concat!("monaa-guard/", env!("CARGO_PKG_VERSION")))
-            .resolve_to_addrs(&target.host, &target.resolved_addrs)
+            .user_agent(concat!("monaa-guard/", env!("CARGO_PKG_VERSION")));
+        if target.host.parse::<IpAddr>().is_err() {
+            builder = builder.resolve_to_addrs(&target.host, &target.resolved_addrs);
+        }
+        let client = builder
             .build()
             .map_err(|e| UrlToolError::FetchFailed(format!("HTTP client build failed: {e}")))?;
 
@@ -214,8 +217,12 @@ fn is_blocked_v4(v4: Ipv4Addr) -> bool {
     let is_link_local = o[0] == 169 && o[1] == 254;
     let is_private_172 = o[0] == 172 && (16..=31).contains(&o[1]);
     let is_ietf_prot = o[0] == 192 && o[1] == 0 && o[2] == 0;
+    let is_test_net_1 = o[0] == 192 && o[1] == 0 && o[2] == 2;
+    let is_6to4_relay = o[0] == 192 && o[1] == 88 && o[2] == 99;
     let is_private_192 = o[0] == 192 && o[1] == 168;
     let is_bench = o[0] == 198 && (o[1] & 0xfe) == 18;
+    let is_test_net_2 = o[0] == 198 && o[1] == 51 && o[2] == 100;
+    let is_test_net_3 = o[0] == 203 && o[1] == 0 && o[2] == 113;
     let is_multicast_or_reserved = o[0] >= 224;
 
     is_this_network
@@ -225,8 +232,12 @@ fn is_blocked_v4(v4: Ipv4Addr) -> bool {
         || is_link_local
         || is_private_172
         || is_ietf_prot
+        || is_test_net_1
+        || is_6to4_relay
         || is_private_192
         || is_bench
+        || is_test_net_2
+        || is_test_net_3
         || is_multicast_or_reserved
 }
 
@@ -270,18 +281,26 @@ fn is_blocked_v6(v6: Ipv6Addr) -> bool {
         return is_blocked_v4(embedded);
     }
     let seg = v6.segments();
+    let is_nat64_local = seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0001;
     let is_ula = (seg[0] & 0xfe00) == 0xfc00;
     let is_link_local = (seg[0] & 0xffc0) == 0xfe80;
     let is_site_local = (seg[0] & 0xffc0) == 0xfec0;
     let is_discard = seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0;
+    let is_teredo = seg[0] == 0x2001 && seg[1] == 0x0000;
+    let is_doc_2001_db8 = seg[0] == 0x2001 && seg[1] == 0x0db8;
+    let is_doc_3fff = seg[0] == 0x3fff && (seg[1] & 0xf000) == 0x0000;
 
     v6.is_unspecified()
         || v6.is_loopback()
         || v6.is_multicast()
+        || is_nat64_local
         || is_ula
         || is_link_local
         || is_site_local
         || is_discard
+        || is_teredo
+        || is_doc_2001_db8
+        || is_doc_3fff
 }
 
 /// Returns `true` when an IP address belongs to loopback, private, link-local/IMDS, CGNAT, or reserved ranges.
@@ -310,7 +329,9 @@ pub fn validate_resolved_addrs(addrs: &[SocketAddr]) -> Result<Vec<SocketAddr>, 
     for addr in addrs {
         validate_ip(addr.ip())?;
     }
-    Ok(addrs.to_vec())
+    let mut sorted = addrs.to_vec();
+    sorted.sort_by_key(|a| a.is_ipv6());
+    Ok(sorted)
 }
 
 fn is_blocked_hostname(host: &str) -> bool {
@@ -349,7 +370,7 @@ pub fn validate_url_syntax(raw: &str) -> Result<Url, UrlToolError> {
         ));
     }
 
-    let parsed = Url::parse(trimmed)
+    let mut parsed = Url::parse(trimmed)
         .map_err(|e| ssrf_blocked(format!("malformed URL rejected by wire parser: {e}")))?;
 
     if !parsed.scheme().eq_ignore_ascii_case("https") {
@@ -378,6 +399,7 @@ pub fn validate_url_syntax(raw: &str) -> Result<Url, UrlToolError> {
     let raw_host = parsed
         .host_str()
         .ok_or_else(|| ssrf_blocked("URL missing host"))?;
+    let had_trailing_dot = raw_host.ends_with('.');
     let norm_host = raw_host.trim_end_matches('.').to_ascii_lowercase();
     if is_blocked_hostname(&norm_host) {
         return Err(ssrf_blocked(format!(
@@ -391,6 +413,10 @@ pub fn validate_url_syntax(raw: &str) -> Result<Url, UrlToolError> {
         .unwrap_or(&norm_host);
     if let Ok(ip) = unbracketed.parse::<IpAddr>() {
         validate_ip(ip)?;
+    } else if had_trailing_dot {
+        parsed
+            .set_host(Some(&norm_host))
+            .map_err(|_| ssrf_blocked("invalid normalized hostname"))?;
     }
 
     Ok(parsed)
@@ -495,6 +521,9 @@ pub fn normalize_url_or_gist(raw: &str) -> Result<Url, UrlToolError> {
         && is_valid_github_ident(segs[0])
         && is_valid_github_ident(segs[1])
         && (segs[2] == "blob" || segs[2] == "raw")
+        && segs[3..]
+            .iter()
+            .all(|s| !matches!(*s, "." | "..") && !s.contains('\\'))
     {
         let raw_url = format!(
             "https://raw.githubusercontent.com/{}/{}/{}",
@@ -512,6 +541,9 @@ pub fn normalize_url_or_gist(raw: &str) -> Result<Url, UrlToolError> {
         } else if segs.len() >= 2
             && is_valid_github_ident(segs[0])
             && is_valid_github_ident(segs[1])
+            && segs[2..]
+                .iter()
+                .all(|s| !matches!(*s, "." | "..") && !s.contains('\\'))
         {
             if segs.len() == 2 || (segs.len() == 3 && segs[2] == "raw") {
                 format!(

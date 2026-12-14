@@ -9,20 +9,24 @@ use monaa_guard::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
-    net::{IpAddr, SocketAddr},
+    collections::{HashMap, VecDeque},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     process::ExitCode,
-    sync::Arc,
-    time::Duration,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
-    sync::Semaphore,
+    sync::{OwnedSemaphorePermit, Semaphore},
 };
 
 const MAX_BODY_BYTES: usize = 65_536;
 const MAX_CONCURRENT_CONNS: usize = 128;
+const MAX_CONCURRENT_OUTBOUND_FETCHES: usize = 8;
+const OUTBOUND_RATE_LIMIT_MAX_REQUESTS: usize = 30;
+const OUTBOUND_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
+const MAX_TRACKED_OUTBOUND_IPS: usize = 4_096;
 const MCP_VER: &str = "2026-07-28";
 const VERSIONS: [&str; 5] = [
     "2026-07-28",
@@ -155,6 +159,74 @@ struct AllowedHostEntry {
     port: Option<u16>,
 }
 
+#[derive(Debug)]
+struct OutboundFetchGuard {
+    sem: Arc<Semaphore>,
+    per_ip: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
+}
+
+impl OutboundFetchGuard {
+    fn new(max_concurrent: usize) -> Self {
+        Self {
+            sem: Arc::new(Semaphore::new(max_concurrent)),
+            per_ip: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn try_acquire(
+        &self,
+        peer_ip: Option<IpAddr>,
+        now: Instant,
+    ) -> Result<OwnedSemaphorePermit, String> {
+        let ip = peer_ip.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let mut map = self
+            .per_ip
+            .lock()
+            .map_err(|_| "outbound rate limiter lock poisoned".to_string())?;
+        let cutoff = now.checked_sub(OUTBOUND_RATE_LIMIT_WINDOW);
+
+        map.retain(|_, q| {
+            if let Some(c) = cutoff {
+                while q.front().is_some_and(|t| *t < c) {
+                    q.pop_front();
+                }
+            }
+            !q.is_empty()
+        });
+
+        if !map.contains_key(&ip) && map.len() >= MAX_TRACKED_OUTBOUND_IPS {
+            if let Some(oldest_ip) = map
+                .iter()
+                .min_by_key(|(_, q)| q.back().copied())
+                .map(|(k, _)| *k)
+            {
+                map.remove(&oldest_ip);
+            }
+        }
+
+        let count = map.get(&ip).map_or(0, VecDeque::len);
+        if count >= OUTBOUND_RATE_LIMIT_MAX_REQUESTS {
+            return Err(format!(
+                "per-IP outbound fetch rate limit exceeded (max {OUTBOUND_RATE_LIMIT_MAX_REQUESTS} per 60s)"
+            ));
+        }
+
+        let permit = Arc::clone(&self.sem).try_acquire_owned().map_err(|_| {
+            format!(
+                "concurrent outbound fetch limit reached (max {MAX_CONCURRENT_OUTBOUND_FETCHES})"
+            )
+        })?;
+
+        map.entry(ip).or_default().push_back(now);
+        Ok(permit)
+    }
+
+    #[cfg(test)]
+    fn tracked_ip_count(&self) -> usize {
+        self.per_ip.lock().map_or(0, |m| m.len())
+    }
+}
+
 #[derive(Debug, Clone)]
 struct HttpServerConfig {
     region: String,
@@ -163,6 +235,7 @@ struct HttpServerConfig {
     allowed_hosts: Vec<AllowedHostEntry>,
     bearer_token: Option<String>,
     tls_terminated: bool,
+    outbound_guard: Arc<OutboundFetchGuard>,
 }
 
 #[cfg(test)]
@@ -175,6 +248,7 @@ impl HttpServerConfig {
             allowed_hosts: Vec::new(),
             bearer_token: None,
             tls_terminated: false,
+            outbound_guard: Arc::new(OutboundFetchGuard::new(MAX_CONCURRENT_OUTBOUND_FETCHES)),
         }
     }
 }
@@ -485,6 +559,8 @@ async fn handle_post_mcp(
     hdrs: &HashMap<String, String>,
     origin: Option<&str>,
     body: &[u8],
+    peer_ip: Option<IpAddr>,
+    outbound_guard: &OutboundFetchGuard,
 ) {
     let mcp_hdrs = [("MCP-Protocol-Version", MCP_VER)];
     if hdrs
@@ -607,6 +683,7 @@ async fn handle_post_mcp(
         )
         .await;
     }
+    let mut _outbound_permit: Option<OwnedSemaphorePermit> = None;
     if method == "tools/call" {
         let Some(raw_name) = req.pointer("/params/name").and_then(Value::as_str) else {
             return send_err(
@@ -640,6 +717,24 @@ async fn handle_post_mcp(
                 "Mcp-Name header mismatch",
             )
             .await;
+        }
+        if matches!(
+            raw_name,
+            "monaa_compact_github_pr" | "monaa_compact_url_or_gist"
+        ) {
+            match outbound_guard.try_acquire(peer_ip, Instant::now()) {
+                Ok(permit) => _outbound_permit = Some(permit),
+                Err(msg) => {
+                    return send_json(
+                        s,
+                        "429 Too Many Requests",
+                        origin,
+                        &[("MCP-Protocol-Version", MCP_VER), ("Retry-After", "5")],
+                        &jsonrpc_err(id, -32022, &format!("WIRE-AMP-GUARD: {msg}")),
+                    )
+                    .await;
+                }
+            }
         }
         if raw_name == "monaa_compact_payload" {
             if let Some(a) = req
@@ -679,6 +774,7 @@ async fn handle_conn(s: TcpStream, region: String) {
 }
 
 async fn handle_conn_with_config(mut s: TcpStream, cfg: Arc<HttpServerConfig>) {
+    let peer_ip = s.peer_addr().ok().map(|a| a.ip());
     let (method, path, hdrs, body) =
         match tokio::time::timeout(Duration::from_secs(5), read_request(&mut s)).await {
             Ok(Ok(req)) => req,
@@ -862,7 +958,16 @@ async fn handle_conn_with_config(mut s: TcpStream, cfg: Arc<HttpServerConfig>) {
         .await;
     } else if path == "/mcp" || path == "/mcp/" {
         if method == "POST" {
-            handle_post_mcp(&mut s, &mut wg, &hdrs, origin, &body).await;
+            handle_post_mcp(
+                &mut s,
+                &mut wg,
+                &hdrs,
+                origin,
+                &body,
+                peer_ip,
+                &cfg.outbound_guard,
+            )
+            .await;
         } else {
             send_status_err(
                 &mut s,
@@ -1027,6 +1132,7 @@ async fn main() -> ExitCode {
         allowed_hosts,
         bearer_token,
         tls_terminated,
+        outbound_guard: Arc::new(OutboundFetchGuard::new(MAX_CONCURRENT_OUTBOUND_FETCHES)),
     });
     let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
     loop {
@@ -1040,7 +1146,7 @@ async fn main() -> ExitCode {
                 tokio::spawn(async move {
                     let _permit = permit;
                     let _ = tokio::time::timeout(
-                        Duration::from_secs(15),
+                        Duration::from_secs(20),
                         handle_conn_with_config(stream, conn_cfg),
                     )
                     .await;
@@ -1639,6 +1745,196 @@ mod tests {
             "free_local monaa_connect should return configured structured content; body {}",
             resp.body
         );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_outbound_amplifier_guard_enforces_max_8_concurrent_and_per_ip_rate_limit(
+    ) -> DynResult<()> {
+        use super::{
+            handle_conn_with_config, HttpServerConfig, OutboundFetchGuard,
+            MAX_CONCURRENT_OUTBOUND_FETCHES, MAX_TRACKED_OUTBOUND_IPS,
+            OUTBOUND_RATE_LIMIT_MAX_REQUESTS,
+        };
+        use std::{
+            net::{IpAddr, Ipv4Addr},
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+
+        // 1. Semaphore cap (8 concurrent outbound fetches across distinct IPs) + 4,096 IP cap
+        let unit_guard = OutboundFetchGuard::new(MAX_CONCURRENT_OUTBOUND_FETCHES);
+        let t0 = Instant::now();
+        let mut held = Vec::new();
+        for idx in 1..=MAX_CONCURRENT_OUTBOUND_FETCHES {
+            let ip = Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, idx as u8)));
+            held.push(
+                unit_guard
+                    .try_acquire(ip, t0)
+                    .map_err(|e| format!("slot {idx} should succeed: {e}"))?,
+            );
+        }
+        let ninth_err = unit_guard
+            .try_acquire(Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 99))), t0)
+            .err()
+            .ok_or("9th concurrent outbound fetch must fail")?;
+        assert!(ninth_err.contains("concurrent outbound fetch limit"));
+        drop(held);
+
+        let rl_guard = OutboundFetchGuard::new(MAX_CONCURRENT_OUTBOUND_FETCHES);
+        let caller_ip = Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7)));
+        for idx in 1..=OUTBOUND_RATE_LIMIT_MAX_REQUESTS {
+            let p = rl_guard
+                .try_acquire(caller_ip, t0)
+                .map_err(|e| format!("call {idx} within 30/60s should succeed: {e}"))?;
+            drop(p);
+        }
+        let rl_err = rl_guard
+            .try_acquire(caller_ip, t0 + Duration::from_secs(10))
+            .err()
+            .ok_or("31st outbound call within 60s must fail")?;
+        assert!(rl_err.contains("rate limit"));
+        let after_window = rl_guard
+            .try_acquire(caller_ip, t0 + Duration::from_secs(61))
+            .map_err(|e| format!("call after 60s window slide should pass: {e}"))?;
+        drop(after_window);
+
+        let cap_guard = OutboundFetchGuard::new(MAX_CONCURRENT_OUTBOUND_FETCHES);
+        for n in 0..(MAX_TRACKED_OUTBOUND_IPS as u32 + 64) {
+            let ip = Some(IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + n)));
+            let p = cap_guard
+                .try_acquire(ip, t0)
+                .map_err(|e| format!("unique IP {n} failed: {e}"))?;
+            drop(p);
+        }
+        assert!(cap_guard.tracked_ip_count() <= MAX_TRACKED_OUTBOUND_IPS);
+
+        // 2. Real TCP HTTP/1.1 test for concurrency 429 + local tool bypass
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let cfg = Arc::new(HttpServerConfig::loopback_default("amp-test".to_string()));
+        let mut pinned_permits = Vec::new();
+        for idx in 1..=MAX_CONCURRENT_OUTBOUND_FETCHES {
+            pinned_permits.push(
+                cfg.outbound_guard
+                    .try_acquire(Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, idx as u8))), t0)
+                    .map_err(|e| format!("pre-fill permit {idx}: {e}"))?,
+            );
+        }
+
+        let srv_cfg = Arc::clone(&cfg);
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                if let Ok((stream, _)) = listener.accept().await {
+                    let c = Arc::clone(&srv_cfg);
+                    tokio::spawn(async move {
+                        handle_conn_with_config(stream, c).await;
+                    });
+                }
+            }
+        });
+
+        let post = |body: String| async move {
+            let req = format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let mut client = TcpStream::connect(addr).await?;
+            client.write_all(req.as_bytes()).await?;
+            client.flush().await?;
+            let mut buf = Vec::new();
+            client.read_to_end(&mut buf).await?;
+            let text = String::from_utf8(buf)?;
+            let (head, resp_body) = text
+                .split_once("\r\n\r\n")
+                .ok_or("missing HTTP header/body separator")?;
+            Ok::<(String, String), Box<dyn Error + Send + Sync>>((
+                head.to_string(),
+                resp_body.to_string(),
+            ))
+        };
+
+        let url_body = r#"{"jsonrpc":"2.0","id":301,"method":"tools/call","params":{"name":"monaa_compact_url_or_gist","arguments":{"url":"https://127.0.0.1/"}}}"#.to_string();
+        let (h_429, b_429) = timeout(Duration::from_secs(5), post(url_body)).await??;
+        let status_429 = h_429.lines().next().unwrap_or("");
+        assert!(
+            status_429.starts_with("HTTP/1.1 429"),
+            "expected HTTP 429 when 8 outbound slots are full, got `{status_429}` body={b_429}"
+        );
+        assert!(has_header(&h_429, "Retry-After"));
+        let j_429: serde_json::Value = serde_json::from_str(&b_429)?;
+        assert_eq!(j_429["error"]["code"], -32022);
+        assert!(j_429["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("WIRE-AMP-GUARD"));
+
+        let local_body = r#"{"jsonrpc":"2.0","id":302,"method":"tools/call","params":{"name":"monaa_compact_payload","arguments":{"payload":"error[E0308]: mismatched types\n"}}}"#.to_string();
+        let (h_200, _b_200) = timeout(Duration::from_secs(5), post(local_body)).await??;
+        assert!(h_200
+            .lines()
+            .next()
+            .unwrap_or("")
+            .starts_with("HTTP/1.1 200"));
+        let _ = timeout(Duration::from_secs(5), server).await?;
+        drop(pinned_permits);
+
+        // 3. Real TCP HTTP/1.1 test for per-IP 30/60s rate limit -> 31st returns 429 -32022
+        let listener2 = TcpListener::bind("127.0.0.1:0").await?;
+        let addr2 = listener2.local_addr()?;
+        let cfg2 = Arc::new(HttpServerConfig::loopback_default("rl-test".to_string()));
+        let srv_cfg2 = Arc::clone(&cfg2);
+        let server2 = tokio::spawn(async move {
+            for _ in 0..=OUTBOUND_RATE_LIMIT_MAX_REQUESTS {
+                if let Ok((stream, _)) = listener2.accept().await {
+                    let c = Arc::clone(&srv_cfg2);
+                    tokio::spawn(async move {
+                        handle_conn_with_config(stream, c).await;
+                    });
+                }
+            }
+        });
+
+        let ssrf_fast_body = r#"{"jsonrpc":"2.0","id":400,"method":"tools/call","params":{"name":"monaa_compact_url_or_gist","arguments":{"url":"https://127.0.0.1/"}}}"#;
+        let ssrf_req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ssrf_fast_body}",
+            ssrf_fast_body.len()
+        );
+        for attempt in 1..=OUTBOUND_RATE_LIMIT_MAX_REQUESTS + 1 {
+            let (head, resp_body) = timeout(Duration::from_secs(5), async {
+                let mut client = TcpStream::connect(addr2).await?;
+                client.write_all(ssrf_req.as_bytes()).await?;
+                client.flush().await?;
+                let mut buf = Vec::new();
+                client.read_to_end(&mut buf).await?;
+                let text = String::from_utf8(buf)?;
+                let (h, b) = text
+                    .split_once("\r\n\r\n")
+                    .ok_or("missing HTTP header/body separator")?;
+                Ok::<(String, String), Box<dyn Error + Send + Sync>>((h.to_string(), b.to_string()))
+            })
+            .await??;
+            let status_line = head.lines().next().unwrap_or("");
+            let j: serde_json::Value = serde_json::from_str(&resp_body)?;
+            assert_eq!(j["error"]["code"], -32022);
+            if attempt <= OUTBOUND_RATE_LIMIT_MAX_REQUESTS {
+                assert!(
+                    status_line.starts_with("HTTP/1.1 200"),
+                    "attempt {attempt} expected 200 SSRF block before rate limit, got {status_line}"
+                );
+            } else {
+                assert!(
+                    status_line.starts_with("HTTP/1.1 429"),
+                    "31st attempt expected HTTP 429 rate limit, got {status_line}: {resp_body}"
+                );
+                assert!(j["error"]["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("WIRE-AMP-GUARD"));
+            }
+        }
+        let _ = timeout(Duration::from_secs(5), server2).await?;
 
         Ok(())
     }

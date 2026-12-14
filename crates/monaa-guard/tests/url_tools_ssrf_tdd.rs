@@ -265,7 +265,21 @@ async fn ssrf_blocks_private_ips_schemes_ports_creds_and_open_redirects_with_320
         "https://fc00::1/",
         "https://[fe80::1]/",
         "https://metadata.google.internal/computeMetadata/v1/",
+        "https://metadata.google.internal./computeMetadata/v1/",
+        "https://localhost./org/repo/pull/1",
         "https://service.local/api",
+        "https://[64:ff9b::a9fe:a9fe]/latest/meta-data",
+        "https://[64:ff9b:1::1]/",
+        "https://[2001:db8::1]/",
+        "https://[2001::1]/",
+        "https://198.18.0.1/",
+        "https://240.0.0.1/",
+        "https://255.255.255.255/",
+        "https://0.1.2.3/",
+        "https://192.0.2.1/",
+        "https://198.51.100.1/",
+        "https://203.0.113.1/",
+        "https://[::127.0.0.1]/",
         "http://github.com/org/repo/pull/1",
         "https://github.com:8443/org/repo/pull/1",
         "https://github.com:80/org/repo/pull/1",
@@ -303,6 +317,97 @@ async fn ssrf_blocks_private_ips_schemes_ports_creds_and_open_redirects_with_320
         .err()
         .ok_or("expected ::ffff:127.0.0.1 DNS answer to block")?;
     assert_eq!(v6_err.rpc_code(), -32022);
+
+    // NAT64 64:ff9b::a9fe:a9fe and 2001:db8::1 DNS answers must block
+    for bad_ip in [
+        IpAddr::V6(Ipv6Addr::new(0x0064, 0xff9b, 0, 0, 0, 0, 0xa9fe, 0xa9fe)),
+        IpAddr::V6(Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 1)),
+        IpAddr::V4(Ipv4Addr::new(198, 18, 0, 5)),
+        IpAddr::V4(Ipv4Addr::new(240, 0, 0, 1)),
+    ] {
+        let err = validate_resolved_addrs(&[SocketAddr::new(bad_ip, 443)])
+            .err()
+            .ok_or_else(|| format!("expected DNS IP `{bad_ip}` to block"))?;
+        assert_eq!(err.rpc_code(), -32022);
+    }
+
+    // Dual-stack ordering: IPv4 addresses must be sorted ahead of IPv6 addresses while keeping order within family
+    let v6_a = SocketAddr::new(
+        IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111)),
+        443,
+    );
+    let v4_a = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(140, 82, 113, 4)), 443);
+    let v6_b = SocketAddr::new(
+        IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1001)),
+        443,
+    );
+    let v4_b = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(185, 199, 108, 133)), 443);
+    let sorted = validate_resolved_addrs(&[v6_a, v4_a, v6_b, v4_b])?;
+    assert_eq!(sorted, vec![v4_a, v4_b, v6_a, v6_b]);
+
+    // Relative protocol redirect, HTTP downgrade redirect, port-8443 redirect, and NAT64 redirect must all block
+    for bad_loc in [
+        "//169.254.169.254/latest/meta-data",
+        "http://github.com/org/repo",
+        "https://github.com:8443/org/repo",
+        "https://[64:ff9b::a9fe:a9fe]/",
+    ] {
+        let rf = MockFetcher::new(vec![MockHop {
+            status: 302,
+            location: Some(bad_loc.to_string()),
+            content_type: "text/plain".to_string(),
+            content_length: Some(0),
+            chunks: vec![],
+        }]);
+        let rerr = compact_url_or_gist_with_fetcher("https://docs.example.org/start", "terse", &rf)
+            .await
+            .err()
+            .ok_or_else(|| format!("expected redirect to `{bad_loc}` to block"))?;
+        assert_eq!(rerr.rpc_code(), -32022, "bad_loc={bad_loc}: {rerr}");
+    }
+
+    // Cross-host + relative redirect keeps pinning per hop and strips trailing dot from host
+    let cross_fetcher = MockFetcher::new(vec![
+        MockHop {
+            status: 302,
+            location: Some(
+                "https://patch-diff.githubusercontent.com/raw/org/repo/pull/1.diff".to_string(),
+            ),
+            content_type: "text/plain".to_string(),
+            content_length: Some(0),
+            chunks: vec![],
+        },
+        MockHop {
+            status: 302,
+            location: Some("/raw/org/repo/pull/1.diff?alt=1".to_string()),
+            content_type: "text/plain".to_string(),
+            content_length: Some(0),
+            chunks: vec![],
+        },
+        MockHop {
+            status: 200,
+            location: None,
+            content_type: "text/plain".to_string(),
+            content_length: Some(12),
+            chunks: vec![b"diff --git\n".to_vec()],
+        },
+    ]);
+    let cross_ok = compact_github_pr_with_fetcher(
+        "https://github.com./org/repo/pull/1",
+        "terse",
+        &cross_fetcher,
+    )
+    .await?;
+    assert_eq!(cross_ok.compacted_text, "diff --git\n");
+    let seen = cross_fetcher.seen_targets.lock().await.clone();
+    assert_eq!(
+        seen,
+        vec![
+            "https://github.com/org/repo/pull/1.diff",
+            "https://patch-diff.githubusercontent.com/raw/org/repo/pull/1.diff",
+            "https://patch-diff.githubusercontent.com/raw/org/repo/pull/1.diff?alt=1",
+        ]
+    );
 
     // Open redirect from valid public GitHub URL -> 169.254.169.254 must fail closed on hop 1 without second request
     let redirect_fetcher = MockFetcher::new(vec![MockHop {
@@ -651,6 +756,99 @@ fn tools_list_exposes_11_tools_with_open_world_annotations_across_stdio_and_http
             .as_array()
             .ok_or("http compact missing tools")?;
         verify_tools(tools, true, "http_compact")?;
+    }
+
+    // Schema bloat check: full 11-tool response must stay tight (<= 29_000 bytes)
+    let full_bytes = serde_json::to_string(&stdio_full[0])?.len();
+    assert!(
+        full_bytes <= 29_000,
+        "full 11-tool tools/list exceeded 29,000 B budget: {full_bytes} B"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn live_tcp_and_stdio_execute_url_tools_without_nested_tokio_panic() -> DynResult<()> {
+    let dir = TempDir::new("live_exec")?;
+
+    // 1. Over real TCP socket to monaa-guard-http: invalid PR path (-32602), live/async network dispatch (no panic!)
+    let (addr, _http_guard) = spawn_http_server(&dir.path, None)?;
+    let bad_pr_req = json!({
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "tools/call",
+        "params": {
+            "name": "monaa_compact_github_pr",
+            "arguments": { "url": "https://github.com/monaa-research/monaa-guard/issues/1" }
+        }
+    });
+    let bad_pr_resp = post_http_mcp(addr, &bad_pr_req)?;
+    assert_eq!(bad_pr_resp["error"]["code"], -32602);
+
+    // Real async ReqwestHopFetcher dispatch inside monaa-guard-http Tokio runtime (no nested block_on panic)
+    let nx_req = json!({
+        "jsonrpc": "2.0",
+        "id": 11,
+        "method": "tools/call",
+        "params": {
+            "name": "monaa_compact_url_or_gist",
+            "arguments": { "url": "https://nonexistent.example.invalid/build.log", "mode": "terse" }
+        }
+    });
+    let nx_resp = post_http_mcp(addr, &nx_req)?;
+    assert!(
+        nx_resp.get("error").is_some(),
+        "expected clean JSON-RPC error without panic: {nx_resp}"
+    );
+
+    // Live public fetch against githubusercontent/github if reachable in environment
+    let live_req = json!({
+        "jsonrpc": "2.0",
+        "id": 12,
+        "method": "tools/call",
+        "params": {
+            "name": "monaa_compact_url_or_gist",
+            "arguments": {
+                "url": "https://github.com/monaa-research/monaa-guard/blob/main/LICENSE",
+                "mode": "terse"
+            }
+        }
+    });
+    let live_http_resp = post_http_mcp(addr, &live_req)?;
+    if let Some(err_obj) = live_http_resp.get("error") {
+        // Offline environment fallback: must fail cleanly with -32603, never -32022 or panic
+        assert_eq!(
+            err_obj["code"], -32603,
+            "unexpected live err: {live_http_resp}"
+        );
+    } else {
+        let sc = &live_http_resp["result"]["structuredContent"];
+        assert!(sc["raw_bytes"].as_u64().unwrap_or(0) > 1_000);
+        assert!(
+            sc["compacted_bytes"].as_u64().unwrap_or(u64::MAX)
+                <= sc["raw_bytes"].as_u64().unwrap_or(0)
+        );
+        assert!(sc["compacted_text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Apache License"));
+    }
+
+    // Stdio monaa-guard mcp runs same async dispatch without nested Tokio panic
+    let stdio_resps = run_stdio_mcp(&["mcp"], None, &dir.path, &[bad_pr_req, nx_req, live_req])?;
+    assert_eq!(stdio_resps.len(), 3);
+    assert_eq!(stdio_resps[0]["error"]["code"], -32602);
+    assert!(stdio_resps[1].get("error").is_some());
+    if let Some(err_obj) = stdio_resps[2].get("error") {
+        assert_eq!(err_obj["code"], -32603);
+    } else {
+        assert!(
+            stdio_resps[2]["result"]["structuredContent"]["compacted_text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Apache License")
+        );
     }
 
     Ok(())

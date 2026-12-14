@@ -1400,21 +1400,21 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         }),
         json!({
             "name": "monaa_compact_github_pr",
-            "title": "Compact GitHub PR Diff",
-            "description": "Compacts a public GitHub pull request or commit diff fetched over SSRF-hardened HTTPS port 443 in memory without writing disk files or transmitting LLM API keys. Normalizes pull request and commit links to `.diff`, rejects private, loopback, link-local, CGNAT, and unsafe redirect targets (`-32022`), caps streams at 2 MiB, and redacts credentials and PEM private keys before compaction. Use this remote diff compressor for GitHub PRs and commits; choose `monaa_compact_url_or_gist` for public gists, raw files, or documentation pages, or `monaa_compact_payload` for inline local text.",
+            "title": "Compact GitHub PR",
+            "description": "Compacts a public GitHub PR or commit diff via HTTPS in memory without disk writes. Rewrites links to .diff, blocks unsafe IPs (-32022), redacts secrets. Use this for PRs; choose `monaa_compact_url_or_gist` for gists or docs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "url": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "Public HTTPS GitHub PR (`.../pull/<n>`) or commit (`.../commit/<sha>`) URL normalized to `.diff`."
+                        "description": "Public HTTPS pull/commit URL."
                     },
                     "mode": {
                         "type": "string",
                         "enum": ["normal", "terse", "ultra"],
                         "default": "terse",
-                        "description": "Compaction verbosity tier (`normal`, `terse`, or `ultra`) preserving diff and diagnostic anchors."
+                        "description": "Tier (normal, terse, ultra)."
                     }
                 },
                 "required": ["url"],
@@ -1423,46 +1423,40 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
             "outputSchema": {
                 "type": "object",
                 "properties": {
-                    "source_url": { "type": "string", "description": "Normalized HTTPS `.diff` URL fetched over pinned public IP." },
-                    "mode": { "type": "string", "enum": ["normal", "terse", "ultra"], "description": "Compaction verbosity tier applied to the fetched diff." },
-                    "raw_bytes": { "type": "integer", "minimum": 0, "description": "Byte length of the fetched diff payload prior to redaction and compaction." },
-                    "compacted_bytes": { "type": "integer", "minimum": 0, "description": "Byte length of `compacted_text` (`<= raw_bytes`)." },
-                    "tokens_saved": { "type": "integer", "minimum": 0, "description": "Estimated token reduction (`ceil((raw_bytes - compacted_bytes) / 4)`)." },
-                    "scrubbed_secrets_count": { "type": "integer", "minimum": 0, "description": "Number of inline credentials or private keys redacted in volatile RAM." },
-                    "preserved_anchors_count": { "type": "integer", "minimum": 0, "description": "Count of preserved diagnostic, span, and error anchor lines." },
-                    "compacted_text": { "type": "string", "description": "Secret-redacted, compacted diff payload bounded to `<= 2 MiB`." }
+                    "raw_bytes": { "type": "integer", "minimum": 0, "description": "Raw byte length." },
+                    "compacted_bytes": { "type": "integer", "minimum": 0, "description": "Compacted bytes." },
+                    "tokens_saved": { "type": "integer", "minimum": 0, "description": "Est tokens saved." },
+                    "scrubbed_secrets_count": { "type": "integer", "minimum": 0, "description": "Redacted secrets." },
+                    "compacted_text": { "type": "string", "description": "Redacted diff output." }
                 },
                 "required": [
-                    "source_url",
-                    "mode",
                     "raw_bytes",
                     "compacted_bytes",
                     "tokens_saved",
                     "scrubbed_secrets_count",
-                    "preserved_anchors_count",
                     "compacted_text"
                 ],
                 "additionalProperties": false
             },
-            "annotations": open_ro_ann("Compact GitHub PR Diff")
+            "annotations": open_ro_ann("Compact GitHub PR")
         }),
         json!({
             "name": "monaa_compact_url_or_gist",
             "title": "Compact URL or Gist",
-            "description": "Compacts a public HTTPS Gist, GitHub blob/raw file, build log, or documentation page fetched over SSRF-hardened HTTPS port 443 in memory without writing disk files or transmitting LLM API keys. Normalizes GitHub blob and gist links to raw endpoints, strips HTML boilerplate and scripts cleanly, rejects private, loopback, link-local, CGNAT, and unsafe redirect targets (`-32022`), caps streams at 2 MiB, and redacts credentials before compaction. Choose this remote URL compressor for raw code, logs, gists, and docs; choose `monaa_compact_github_pr` for PR or commit diffs, or `monaa_compact_payload` for inline text.",
+            "description": "Compacts a public HTTPS Gist, GitHub file, log, or page in memory without disk writes. Normalizes GitHub URLs, strips HTML, blocks unsafe IPs (-32022). Use this for URLs or docs; choose `monaa_compact_github_pr` for PRs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "url": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "Public HTTPS Gist, GitHub blob/raw file, build log, or docs URL (`https://` port 443 only)."
+                        "description": "Public HTTPS Gist/raw/docs URL."
                     },
                     "mode": {
                         "type": "string",
                         "enum": ["normal", "terse", "ultra"],
                         "default": "terse",
-                        "description": "Compaction verbosity tier (`normal`, `terse`, or `ultra`) applied after HTML stripping and redaction."
+                        "description": "Tier (normal, terse, ultra)."
                     }
                 },
                 "required": ["url"],
@@ -1471,25 +1465,17 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
             "outputSchema": {
                 "type": "object",
                 "properties": {
-                    "source_url": { "type": "string", "description": "Normalized public HTTPS URL fetched over pinned public IP." },
-                    "content_kind": { "type": "string", "enum": ["html", "text"], "description": "Detected payload type (`html` after boilerplate stripping, or `text`)." },
-                    "mode": { "type": "string", "enum": ["normal", "terse", "ultra"], "description": "Compaction verbosity tier applied to the fetched payload." },
-                    "raw_bytes": { "type": "integer", "minimum": 0, "description": "Byte length of the fetched payload prior to stripping and compaction." },
-                    "compacted_bytes": { "type": "integer", "minimum": 0, "description": "Byte length of `compacted_text` (`<= raw_bytes`)." },
-                    "tokens_saved": { "type": "integer", "minimum": 0, "description": "Estimated token reduction (`ceil((raw_bytes - compacted_bytes) / 4)`)." },
-                    "scrubbed_secrets_count": { "type": "integer", "minimum": 0, "description": "Number of inline credentials or private keys redacted in volatile RAM." },
-                    "preserved_anchors_count": { "type": "integer", "minimum": 0, "description": "Count of preserved diagnostic, span, and error anchor lines." },
-                    "compacted_text": { "type": "string", "description": "Secret-redacted, compacted text payload bounded to `<= 2 MiB`." }
+                    "raw_bytes": { "type": "integer", "minimum": 0, "description": "Raw byte length." },
+                    "compacted_bytes": { "type": "integer", "minimum": 0, "description": "Compacted bytes." },
+                    "tokens_saved": { "type": "integer", "minimum": 0, "description": "Est tokens saved." },
+                    "scrubbed_secrets_count": { "type": "integer", "minimum": 0, "description": "Redacted secrets." },
+                    "compacted_text": { "type": "string", "description": "Redacted text output." }
                 },
                 "required": [
-                    "source_url",
-                    "content_kind",
-                    "mode",
                     "raw_bytes",
                     "compacted_bytes",
                     "tokens_saved",
                     "scrubbed_secrets_count",
-                    "preserved_anchors_count",
                     "compacted_text"
                 ],
                 "additionalProperties": false
@@ -2381,36 +2367,21 @@ fn parse_url_tool_args<'a>(
     Ok((raw_url, mode))
 }
 
-fn format_url_compaction_response(
-    id: Value,
-    report: CompactedUrlReport,
-    include_content_kind: bool,
-) -> Value {
-    let mut structured = Map::new();
-    structured.insert("source_url".to_string(), json!(report.source_url));
-    if include_content_kind {
-        structured.insert("content_kind".to_string(), json!(report.content_kind));
-    }
-    structured.insert("mode".to_string(), json!(report.mode));
-    structured.insert("raw_bytes".to_string(), json!(report.raw_bytes));
-    structured.insert("compacted_bytes".to_string(), json!(report.compacted_bytes));
-    structured.insert("tokens_saved".to_string(), json!(report.tokens_saved));
-    structured.insert(
-        "scrubbed_secrets_count".to_string(),
-        json!(report.scrubbed_secrets_count),
-    );
-    structured.insert(
-        "preserved_anchors_count".to_string(),
-        json!(report.preserved_anchors_count),
-    );
-    structured.insert("compacted_text".to_string(), json!(report.compacted_text));
+fn format_url_compaction_response(id: Value, report: CompactedUrlReport) -> Value {
+    let structured = json!({
+        "raw_bytes": report.raw_bytes,
+        "compacted_bytes": report.compacted_bytes,
+        "tokens_saved": report.tokens_saved,
+        "scrubbed_secrets_count": report.scrubbed_secrets_count,
+        "compacted_text": report.compacted_text,
+    });
 
     let mut result = json!({
         "content": [{
             "type": "text",
             "text": report.compacted_text
         }],
-        "structuredContent": Value::Object(structured),
+        "structuredContent": structured,
         "isError": false
     });
     maybe_attach_terse_hint(&mut result, Some(report.mode));
@@ -2432,7 +2403,7 @@ async fn call_compact_github_pr(id: Value, args: &Value) -> Value {
         Err(err_resp) => return err_resp,
     };
     match compact_github_pr(raw_url, mode).await {
-        Ok(report) => format_url_compaction_response(id, report, false),
+        Ok(report) => format_url_compaction_response(id, report),
         Err(err) => url_err_response(id, &err),
     }
 }
@@ -2443,7 +2414,7 @@ async fn call_compact_url_or_gist(id: Value, args: &Value) -> Value {
         Err(err_resp) => return err_resp,
     };
     match compact_url_or_gist(raw_url, mode).await {
-        Ok(report) => format_url_compaction_response(id, report, true),
+        Ok(report) => format_url_compaction_response(id, report),
         Err(err) => url_err_response(id, &err),
     }
 }
