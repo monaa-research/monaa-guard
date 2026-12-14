@@ -1,0 +1,8 @@
+monaa-guard
+Copyright 2026 MONAA Systems & Research (https://monaa.tech)
+
+This product includes open-source local CLI and MCP wire-firewall software
+developed by MONAA Systems & Research (https://github.com/monaa-research),
+licensed under the Apache License, Version 2.0.
+Optional hosted Cloud Pro services (M-PrefixLock, schema pinning, and
+Ed25519 licensing infrastructure) are separately governed proprietary services.

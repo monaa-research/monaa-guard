@@ -16,6 +16,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   verify:
@@ -212,7 +213,7 @@ jobs:
               "version": version,
               "description": "Pure-Rust MCP firewall, token compactor, hooks, router, history evictor, RAM recovery & SSRF-safe URL tools: 11 tools, readOnlyHint annotations.",
               "author": {
-                  "name": "MONAA Research",
+                  "name": "MONAA Systems & Research",
                   "url": "https://monaa.tech/guard",
               },
               "repository": {

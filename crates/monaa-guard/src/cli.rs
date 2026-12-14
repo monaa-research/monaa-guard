@@ -160,7 +160,7 @@ pub fn render_proxy_startup_crest(upstream: &str, use_color: bool) -> String {
     let sub = paint(
         use_color,
         MUTED_SLATE,
-        &format!("27 µs wire shield · {upstream}"),
+        &format!("8–12 µs p50 wire shield · {upstream}"),
     );
     format!("{l1}{title}\n{l2}{sub}")
 }

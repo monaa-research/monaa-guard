@@ -6,6 +6,7 @@ resolver = "2"
 version = "0.2.4"
 edition = "2021"
 license = "Apache-2.0"
+authors = ["MONAA Systems & Research <contact@monaa.tech>"]
 
 [profile.release]
 lto = "fat"

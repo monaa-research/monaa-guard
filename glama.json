@@ -16,6 +16,10 @@
     {
       "type": "streamable-http",
       "url": "https://mcp.monaa.dev/mcp"
+    },
+    {
+      "type": "streamable-http",
+      "url": "https://monaa.tech/mcp"
     }
   ]
 }
