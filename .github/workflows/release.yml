@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (e.g. v0.2.3)'
+        description: 'Release tag to publish (e.g. v0.2.4)'
         required: true
-        default: 'v0.2.3'
+        default: 'v0.2.4'
 
 permissions:
   contents: write
@@ -210,7 +210,7 @@ jobs:
               "name": "monaa-guard",
               "display_name": "MONAA Guard",
               "version": version,
-              "description": "Pure-Rust MCP firewall, token compactor, hooks, router, history evictor & RAM line recovery: 8 tools, .env block.",
+              "description": "Pure-Rust MCP firewall, token compactor, hooks, router, history evictor, RAM recovery & SSRF-safe URL tools: 11 tools, readOnlyHint annotations.",
               "author": {
                   "name": "MONAA Research",
                   "url": "https://monaa.tech/guard",
@@ -263,6 +263,18 @@ jobs:
                   {
                       "name": "monaa_recover_lines",
                       "description": "Retrieves exact 1-indexed line slices from the volatile-RAM pre-compaction recovery ring with secret redaction.",
+                  },
+                  {
+                      "name": "monaa_connect",
+                      "description": "Configures optional free/7-day cloud trial onboarding via MCP elicitation without touching LLM API keys.",
+                  },
+                  {
+                      "name": "monaa_compact_github_pr",
+                      "description": "Compacts a public GitHub PR or commit diff over SSRF-hardened HTTPS port 443 in volatile RAM.",
+                  },
+                  {
+                      "name": "monaa_compact_url_or_gist",
+                      "description": "Compacts a public HTTPS Gist, raw file, build log, or webpage over SSRF-hardened HTTPS port 443 in volatile RAM.",
                   },
               ],
               "tools_generated": False,

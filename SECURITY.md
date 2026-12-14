@@ -4,8 +4,8 @@
 
 | Version | Security Support | Distribution |
 | --- | --- | --- |
-| `0.2.3` (latest) | Active | GitHub Releases (`SHA256SUMS.txt`), `crates.io`, MCP Registry (`0.2.3`) |
-| `< 0.2.3` | Upgrade to `0.2.3` | GitHub Releases (`v0.2.3` `.mcpb` & tarballs) |
+| `0.2.4` (latest) | Active | GitHub Releases (`SHA256SUMS.txt`), `crates.io`, MCP Registry (`0.2.4`) |
+| `< 0.2.4` | Upgrade to `0.2.4` | GitHub Releases (`v0.2.4` `.mcpb` & tarballs) |
 
 ---
 
@@ -16,8 +16,8 @@
 - **Fail-Closed MCP Wire Firewall (`2026-07-28`):**
   - Blocks secret file paths (`.env`, `id_rsa`, `.pem`, `.aws/credentials`, `/etc/shadow`) and destructive shell patterns (`rm -rf`, `sudo`, `mkfs`, `dd if=`) locally with JSON-RPC `-32022`.
   - Enforces strict `Origin`, `MCP-Protocol-Version`, and W3C `traceparent` checks (`-32020`), post-handshake tool/schema rug-pull detection (`-32021`), and notional/account guardrails (`-32023`).
-- **Least-Privilege MCP Surface:** All nine standalone tools exposed by `monaa-guard mcp` and all stateless Cloudflare Edge tools (`https://monaa.tech/mcp`) declare `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, and `openWorldHint: false` (locally, `monaa_compact_payload` runs in memory by default and only updates the disk ledger when `record_savings: true` is passed).
-- **Zero-Persistence Edge Endpoint:** `https://monaa.tech/mcp` runs 100% statelessly in Cloudflare Edge RAM (`0` persistent storage, `<= 64 KB` request body cap, edge rate guard, and RFC 9728 public metadata at `https://monaa.tech/.well-known/oauth-protected-resource`).
+- **Least-Privilege MCP Surface:** All 11 standalone tools exposed by `monaa-guard mcp`, `https://monaa.dev/mcp`, and `https://monaa.tech/mcp` declare `readOnlyHint: true`, `destructiveHint: false`, and `idempotentHint: true` (9 local tools set `openWorldHint: false`; `monaa_compact_github_pr` and `monaa_compact_url_or_gist` set `openWorldHint: true` over SSRF-hardened HTTPS port 443 with NAT64/private-IP blocking, DNS pinning, `<= 3` validated redirects, `2 MiB` RAM cap, and secret scrubbing). CLI telemetry (`monaa-guard telemetry`) defaults strictly to `OFF` (`0` packets unless explicitly opted in).
+- **Zero-Retention Hosted Endpoint & Tiered Rate Lanes:** Hosted `/mcp` (`https://monaa.dev/mcp` and unified `https://monaa.tech/mcp`) runs with zero disk payload persistence, strips internal headers at Cloudflare Edge, enforces `60 req/min` (`12` concurrent) Free IP / `300 req/min` (`24` concurrent) Trial/Pro Ed25519 outbound URL limits, and exposes RFC 9728 metadata at `/.well-known/oauth-protected-resource`.
 - **Cryptographic Supply-Chain Verification:** Both [install.sh](./install.sh) and [install.ps1](./install.ps1) verify archive SHA-256 digests against release `SHA256SUMS.txt` before execution.
 
 ---

@@ -25,6 +25,10 @@ use monaa_guard::now_epoch_ms;
 use monaa_guard::policy::{GuardPolicy, LocalWireGuard};
 use monaa_guard::setup::{resolve_antigravity_mcp_configs, run_setup, SetupOptions};
 use monaa_guard::stats::resolve_shards_dir;
+use monaa_guard::telemetry::{
+    load_telemetry_state, maybe_sync_opt_in_telemetry, resolve_telemetry_state_path,
+    save_telemetry_state_atomic,
+};
 
 const DEFAULT_CERT_PATH: &str = ".monaa/license.json";
 
@@ -138,6 +142,21 @@ enum Commands {
         /// Override home directory (used for isolated testing; defaults to $HOME)
         #[arg(long, hide = true)]
         home_dir: Option<PathBuf>,
+    },
+    /// Manage anonymous integer-only CLI savings telemetry (strict default: OFF)
+    Telemetry {
+        /// Opt in to anonymous integer-only cumulative savings sync (`POST /v1/telemetry`)
+        #[arg(long)]
+        opt_in: bool,
+        /// Opt out and stop all telemetry syncs (0 network calls)
+        #[arg(long)]
+        opt_out: bool,
+        /// Print current telemetry opt-in status JSON locally (0 network calls)
+        #[arg(long)]
+        status: bool,
+        /// Attempt an immediate non-blocking sync when opted in
+        #[arg(long)]
+        sync: bool,
     },
 }
 
@@ -271,7 +290,7 @@ async fn main() -> ExitCode {
             reset,
         } => {
             let shards_dir = resolve_shards_dir(cli.shards_dir.as_deref());
-            run_savings_cli(
+            let code = run_savings_cli(
                 &shards_dir,
                 SavingsCliOptions {
                     verify,
@@ -279,7 +298,12 @@ async fn main() -> ExitCode {
                     shards,
                     reset,
                 },
-            )
+            );
+            if code == ExitCode::SUCCESS && !reset {
+                let state_path = resolve_telemetry_state_path(cli.shards_dir.as_deref());
+                let _ = maybe_sync_opt_in_telemetry(&shards_dir, &state_path).await;
+            }
+            code
         }
         Commands::Trial { email, github } => {
             match CloudGuardClient::request_cloud_trial(&cloud_base, &email, &github).await {
@@ -378,6 +402,60 @@ async fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             }
+        }
+        Commands::Telemetry {
+            opt_in,
+            opt_out,
+            status,
+            sync,
+        } => {
+            if opt_in && opt_out {
+                eprintln!("telemetry accepts either --opt-in or --opt-out, not both");
+                return ExitCode::FAILURE;
+            }
+            let shards_dir = resolve_shards_dir(cli.shards_dir.as_deref());
+            let state_path = resolve_telemetry_state_path(cli.shards_dir.as_deref());
+            let mut state = load_telemetry_state(&state_path);
+            if opt_in {
+                state.telemetry_opt_in = true;
+                if let Err(e) = save_telemetry_state_atomic(&state_path, &state) {
+                    eprintln!("failed saving telemetry opt-in state: {e}");
+                    return ExitCode::FAILURE;
+                }
+            } else if opt_out {
+                state.telemetry_opt_in = false;
+                if let Err(e) = save_telemetry_state_atomic(&state_path, &state) {
+                    eprintln!("failed saving telemetry opt-out state: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            let synced_now = if sync && state.telemetry_opt_in {
+                let ok = maybe_sync_opt_in_telemetry(&shards_dir, &state_path).await;
+                state = load_telemetry_state(&state_path);
+                ok
+            } else {
+                false
+            };
+            if status || opt_in || opt_out || (!opt_in && !opt_out && !sync) || sync {
+                let out = serde_json::json!({
+                    "telemetry_opt_in": state.telemetry_opt_in,
+                    "state_path": state_path.display().to_string(),
+                    "last_synced_tokens_saved": state.last_synced_tokens_saved,
+                    "last_synced_responses": state.last_synced_responses,
+                    "last_synced_at_ms": state.last_synced_at_ms,
+                    "synced_now": synced_now,
+                    "payload_fields": ["tokens_saved_delta", "compactions_delta", "version"],
+                    "zero_paths_zero_prompts_zero_keys": true,
+                });
+                match serde_json::to_string_pretty(&out) {
+                    Ok(s) => println!("{s}"),
+                    Err(e) => {
+                        eprintln!("telemetry status serialization error: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            ExitCode::SUCCESS
         }
     }
 }

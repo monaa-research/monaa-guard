@@ -17,7 +17,10 @@ use std::{
     hash::Hash,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     process::ExitCode,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -35,6 +38,7 @@ const PRO_RATE_LIMIT_MAX_REQUESTS: usize = 300;
 const OUTBOUND_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
 const MAX_TRACKED_OUTBOUND_IPS: usize = 4_096;
 const MAX_TRACKED_PRO_SUBJECTS: usize = 4_096;
+const MAX_TOKENS_SAVED_DELTA_PER_CALL: u64 = 250_000;
 const MCP_VER: &str = "2026-07-28";
 const VERSIONS: [&str; 5] = [
     "2026-07-28",
@@ -286,6 +290,32 @@ impl OutboundFetchGuard {
     }
 }
 
+#[derive(Debug, Default)]
+struct OriginStatsCounters {
+    compactions_total: AtomicU64,
+    tokens_saved_total: AtomicU64,
+    bytes_saved_total: AtomicU64,
+    ssrf_or_wire_blocks_total: AtomicU64,
+}
+
+impl OriginStatsCounters {
+    fn record_block(&self) {
+        self.ssrf_or_wire_blocks_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn record_compaction(&self, raw_bytes: u64, compacted_bytes: u64, tokens_saved: u64) -> u64 {
+        let bytes_saved = raw_bytes.saturating_sub(compacted_bytes);
+        let clamped_tokens = tokens_saved.min(MAX_TOKENS_SAVED_DELTA_PER_CALL);
+        self.compactions_total.fetch_add(1, Ordering::Relaxed);
+        self.tokens_saved_total
+            .fetch_add(clamped_tokens, Ordering::Relaxed);
+        self.bytes_saved_total
+            .fetch_add(bytes_saved, Ordering::Relaxed);
+        clamped_tokens
+    }
+}
+
 #[derive(Debug, Clone)]
 struct HttpServerConfig {
     region: String,
@@ -293,9 +323,11 @@ struct HttpServerConfig {
     bound_port: Option<u16>,
     allowed_hosts: Vec<AllowedHostEntry>,
     bearer_token: Option<String>,
+    admin_stats_token: Option<String>,
     tls_terminated: bool,
     license_pubkey: Option<[u8; 32]>,
     outbound_guard: Arc<OutboundFetchGuard>,
+    stats: Arc<OriginStatsCounters>,
 }
 
 #[cfg(test)]
@@ -307,9 +339,11 @@ impl HttpServerConfig {
             bound_port: None,
             allowed_hosts: Vec::new(),
             bearer_token: None,
+            admin_stats_token: None,
             tls_terminated: false,
             license_pubkey: None,
             outbound_guard: Arc::new(OutboundFetchGuard::new()),
+            stats: Arc::new(OriginStatsCounters::default()),
         }
     }
 }
@@ -705,6 +739,7 @@ async fn handle_post_mcp(
         .get("traceparent")
         .is_some_and(|tp| !validate_w3c_traceparent(tp))
     {
+        cfg.stats.record_block();
         return send_err(
             s,
             "400 Bad Request",
@@ -822,6 +857,7 @@ async fn handle_post_mcp(
         .await;
     }
     let mut _outbound_permit: Option<OwnedSemaphorePermit> = None;
+    let mut called_tool: Option<String> = None;
     if method == "tools/call" {
         let Some(raw_name) = req.pointer("/params/name").and_then(Value::as_str) else {
             return send_err(
@@ -856,6 +892,7 @@ async fn handle_post_mcp(
             )
             .await;
         }
+        called_tool = Some(raw_name.to_string());
         if matches!(
             raw_name,
             "monaa_compact_github_pr" | "monaa_compact_url_or_gist"
@@ -869,6 +906,7 @@ async fn handle_post_mcp(
             {
                 Ok(permit) => _outbound_permit = Some(permit),
                 Err(msg) => {
+                    cfg.stats.record_block();
                     return send_json(
                         s,
                         "429 Too Many Requests",
@@ -893,13 +931,57 @@ async fn handle_post_mcp(
         return send_json(s, "200 OK", origin, &mcp_hdrs, &json!({ "jsonrpc": "2.0", "id": id, "result": { "resultType": "complete", "supportedVersions": VERSIONS, "protocolVersions": VERSIONS, "capabilities": { "tools": { "listChanged": false } }, "_meta": meta_obj(), "serverInfo": { "name": "monaa-guard", "version": env!("CARGO_PKG_VERSION") } } })).await;
     }
     if let Some(mut resp) = wg.handle_request_async(&req).await {
+        let rpc_err_code = resp.pointer("/error/code").and_then(Value::as_i64);
+        let is_wire_or_ssrf_block = matches!(rpc_err_code, Some(-32023..=-32020))
+            || (method == "tools/call"
+                && resp
+                    .pointer("/result/structuredContent/allowed")
+                    .and_then(Value::as_bool)
+                    == Some(false));
+        if is_wire_or_ssrf_block {
+            cfg.stats.record_block();
+        }
+
+        let mut tokens_saved_hdr: Option<String> = None;
+        let is_compact_tool = matches!(
+            called_tool.as_deref(),
+            Some("monaa_compact_payload" | "monaa_compact_github_pr" | "monaa_compact_url_or_gist")
+        );
+        let is_ok_result = resp.get("error").is_none()
+            && resp.pointer("/result/isError").and_then(Value::as_bool) != Some(true);
+        if is_compact_tool && is_ok_result {
+            if let Some(sc) = resp.pointer("/result/structuredContent") {
+                let raw_bytes = sc.get("raw_bytes").and_then(Value::as_u64).unwrap_or(0);
+                let compacted_bytes = sc
+                    .get("compacted_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let raw_tokens_saved = sc
+                    .get("tokens_saved")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| raw_bytes.saturating_sub(compacted_bytes).div_ceil(4));
+                let clamped =
+                    cfg.stats
+                        .record_compaction(raw_bytes, compacted_bytes, raw_tokens_saved);
+                tokens_saved_hdr = Some(clamped.to_string());
+            }
+        }
+
         if matches!(method.as_str(), "tools/list" | "tools/call") {
             if let Some(res) = resp.get_mut("result").and_then(Value::as_object_mut) {
                 res.entry("resultType").or_insert_with(|| json!("complete"));
                 res.insert("_meta".into(), meta_obj());
             }
         }
-        send_json(s, "200 OK", origin, &mcp_hdrs, &resp).await;
+        if let Some(val) = tokens_saved_hdr.as_deref() {
+            let hdrs_with_stats = [
+                ("MCP-Protocol-Version", MCP_VER),
+                ("X-Monaa-Tokens-Saved", val),
+            ];
+            send_json(s, "200 OK", origin, &hdrs_with_stats, &resp).await;
+        } else {
+            send_json(s, "200 OK", origin, &mcp_hdrs, &resp).await;
+        }
     } else {
         send_json(
             s,
@@ -974,6 +1056,7 @@ async fn handle_conn_with_config(mut s: TcpStream, cfg: Arc<HttpServerConfig>) {
     let validated_host = match validate_host_header(&cfg, hdrs.get("host").map(String::as_str)) {
         Ok(h) => h,
         Err(403) => {
+            cfg.stats.record_block();
             return send_status_err(
                 &mut s,
                 "403 Forbidden",
@@ -982,7 +1065,7 @@ async fn handle_conn_with_config(mut s: TcpStream, cfg: Arc<HttpServerConfig>) {
                 -32022,
                 "Forbidden: Host authority mismatch",
             )
-            .await
+            .await;
         }
         Err(_) => {
             return send_status_err(
@@ -1000,6 +1083,7 @@ async fn handle_conn_with_config(mut s: TcpStream, cfg: Arc<HttpServerConfig>) {
     let raw_origin = hdrs.get("origin").map(String::as_str);
     let mut wg = BuiltInDefaultsMcpSession::new(now_epoch_ms());
     if raw_origin.is_some_and(|o| o.trim().is_empty()) {
+        cfg.stats.record_block();
         return send_status_err(
             &mut s,
             "403 Forbidden",
@@ -1011,6 +1095,7 @@ async fn handle_conn_with_config(mut s: TcpStream, cfg: Arc<HttpServerConfig>) {
         .await;
     }
     if let Err(e) = wg.validate_origin(raw_origin) {
+        cfg.stats.record_block();
         return send_status_err(
             &mut s,
             "403 Forbidden",
@@ -1069,6 +1154,38 @@ async fn handle_conn_with_config(mut s: TcpStream, cfg: Arc<HttpServerConfig>) {
                 "authorization_servers": [],
                 "bearer_methods_supported": bearer_methods,
                 "scopes_supported": []
+            }),
+        )
+        .await;
+    }
+
+    if method == "GET" && path == "/internal/stats" {
+        let authorized = cfg.admin_stats_token.as_deref().is_some_and(|tok| {
+            check_bearer_auth(tok, hdrs.get("authorization").map(String::as_str))
+        });
+        if !authorized {
+            return send_json(
+                &mut s,
+                "404 Not Found",
+                origin,
+                &[],
+                &json!({ "error": "not_found" }),
+            )
+            .await;
+        }
+        return send_json(
+            &mut s,
+            "200 OK",
+            origin,
+            &[],
+            &json!({
+                "service": "monaa-guard-http",
+                "version": env!("CARGO_PKG_VERSION"),
+                "region": cfg.region,
+                "compactions_total": cfg.stats.compactions_total.load(Ordering::Relaxed),
+                "tokens_saved_total": cfg.stats.tokens_saved_total.load(Ordering::Relaxed),
+                "bytes_saved_total": cfg.stats.bytes_saved_total.load(Ordering::Relaxed),
+                "ssrf_or_wire_blocks_total": cfg.stats.ssrf_or_wire_blocks_total.load(Ordering::Relaxed),
             }),
         )
         .await;
@@ -1231,6 +1348,10 @@ async fn main() -> ExitCode {
         .ok()
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
+    let admin_stats_token = std::env::var("MONAA_ADMIN_STATS_TOKEN")
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
     let is_loopback = addr.ip().is_loopback();
     if !is_loopback {
         if !allow_remote {
@@ -1283,9 +1404,11 @@ async fn main() -> ExitCode {
         bound_port: Some(local_addr.port()),
         allowed_hosts,
         bearer_token,
+        admin_stats_token,
         tls_terminated,
         license_pubkey,
         outbound_guard: Arc::new(OutboundFetchGuard::new()),
+        stats: Arc::new(OriginStatsCounters::default()),
     });
     let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
     loop {
@@ -2132,6 +2255,129 @@ mod tests {
         }
         let _ = timeout(Duration::from_secs(5), server2).await?;
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_internal_stats_requires_admin_token_and_emits_clamped_token_header(
+    ) -> DynResult<()> {
+        use super::{handle_conn_with_config, HttpServerConfig, MAX_TOKENS_SAVED_DELTA_PER_CALL};
+        use std::sync::Arc;
+
+        let admin_tok = ["loopback", "admin", "probe"].join("_");
+        let mut raw_cfg = HttpServerConfig::loopback_default("stats-test".to_string());
+        raw_cfg.admin_stats_token = Some(admin_tok.clone());
+        let cfg = Arc::new(raw_cfg);
+
+        // Unit check clamp <= 250_000
+        let clamped_direct = cfg.stats.record_compaction(2_000_000, 100_000, 475_000);
+        assert_eq!(clamped_direct, MAX_TOKENS_SAVED_DELTA_PER_CALL);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let srv_cfg = Arc::clone(&cfg);
+        let server = tokio::spawn(async move {
+            for _ in 0..5 {
+                if let Ok((stream, _)) = listener.accept().await {
+                    let c = Arc::clone(&srv_cfg);
+                    tokio::spawn(async move {
+                        handle_conn_with_config(stream, c).await;
+                    });
+                }
+            }
+        });
+
+        let send_req = |req_bytes: String| async move {
+            let mut client = TcpStream::connect(addr).await?;
+            client.write_all(req_bytes.as_bytes()).await?;
+            client.flush().await?;
+            let mut buf = Vec::new();
+            client.read_to_end(&mut buf).await?;
+            let text = String::from_utf8(buf)?;
+            let (head, body) = text
+                .split_once("\r\n\r\n")
+                .ok_or("missing HTTP separator")?;
+            Ok::<(String, String), Box<dyn Error + Send + Sync>>((
+                head.to_string(),
+                body.to_string(),
+            ))
+        };
+
+        // 1. Unauthenticated / wrong-token GET /internal/stats -> 404
+        let (h1, _b1) = timeout(
+            Duration::from_secs(5),
+            send_req(
+                "GET /internal/stats HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+                    .to_string(),
+            ),
+        )
+        .await??;
+        assert!(h1.lines().next().unwrap_or("").starts_with("HTTP/1.1 404"));
+
+        let (h2, _b2) = timeout(
+            Duration::from_secs(5),
+            send_req("GET /internal/stats HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer wrong\r\nConnection: close\r\n\r\n".to_string()),
+        )
+        .await??;
+        assert!(h2.lines().next().unwrap_or("").starts_with("HTTP/1.1 404"));
+
+        // 2. Compaction emits X-Monaa-Tokens-Saved header + updates counters
+        let mut big_payload = String::new();
+        for n in 0..120 {
+            big_payload.push_str(&format!("   Compiling dep_{n} v0.1.0\n"));
+        }
+        big_payload.push_str("error[E0308]: mismatched types\n");
+        let compact_body = serde_json::to_string(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 901,
+            "method": "tools/call",
+            "params": { "name": "monaa_compact_payload", "arguments": { "payload": big_payload } }
+        }))?;
+        let (h3, _b3) = timeout(
+            Duration::from_secs(5),
+            send_req(format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{compact_body}",
+                compact_body.len()
+            )),
+        )
+        .await??;
+        assert!(h3.lines().next().unwrap_or("").starts_with("HTTP/1.1 200"));
+        let hdr_vals = header_values(&h3, "X-Monaa-Tokens-Saved");
+        assert_eq!(hdr_vals.len(), 1);
+        let emitted: u64 = hdr_vals[0].parse()?;
+        assert!(emitted > 0 && emitted <= MAX_TOKENS_SAVED_DELTA_PER_CALL);
+
+        // 3. SSRF block increments ssrf_or_wire_blocks_total without emitting X-Monaa-Tokens-Saved
+        let ssrf_body = r#"{"jsonrpc":"2.0","id":902,"method":"tools/call","params":{"name":"monaa_compact_url_or_gist","arguments":{"url":"https://127.0.0.1/"}}}"#;
+        let (h4, _b4) = timeout(
+            Duration::from_secs(5),
+            send_req(format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ssrf_body}",
+                ssrf_body.len()
+            )),
+        )
+        .await??;
+        assert!(header_values(&h4, "X-Monaa-Tokens-Saved").is_empty());
+
+        // 4. Owner Bearer token returns 200 JSON totals
+        let (h5, b5) = timeout(
+            Duration::from_secs(5),
+            send_req(format!(
+                "GET /internal/stats HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {admin_tok}\r\nConnection: close\r\n\r\n"
+            )),
+        )
+        .await??;
+        assert!(h5.lines().next().unwrap_or("").starts_with("HTTP/1.1 200"));
+        let stats_json: serde_json::Value = serde_json::from_str(&b5)?;
+        assert_eq!(stats_json["compactions_total"], 2);
+        assert_eq!(
+            stats_json["tokens_saved_total"],
+            MAX_TOKENS_SAVED_DELTA_PER_CALL + emitted
+        );
+        assert!(stats_json["bytes_saved_total"].as_u64().unwrap_or(0) > 1_000_000);
+        assert_eq!(stats_json["ssrf_or_wire_blocks_total"], 1);
+
+        let _ = timeout(Duration::from_secs(5), server).await?;
         Ok(())
     }
 }

@@ -19,6 +19,7 @@ pub mod scaffold;
 pub mod schema_pin;
 pub mod setup;
 pub mod stats;
+pub mod telemetry;
 pub mod url_fetch;
 
 use std::time::{SystemTime, UNIX_EPOCH};

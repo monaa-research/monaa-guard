@@ -3185,3 +3185,235 @@ fn mg05b_http_server_reports_built_in_defaults_even_with_toml_in_cwd() -> DynRes
 
     Ok(())
 }
+
+#[tokio::test]
+async fn telemetry_default_off_makes_zero_network_connections() -> DynResult<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let dir = TempDir::new("telemetry_default_off")?;
+    let savings_path = dir.path.join("savings.json");
+    let shards_dir = dir.path.join("shards");
+    let telemetry_path = dir.path.join("telemetry.json");
+
+    // Seed real savings ledger inside isolated dir
+    let mut raw = String::new();
+    for i in 0..100 {
+        raw.push_str(&format!("src/module_{i}/node_modules/dep/index.js\n"));
+    }
+    let mut payload = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": { "content": [{ "type": "text", "text": raw }] }
+    });
+    let metrics = compact_upstream_response(&mut payload);
+    assert!(metrics.tokens_saved > 0);
+    let _ = record_local_savings(&savings_path, &metrics, BASE_NOW_MS)?;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let conn_count = Arc::new(AtomicUsize::new(0));
+    let srv_count = Arc::clone(&conn_count);
+    let srv = tokio::spawn(async move {
+        while let Ok((_sock, _)) = listener.accept().await {
+            srv_count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let bin = env!("CARGO_BIN_EXE_monaa-guard");
+    let work_dir = dir.path.clone();
+    let sp = savings_path.clone();
+    let sd = shards_dir.clone();
+    let tp = telemetry_path.clone();
+    let base = format!("http://{addr}");
+
+    let status_out = tokio::task::spawn_blocking(move || {
+        let mut out_vec = Vec::new();
+        for args in [
+            vec!["telemetry", "--status"],
+            vec!["telemetry", "--sync"],
+            vec!["savings", "--json"],
+        ] {
+            let out = std::process::Command::new(bin)
+                .args(&args)
+                .current_dir(&work_dir)
+                .env("HOME", &work_dir)
+                .env("MONAA_GUARD_SAVINGS_PATH", &sp)
+                .env("MONAA_GUARD_TELEMETRY_PATH", &tp)
+                .env("MONAA_GUARD_CLOUD_URL", &base)
+                .args(["--shards-dir", sd.to_str().unwrap_or("shards")])
+                .output()?;
+            out_vec.push(out);
+        }
+        Ok::<Vec<std::process::Output>, std::io::Error>(out_vec)
+    })
+    .await??;
+
+    for out in &status_out {
+        assert!(
+            out.status.success(),
+            "stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let st_json: Value = serde_json::from_slice(&status_out[0].stdout)?;
+    assert_eq!(st_json["telemetry_opt_in"], false);
+    assert_eq!(st_json["last_synced_tokens_saved"], 0);
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    srv.abort();
+    assert_eq!(
+        conn_count.load(Ordering::SeqCst),
+        0,
+        "default telemetry OFF must make zero network connections"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn telemetry_opt_in_status_opt_out_toggles_cleanly_and_emits_integer_only_json(
+) -> DynResult<()> {
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::Mutex as TokioMutex;
+
+    let dir = TempDir::new("telemetry_opt_in_flow")?;
+    let savings_path = dir.path.join("savings.json");
+    let shards_dir = dir.path.join("shards");
+    let telemetry_path = dir.path.join("telemetry.json");
+
+    let mut raw = String::new();
+    for i in 0..120 {
+        raw.push_str(&format!("src/module_{i}/node_modules/dep/index.js\n"));
+    }
+    let mut payload = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": { "content": [{ "type": "text", "text": raw }] }
+    });
+    let metrics = compact_upstream_response(&mut payload);
+    assert!(metrics.tokens_saved > 0);
+    let _ = record_local_savings(&savings_path, &metrics, BASE_NOW_MS)?;
+
+    let received_bodies: Arc<TokioMutex<Vec<Value>>> = Arc::new(TokioMutex::new(Vec::new()));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let srv_bodies = Arc::clone(&received_bodies);
+    let srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let bodies = Arc::clone(&srv_bodies);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut expected_len = 0usize;
+                loop {
+                    let n = match sock.read(&mut tmp).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let h_str = String::from_utf8_lossy(&buf[..pos]);
+                            for line in h_str.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        expected_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                            header_end = Some(pos + 4);
+                        }
+                    }
+                    if let Some(he) = header_end {
+                        if buf.len() >= he + expected_len {
+                            let head = String::from_utf8_lossy(&buf[..he]);
+                            assert!(head.contains("POST /v1/telemetry "));
+                            if let Ok(v) =
+                                serde_json::from_slice::<Value>(&buf[he..he + expected_len])
+                            {
+                                bodies.lock().await.push(v);
+                            }
+                            let _ = sock
+                                .write_all(
+                                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+                                )
+                                .await;
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let bin = env!("CARGO_BIN_EXE_monaa-guard");
+    let run_cli = |args: &[&str]| {
+        let wd = dir.path.clone();
+        let sp = savings_path.clone();
+        let sd = shards_dir.clone();
+        let tp = telemetry_path.clone();
+        let base = format!("http://{addr}");
+        let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        tokio::task::spawn_blocking(move || {
+            std::process::Command::new(bin)
+                .args(&owned)
+                .current_dir(&wd)
+                .env("HOME", &wd)
+                .env("MONAA_GUARD_SAVINGS_PATH", &sp)
+                .env("MONAA_GUARD_TELEMETRY_PATH", &tp)
+                .env("MONAA_GUARD_CLOUD_URL", &base)
+                .args(["--shards-dir", sd.to_str().unwrap_or("shards")])
+                .output()
+        })
+    };
+
+    // 1. --opt-in -> --status
+    let out_in = run_cli(&["telemetry", "--opt-in"]).await??;
+    assert!(out_in.status.success());
+    let in_json: Value = serde_json::from_slice(&out_in.stdout)?;
+    assert_eq!(in_json["telemetry_opt_in"], true);
+
+    let out_st = run_cli(&["telemetry", "--status"]).await??;
+    assert!(out_st.status.success());
+    let st_json: Value = serde_json::from_slice(&out_st.stdout)?;
+    assert_eq!(st_json["telemetry_opt_in"], true);
+
+    // 2. savings triggers non-blocking POST /v1/telemetry with ONLY integer delta + version
+    let out_sav = run_cli(&["savings", "--json"]).await??;
+    assert!(out_sav.status.success());
+
+    let captured = received_bodies.lock().await;
+    assert_eq!(captured.len(), 1, "expected 1 POST /v1/telemetry upload");
+    let obj = captured[0]
+        .as_object()
+        .ok_or("payload must be JSON object")?;
+    assert_eq!(
+        obj.len(),
+        3,
+        "only tokens_saved_delta, compactions_delta, version allowed: {obj:?}"
+    );
+    assert!(obj["tokens_saved_delta"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(obj["compactions_delta"].as_u64(), Some(1));
+    assert_eq!(obj["version"].as_str(), Some(env!("CARGO_PKG_VERSION")));
+    drop(captured);
+
+    // 3. --opt-out disables further uploads completely
+    let out_off = run_cli(&["telemetry", "--opt-out"]).await??;
+    assert!(out_off.status.success());
+    let off_json: Value = serde_json::from_slice(&out_off.stdout)?;
+    assert_eq!(off_json["telemetry_opt_in"], false);
+
+    let _ = record_local_savings(&savings_path, &metrics, BASE_NOW_MS)?;
+    let out_sav2 = run_cli(&["savings", "--json"]).await??;
+    assert!(out_sav2.status.success());
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    srv.abort();
+    assert_eq!(received_bodies.lock().await.len(), 1);
+
+    Ok(())
+}

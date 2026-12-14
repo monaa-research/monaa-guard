@@ -2255,9 +2255,9 @@ fn call_monaa_connect(id: Value, args: &Value, params_meta: Option<&Value>) -> V
                 "resultType": "complete",
                 "status": "cli_fallback",
                 "plan": "free_local",
-                "active_tier": "Free Unlimited Local Apache-2.0 (78.3% / 4.60x clean o200k_base tokens [60.0% net w/ schema]; 81.90% / 5.52x clean bytes; 99.01%-99.3% noisy logs; 8-12 us p50 / 23-37 us p99 wire checks; 0.0% benign FP)",
+                "active_tier": "Free Unlimited Local Apache-2.0 (78.3% / 4.60x clean o200k_base tokens [57.7% net w/ 11-tool schema]; 81.90% / 5.52x clean bytes; 99.01%-99.3% noisy logs; 8-12 us p50 / 23-37 us p99 wire checks; 0.0% benign FP)",
                 "monaa_compact_payload_ready": true,
-                "compact_payload_status": "ready (local compactor active; 78.3% / 4.60x clean o200k_base tokens [60.0% net w/ schema]; 81.90% / 5.52x clean bytes; 99.01%-99.3% noisy logs; 8-12 us p50 / 23-37 us p99 wire checks)",
+                "compact_payload_status": "ready (local compactor active; 78.3% / 4.60x clean o200k_base tokens [57.7% net w/ 11-tool schema]; 81.90% / 5.52x clean bytes; 99.01%-99.3% noisy logs; 8-12 us p50 / 23-37 us p99 wire checks)",
                 "byok_key_custody_local_only": true,
                 "outbound_llm_keys_transmitted": 0,
                 "email_sha256": "",
@@ -2309,7 +2309,7 @@ fn call_monaa_connect(id: Value, args: &Value, params_meta: Option<&Value>) -> V
         )
     } else {
         (
-            "Free Unlimited Local Apache-2.0 (78.3% / 4.60x clean o200k_base tokens [60.0% net w/ schema]; 81.90% / 5.52x clean bytes; 99.01%-99.3% noisy logs; 8-12 us p50 / 23-37 us p99 wire checks; 0.0% benign FP)",
+            "Free Unlimited Local Apache-2.0 (78.3% / 4.60x clean o200k_base tokens [57.7% net w/ 11-tool schema]; 81.90% / 5.52x clean bytes; 99.01%-99.3% noisy logs; 8-12 us p50 / 23-37 us p99 wire checks; 0.0% benign FP)",
             "monaa-guard doctor && monaa-guard savings",
         )
     };
@@ -2322,7 +2322,7 @@ fn call_monaa_connect(id: Value, args: &Value, params_meta: Option<&Value>) -> V
             "plan": effective_plan,
             "active_tier": active_tier,
             "monaa_compact_payload_ready": true,
-            "compact_payload_status": "ready (local compactor active; 78.3% / 4.60x clean o200k_base tokens [60.0% net w/ schema]; 81.90% / 5.52x clean bytes; 99.01%-99.3% noisy logs; 8-12 us p50 / 23-37 us p99 wire checks)",
+            "compact_payload_status": "ready (local compactor active; 78.3% / 4.60x clean o200k_base tokens [57.7% net w/ 11-tool schema]; 81.90% / 5.52x clean bytes; 99.01%-99.3% noisy logs; 8-12 us p50 / 23-37 us p99 wire checks)",
             "byok_key_custody_local_only": true,
             "outbound_llm_keys_transmitted": 0,
             "email_sha256": email_sha256,
