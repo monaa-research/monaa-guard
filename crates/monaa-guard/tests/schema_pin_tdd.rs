@@ -272,7 +272,7 @@ fn t3_gap1_and_gap2_non_regression_under_schema_pin() -> DynResult<()> {
     let tmp_dir = dir.path.join("tmp");
     fs::create_dir_all(&tmp_dir)?;
 
-    // 1. Standalone `--compact-schema` strictly <= 2,950 B
+    // 1. Standalone `--compact-schema` strictly <= 3,400 B (includes minimal readOnlyHint/destructiveHint annotations)
     let mut mcp_child = Command::new(bin)
         .args(["mcp", "--compact-schema"])
         .stdin(Stdio::piped())
@@ -290,8 +290,8 @@ fn t3_gap1_and_gap2_non_regression_under_schema_pin() -> DynResult<()> {
     assert!(mcp_out.status.success());
     let compact_line = String::from_utf8(mcp_out.stdout)?.trim().to_string();
     assert!(
-        compact_line.len() <= 2_950,
-        "compact tools/list exceeded 2950 B: {}",
+        compact_line.len() <= 3_400,
+        "compact tools/list exceeded 3400 B: {}",
         compact_line.len()
     );
 

@@ -1546,7 +1546,14 @@ fn compact_single_tool(mut tool: Value) -> Value {
         .to_string();
     obj.remove("outputSchema");
     obj.remove("title");
-    obj.remove("annotations");
+    // Preserve minimal MCP safety hints (`readOnlyHint`, `destructiveHint`) in `--compact-schema`
+    // while omitting optional hints (`title`, `idempotentHint`, `openWorldHint`) to keep token overhead minimal.
+    if let Some(ann_obj) = obj.get_mut("annotations").and_then(Value::as_object_mut) {
+        ann_obj.retain(|k, _| matches!(k.as_str(), "readOnlyHint" | "destructiveHint"));
+        if ann_obj.is_empty() {
+            obj.remove("annotations");
+        }
+    }
     if let Some(short_desc) = lookup_compact_desc(COMPACT_TOOL_DESCRIPTIONS, &name) {
         obj.insert(
             "description".to_string(),
@@ -1569,7 +1576,7 @@ pub fn is_compact_schema_env_enabled() -> bool {
     })
 }
 
-/// Returns compact `tools/list` schemas (`<= 2.4 KB`, valid JSON Schema 2020-12 `inputSchema`, no `outputSchema`).
+/// Returns compact `tools/list` schemas (`<= 3.4 KB`, valid JSON Schema 2020-12 `inputSchema`, minimal `readOnlyHint`/`destructiveHint` annotations, no `outputSchema`).
 pub fn standalone_mcp_tools_compact() -> Vec<Value> {
     standalone_mcp_tools()
         .into_iter()
@@ -2850,12 +2857,12 @@ mod tests {
             "default full tools/list must remain intact for Glama TDQS (got {full_bytes} B)"
         );
         assert!(
-            compact_bytes <= 2_950,
-            "--compact-schema tools/list must fit <= 2,950 B (got {compact_bytes} B): {compact_json}"
+            compact_bytes <= 3_400,
+            "--compact-schema tools/list must fit <= 3,400 B (got {compact_bytes} B): {compact_json}"
         );
         assert!(
-            (full_bytes - compact_bytes) * 100 >= full_bytes * 88,
-            "expected >= 88% reduction from {full_bytes} B to {compact_bytes} B"
+            (full_bytes - compact_bytes) * 100 >= full_bytes * 87,
+            "expected >= 87% reduction from {full_bytes} B to {compact_bytes} B"
         );
 
         let full_tools = full_resp
@@ -2876,6 +2883,25 @@ mod tests {
             assert!(
                 compact_t.get("outputSchema").is_none(),
                 "compact tool {:?} must omit outputSchema",
+                compact_t.get("name")
+            );
+            assert_eq!(
+                compact_t.pointer("/annotations/readOnlyHint"),
+                Some(&json!(true)),
+                "compact tool {:?} must preserve readOnlyHint=true",
+                compact_t.get("name")
+            );
+            assert_eq!(
+                compact_t.pointer("/annotations/destructiveHint"),
+                Some(&json!(false)),
+                "compact tool {:?} must preserve destructiveHint=false",
+                compact_t.get("name")
+            );
+            assert!(
+                compact_t.pointer("/annotations/title").is_none()
+                    && compact_t.pointer("/annotations/idempotentHint").is_none()
+                    && compact_t.pointer("/annotations/openWorldHint").is_none(),
+                "compact tool {:?} must omit optional annotation hints",
                 compact_t.get("name")
             );
             let tool_desc = compact_t

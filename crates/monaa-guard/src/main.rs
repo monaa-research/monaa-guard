@@ -109,7 +109,7 @@ enum Commands {
     Doctor,
     /// Run standalone MCP 2026-07-28 stdio firewall and local payload compactor server
     Mcp {
-        /// Omit outputSchema and trim descriptions (`<= 2.4 KB`); also settable via MONAA_COMPACT_SCHEMA=1
+        /// Omit outputSchema, keep minimal safety annotations, and trim descriptions (`<= 3.4 KB`); also settable via MONAA_COMPACT_SCHEMA=1
         #[arg(long)]
         compact_schema: bool,
     },
