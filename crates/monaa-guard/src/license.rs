@@ -4,7 +4,9 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::error::GuardError;
@@ -235,4 +237,413 @@ pub fn load_persisted_cert(path: &Path) -> Option<Zeroizing<String>> {
     let raw = fs::read_to_string(path).ok()?;
     let parsed: PersistedTokenFile = serde_json::from_str(&raw).ok()?;
     Some(Zeroizing::new(parsed.cert))
+}
+
+/// Environment variable carrying the 32-byte Ed25519 verifying public key as 64 hex chars.
+pub const LICENSE_PUBKEY_HEX_ENV: &str = "MONAA_LICENSE_PUBKEY_HEX";
+/// Upper bound on raw `MONAA_LICENSE_CERT` byte length accepted for RAM verification.
+pub const MAX_LICENSE_CERT_BYTES: usize = 4_096;
+const MAX_CERT_SUBJECT_BYTES: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CertLaneTier {
+    Trial7dPro,
+    Pro,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedCertEntitlement {
+    pub lane_tier: CertLaneTier,
+    pub raw_tier: String,
+    pub subject: String,
+    pub expires_at_ms: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct CertClaimsPayload {
+    tier: String,
+    #[serde(default)]
+    expires_at_ms: u64,
+    #[serde(default)]
+    issued_at_ms: u64,
+    #[serde(default)]
+    sub: Option<String>,
+    #[serde(default)]
+    subject: Option<String>,
+    #[serde(default)]
+    github_id_hash: Option<String>,
+    #[serde(default)]
+    email_hash: Option<String>,
+}
+
+const B64URL_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// Encodes bytes using unpadded URL-safe Base64 (RFC 4648 Section 5).
+pub fn encode_base64url_no_pad(data: &[u8]) -> String {
+    let mut out = String::with_capacity((data.len() * 4).div_ceil(3));
+    for chunk in data.chunks(3) {
+        match chunk {
+            [a, b, c] => {
+                let n = (u32::from(*a) << 16) | (u32::from(*b) << 8) | u32::from(*c);
+                out.push(B64URL_ALPHABET[((n >> 18) & 0x3f) as usize] as char);
+                out.push(B64URL_ALPHABET[((n >> 12) & 0x3f) as usize] as char);
+                out.push(B64URL_ALPHABET[((n >> 6) & 0x3f) as usize] as char);
+                out.push(B64URL_ALPHABET[(n & 0x3f) as usize] as char);
+            }
+            [a, b] => {
+                let n = (u32::from(*a) << 16) | (u32::from(*b) << 8);
+                out.push(B64URL_ALPHABET[((n >> 18) & 0x3f) as usize] as char);
+                out.push(B64URL_ALPHABET[((n >> 12) & 0x3f) as usize] as char);
+                out.push(B64URL_ALPHABET[((n >> 6) & 0x3f) as usize] as char);
+            }
+            [a] => {
+                let n = u32::from(*a) << 16;
+                out.push(B64URL_ALPHABET[((n >> 18) & 0x3f) as usize] as char);
+                out.push(B64URL_ALPHABET[((n >> 12) & 0x3f) as usize] as char);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn decode_b64url_val(b: u8) -> Option<u8> {
+    match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'-' => Some(62),
+        b'_' => Some(63),
+        _ => None,
+    }
+}
+
+/// Strictly decodes canonical unpadded URL-safe Base64 without padding or non-zero trailing bits.
+pub fn decode_base64url_no_pad(input: &str) -> Result<Vec<u8>, GuardError> {
+    let bytes = input.as_bytes();
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if bytes.len() % 4 == 1 {
+        return Err(GuardError::License(
+            "invalid unpadded base64url length".to_string(),
+        ));
+    }
+
+    let mut out = Vec::with_capacity((bytes.len() * 3) / 4);
+    let (chunks, rem) = bytes.as_chunks::<4>();
+    for chunk in chunks {
+        let v0 = decode_b64url_val(chunk[0])
+            .ok_or_else(|| GuardError::License("invalid base64url character".to_string()))?;
+        let v1 = decode_b64url_val(chunk[1])
+            .ok_or_else(|| GuardError::License("invalid base64url character".to_string()))?;
+        let v2 = decode_b64url_val(chunk[2])
+            .ok_or_else(|| GuardError::License("invalid base64url character".to_string()))?;
+        let v3 = decode_b64url_val(chunk[3])
+            .ok_or_else(|| GuardError::License("invalid base64url character".to_string()))?;
+        out.push((v0 << 2) | (v1 >> 4));
+        out.push((v1 << 4) | (v2 >> 2));
+        out.push((v2 << 6) | v3);
+    }
+    match rem {
+        [b0, b1] => {
+            let v0 = decode_b64url_val(*b0)
+                .ok_or_else(|| GuardError::License("invalid base64url character".to_string()))?;
+            let v1 = decode_b64url_val(*b1)
+                .ok_or_else(|| GuardError::License("invalid base64url character".to_string()))?;
+            if (v1 & 0x0f) != 0 {
+                return Err(GuardError::License(
+                    "non-canonical base64url trailing bits".to_string(),
+                ));
+            }
+            out.push((v0 << 2) | (v1 >> 4));
+        }
+        [b0, b1, b2] => {
+            let v0 = decode_b64url_val(*b0)
+                .ok_or_else(|| GuardError::License("invalid base64url character".to_string()))?;
+            let v1 = decode_b64url_val(*b1)
+                .ok_or_else(|| GuardError::License("invalid base64url character".to_string()))?;
+            let v2 = decode_b64url_val(*b2)
+                .ok_or_else(|| GuardError::License("invalid base64url character".to_string()))?;
+            if (v2 & 0x03) != 0 {
+                return Err(GuardError::License(
+                    "non-canonical base64url trailing bits".to_string(),
+                ));
+            }
+            out.push((v0 << 2) | (v1 >> 4));
+            out.push((v1 << 4) | (v2 >> 2));
+        }
+        _ => {}
+    }
+
+    Ok(out)
+}
+
+/// Parses a 32-byte Ed25519 verifying key from a 64-character hex string.
+pub fn parse_verifying_key_hex(raw_hex: &str) -> Result<[u8; 32], GuardError> {
+    let trimmed = raw_hex.trim();
+    let decoded = hex::decode(trimmed)
+        .map_err(|e| GuardError::License(format!("invalid Ed25519 public key hex: {e}")))?;
+    decoded
+        .as_slice()
+        .try_into()
+        .map_err(|_| GuardError::License("Ed25519 public key must be exactly 32 bytes".to_string()))
+}
+
+/// Reads and validates `MONAA_LICENSE_PUBKEY_HEX`; returns `None` (fail-closed) when unset or invalid.
+pub fn resolve_verifying_key_from_env() -> Option<[u8; 32]> {
+    let raw = std::env::var(LICENSE_PUBKEY_HEX_ENV).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    parse_verifying_key_hex(trimmed).ok()
+}
+
+/// Extracts `<token>` from an `Authorization: Bearer <token>` header safely without byte-index panics.
+pub fn extract_cert_from_bearer(auth_header: Option<&str>) -> Option<&str> {
+    let raw = auth_header?.trim();
+    let (scheme, rest) = raw.split_once([' ', '\t'])?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = rest.trim();
+    if token.is_empty() || token.len() > MAX_LICENSE_CERT_BYTES {
+        None
+    } else {
+        Some(token)
+    }
+}
+
+fn extract_clean_subject(claims: &CertClaimsPayload, claims_b64: &str) -> String {
+    for candidate in [
+        claims.sub.as_deref(),
+        claims.subject.as_deref(),
+        claims.github_id_hash.as_deref(),
+        claims.email_hash.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let clean = candidate.trim();
+        if !clean.is_empty()
+            && clean.len() <= MAX_CERT_SUBJECT_BYTES
+            && !clean.chars().any(char::is_control)
+        {
+            return clean.to_string();
+        }
+    }
+    let digest = Sha256::digest(claims_b64.as_bytes());
+    format!("cert:{}", hex::encode(&digest[..16]))
+}
+
+/// Verifies an Ed25519 `<claims_b64url>.<sig_b64url>` cert strictly in RAM (`0` network calls).
+///
+/// Accepts active non-expired `Trial7dPro`, `Pro`, or `ProByok` certificates and validates both
+/// Ed25519 signature over `claims_b64url` ASCII bytes and `now_ms <= expires_at_ms`.
+pub fn verify_ed25519_cert_in_ram(
+    verifying_key: &[u8; 32],
+    raw_cert: &str,
+    now_ms: u64,
+) -> Result<VerifiedCertEntitlement, GuardError> {
+    let trimmed = raw_cert.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_LICENSE_CERT_BYTES {
+        return Err(GuardError::License(
+            "missing or oversized MONAA_LICENSE_CERT".to_string(),
+        ));
+    }
+
+    let (claims_b64, sig_b64) = trimmed
+        .split_once('.')
+        .ok_or_else(|| GuardError::License("malformed certificate segments".to_string()))?;
+    if claims_b64.is_empty() || sig_b64.is_empty() || sig_b64.contains('.') {
+        return Err(GuardError::License(
+            "malformed certificate segment delimiters".to_string(),
+        ));
+    }
+
+    let sig_vec = decode_base64url_no_pad(sig_b64)?;
+    let sig_arr: [u8; 64] = sig_vec
+        .as_slice()
+        .try_into()
+        .map_err(|_| GuardError::License("Ed25519 signature must be 64 bytes".to_string()))?;
+
+    UnparsedPublicKey::new(&ED25519, verifying_key)
+        .verify(claims_b64.as_bytes(), &sig_arr)
+        .map_err(|_| GuardError::License("Ed25519 certificate verification failed".to_string()))?;
+
+    let claims_bytes = decode_base64url_no_pad(claims_b64)?;
+    let claims: CertClaimsPayload = serde_json::from_slice(&claims_bytes)
+        .map_err(|_| GuardError::License("corrupted certificate claims JSON".to_string()))?;
+
+    if claims.expires_at_ms == 0 || now_ms > claims.expires_at_ms {
+        return Err(GuardError::License(
+            "license certificate expired".to_string(),
+        ));
+    }
+    if claims.issued_at_ms > 0 && claims.expires_at_ms < claims.issued_at_ms {
+        return Err(GuardError::License(
+            "invalid certificate validity window".to_string(),
+        ));
+    }
+
+    let lane_tier = match claims.tier.as_str() {
+        "Trial7dPro" => CertLaneTier::Trial7dPro,
+        "Pro" | "ProByok" => CertLaneTier::Pro,
+        other => {
+            return Err(GuardError::License(format!(
+                "tier `{other}` not eligible for priority lane"
+            )));
+        }
+    };
+
+    let subject = extract_clean_subject(&claims, claims_b64);
+    Ok(VerifiedCertEntitlement {
+        lane_tier,
+        raw_tier: claims.tier,
+        subject,
+        expires_at_ms: claims.expires_at_ms,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    fn mint_cert(kp: &Ed25519KeyPair, claims: &serde_json::Value) -> Result<String, GuardError> {
+        let json_bytes =
+            serde_json::to_vec(claims).map_err(|e| GuardError::License(e.to_string()))?;
+        let claims_b64 = encode_base64url_no_pad(&json_bytes);
+        let sig = kp.sign(claims_b64.as_bytes());
+        let sig_b64 = encode_base64url_no_pad(sig.as_ref());
+        Ok(format!("{claims_b64}.{sig_b64}"))
+    }
+
+    #[test]
+    fn base64url_roundtrip_matches_rfc4648_vectors() -> Result<(), Box<dyn std::error::Error>> {
+        let cases: &[(&[u8], &str)] = &[
+            (b"", ""),
+            (b"f", "Zg"),
+            (b"fo", "Zm8"),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg"),
+            (b"fooba", "Zm9vYmE"),
+            (b"foobar", "Zm9vYmFy"),
+            (&[0xfb, 0xff, 0xbf], "-_-"),
+        ];
+        for (raw, encoded) in cases {
+            if *raw != [0xfb, 0xff, 0xbf] {
+                assert_eq!(encode_base64url_no_pad(raw), *encoded);
+                assert_eq!(decode_base64url_no_pad(encoded)?, *raw);
+            } else {
+                let b64 = encode_base64url_no_pad(raw);
+                assert_eq!(b64, "-_-_"[..4].to_string());
+                assert_eq!(decode_base64url_no_pad("-_-_")?, *raw);
+            }
+        }
+        assert!(decode_base64url_no_pad("Zg==").is_err());
+        assert!(decode_base64url_no_pad("Zh").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn verifies_active_ed25519_trial_and_pro_and_rejects_expired_or_forged(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rng = SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng)
+            .map_err(|_| "failed generating ed25519 test keypair")?;
+        let kp = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref())
+            .map_err(|_| "failed parsing ed25519 pkcs8")?;
+        let pk_bytes: [u8; 32] = kp.public_key().as_ref().try_into()?;
+        let pk_hex = hex::encode(pk_bytes);
+        assert_eq!(parse_verifying_key_hex(&pk_hex)?, pk_bytes);
+
+        let now = 1_800_000_000_000u64;
+        let trial_cert = mint_cert(
+            &kp,
+            &serde_json::json!({
+                "tier": "Trial7dPro",
+                "issued_at_ms": now - 1_000,
+                "expires_at_ms": now + 604_800_000,
+                "github_id_hash": "gh_trial_sub_1"
+            }),
+        )?;
+        let trial_res = verify_ed25519_cert_in_ram(&pk_bytes, &trial_cert, now)?;
+        assert_eq!(trial_res.lane_tier, CertLaneTier::Trial7dPro);
+        assert_eq!(trial_res.subject, "gh_trial_sub_1");
+
+        let pro_cert = mint_cert(
+            &kp,
+            &serde_json::json!({
+                "tier": "Pro",
+                "issued_at_ms": now - 1_000,
+                "expires_at_ms": now + 2_592_000_000u64,
+                "sub": "pro_sub_42"
+            }),
+        )?;
+        let pro_res = verify_ed25519_cert_in_ram(&pk_bytes, &pro_cert, now)?;
+        assert_eq!(pro_res.lane_tier, CertLaneTier::Pro);
+        assert_eq!(pro_res.subject, "pro_sub_42");
+
+        let pro_byok_cert = mint_cert(
+            &kp,
+            &serde_json::json!({
+                "tier": "ProByok",
+                "expires_at_ms": now + 100_000,
+                "github_id_hash": "byok_sub_9"
+            }),
+        )?;
+        let pro_byok_res = verify_ed25519_cert_in_ram(&pk_bytes, &pro_byok_cert, now)?;
+        assert_eq!(pro_byok_res.lane_tier, CertLaneTier::Pro);
+
+        let expired_cert = mint_cert(
+            &kp,
+            &serde_json::json!({
+                "tier": "Trial7dPro",
+                "issued_at_ms": now - 20_000,
+                "expires_at_ms": now - 1,
+                "github_id_hash": "expired_sub"
+            }),
+        )?;
+        assert!(verify_ed25519_cert_in_ram(&pk_bytes, &expired_cert, now).is_err());
+
+        let wrong_pkcs8 =
+            Ed25519KeyPair::generate_pkcs8(&rng).map_err(|_| "wrong keypair gen failed")?;
+        let wrong_kp = Ed25519KeyPair::from_pkcs8(wrong_pkcs8.as_ref())
+            .map_err(|_| "wrong keypair parse failed")?;
+        let forged = mint_cert(
+            &wrong_kp,
+            &serde_json::json!({
+                "tier": "Pro",
+                "expires_at_ms": now + 100_000,
+                "sub": "attacker"
+            }),
+        )?;
+        assert!(verify_ed25519_cert_in_ram(&pk_bytes, &forged, now).is_err());
+
+        let promo_cert = mint_cert(
+            &kp,
+            &serde_json::json!({
+                "tier": "FreePromo50",
+                "expires_at_ms": now + 100_000,
+                "github_id_hash": "free_sub"
+            }),
+        )?;
+        assert!(verify_ed25519_cert_in_ram(&pk_bytes, &promo_cert, now).is_err());
+
+        assert_eq!(
+            extract_cert_from_bearer(Some("  bEaReR  abc.def  ")),
+            Some("abc.def")
+        );
+        assert_eq!(
+            extract_cert_from_bearer(Some("Bearer \u{00e9}")),
+            Some("\u{00e9}")
+        );
+        assert_eq!(extract_cert_from_bearer(Some("Basic xyz")), None);
+
+        Ok(())
+    }
 }

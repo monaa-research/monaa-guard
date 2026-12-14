@@ -853,3 +853,328 @@ fn live_tcp_and_stdio_execute_url_tools_without_nested_tokio_panic() -> DynResul
 
     Ok(())
 }
+
+fn spawn_http_server_with_env(
+    cwd: &Path,
+    extra_env: &[(&str, &str)],
+) -> DynResult<(SocketAddr, ChildGuard)> {
+    let probe = TcpListener::bind("127.0.0.1:0")?;
+    let addr = probe.local_addr()?;
+    drop(probe);
+    let bind_arg = addr.to_string();
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_monaa-guard-http"));
+    cmd.args(["--bind", &bind_arg])
+        .current_dir(cwd)
+        .env("HOME", cwd)
+        .env_remove("MONAA_GUARD_HTTP_BIND")
+        .env_remove("MONAA_GUARD_HTTP_TOKEN")
+        .env_remove("MONAA_COMPACT_SCHEMA")
+        .env_remove("MONAA_LICENSE_PUBKEY_HEX")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+
+    let mut guard = ChildGuard::spawn(cmd)?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Some(child) = guard.child.as_mut() {
+            if let Ok(Some(status)) = child.try_wait() {
+                let mut err_buf = String::new();
+                if let Some(mut se) = child.stderr.take() {
+                    let _ = se.read_to_string(&mut err_buf);
+                }
+                return Err(format!("monaa-guard-http exited early ({status}): {err_buf}").into());
+            }
+        }
+        if let Ok(stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(50)) {
+            drop(stream);
+            return Ok((addr, guard));
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("timed out waiting for monaa-guard-http on {addr}").into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn send_http_target(
+    addr: SocketAddr,
+    method: &str,
+    target: &str,
+    auth_header: Option<&str>,
+    raw_body: &str,
+) -> DynResult<(String, String, Value)> {
+    let mut req = format!("{method} {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    if let Some(auth) = auth_header {
+        req.push_str(&format!("Authorization: {auth}\r\n"));
+    }
+    if method == "POST" {
+        req.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            raw_body.len()
+        ));
+    }
+    req.push_str("\r\n");
+    req.push_str(raw_body);
+
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    stream.write_all(req.as_bytes())?;
+    stream.flush()?;
+
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    let full_text = String::from_utf8(raw)?;
+    let (head, resp_body) = full_text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| format!("missing HTTP separator in reply: {full_text}"))?;
+    let status_line = head.lines().next().unwrap_or("").to_string();
+    let json_val = serde_json::from_str(resp_body)
+        .map_err(|e| format!("non-JSON HTTP body ({status_line}): {e}; body={resp_body}"))?;
+    Ok((status_line, full_text, json_val))
+}
+
+fn mint_test_ed25519_cert(
+    kp: &ring::signature::Ed25519KeyPair,
+    claims: &Value,
+) -> DynResult<String> {
+    let claims_json = serde_json::to_vec(claims)?;
+    let claims_b64 = monaa_guard::license::encode_base64url_no_pad(&claims_json);
+    let sig = kp.sign(claims_b64.as_bytes());
+    let sig_b64 = monaa_guard::license::encode_base64url_no_pad(sig.as_ref());
+    Ok(format!("{claims_b64}.{sig_b64}"))
+}
+
+#[test]
+fn valid_ed25519_trial_and_pro_certs_unlock_300_per_min_priority_lane_via_bearer_and_query_key(
+) -> DynResult<()> {
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    let dir = TempDir::new("tier_pro_lane")?;
+    let rng = SystemRandom::new();
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng)
+        .map_err(|_| "failed generating ed25519 keypair for pro lane test")?;
+    let kp =
+        Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(|_| "failed parsing ed25519 keypair")?;
+    let pubkey_hex = hex::encode(kp.public_key().as_ref());
+
+    let (addr, _http_guard) =
+        spawn_http_server_with_env(&dir.path, &[("MONAA_LICENSE_PUBKEY_HEX", &pubkey_hex)])?;
+
+    let now_ms = monaa_guard::now_epoch_ms();
+    let trial_cert = mint_test_ed25519_cert(
+        &kp,
+        &json!({
+            "tier": "Trial7dPro",
+            "issued_at_ms": now_ms.saturating_sub(1_000),
+            "expires_at_ms": now_ms + 604_800_000,
+            "github_id_hash": "trial_subject_alpha"
+        }),
+    )?;
+    let pro_cert = mint_test_ed25519_cert(
+        &kp,
+        &json!({
+            "tier": "Pro",
+            "issued_at_ms": now_ms.saturating_sub(1_000),
+            "expires_at_ms": now_ms + 2_592_000_000u64,
+            "sub": "pro_subject_beta"
+        }),
+    )?;
+
+    let payload = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 701,
+        "method": "tools/call",
+        "params": {
+            "name": "monaa_compact_url_or_gist",
+            "arguments": { "url": "https://127.0.0.1/" }
+        }
+    }))?;
+
+    // 1. Trial7dPro via `Authorization: Bearer <cert>` exceeds Free 60/min safely (75 calls pass rate gate)
+    let auth_header = format!("Bearer {trial_cert}");
+    for idx in 1..=75 {
+        let (status, _raw, j) =
+            send_http_target(addr, "POST", "/mcp", Some(&auth_header), &payload)?;
+        assert!(
+            status.starts_with("HTTP/1.1 200"),
+            "Trial7dPro bearer call {idx} should enter 300/min lane cleanly, got {status}: {j}"
+        );
+        assert_eq!(j["error"]["code"], -32022);
+        assert!(
+            j["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("WIRE-SSRF-BLOCKED"),
+            "expected SSRF block (past rate guard), got: {j}"
+        );
+    }
+
+    // 2. Pro cert via `?key=<cert>` unlocks full 300/min per-subject quota; 301st hits 429 -32022
+    let query_target = format!("/mcp?key={pro_cert}");
+    for idx in 1..=300 {
+        let (status, _raw, j) = send_http_target(addr, "POST", &query_target, None, &payload)?;
+        assert!(
+            status.starts_with("HTTP/1.1 200"),
+            "Pro ?key= call {idx}/300 should stay under 300/min lane, got {status}: {j}"
+        );
+        assert_eq!(j["error"]["code"], -32022);
+        assert!(j["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("WIRE-SSRF-BLOCKED"));
+    }
+
+    let (status_301, _raw_301, j_301) =
+        send_http_target(addr, "POST", &query_target, None, &payload)?;
+    assert!(
+        status_301.starts_with("HTTP/1.1 429"),
+        "301st Pro ?key= call must hit 429 rate cap, got {status_301}: {j_301}"
+    );
+    assert_eq!(j_301["error"]["code"], -32022);
+    assert!(j_301["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("WIRE-AMP-GUARD"));
+
+    // 3. Unauthenticated Free IP lane stays isolated and unblocked when Pro subject hits 300
+    let (free_status, _free_raw, free_j) = send_http_target(addr, "POST", "/mcp", None, &payload)?;
+    assert!(free_status.starts_with("HTTP/1.1 200"));
+    assert_eq!(free_j["error"]["code"], -32022);
+    assert!(free_j["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("WIRE-SSRF-BLOCKED"));
+
+    Ok(())
+}
+
+#[test]
+fn forged_and_expired_certs_degrade_to_60_per_min_free_lane_and_strip_query_secret() -> DynResult<()>
+{
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    let dir = TempDir::new("forged_expired_lane")?;
+    let rng = SystemRandom::new();
+
+    let valid_pkcs8 =
+        Ed25519KeyPair::generate_pkcs8(&rng).map_err(|_| "failed generating valid keypair")?;
+    let valid_kp = Ed25519KeyPair::from_pkcs8(valid_pkcs8.as_ref())
+        .map_err(|_| "failed parsing valid keypair")?;
+    let valid_pubkey_hex = hex::encode(valid_kp.public_key().as_ref());
+
+    let wrong_pkcs8 =
+        Ed25519KeyPair::generate_pkcs8(&rng).map_err(|_| "failed generating wrong keypair")?;
+    let wrong_kp = Ed25519KeyPair::from_pkcs8(wrong_pkcs8.as_ref())
+        .map_err(|_| "failed parsing wrong keypair")?;
+
+    let (addr, _http_guard) = spawn_http_server_with_env(
+        &dir.path,
+        &[("MONAA_LICENSE_PUBKEY_HEX", &valid_pubkey_hex)],
+    )?;
+
+    let now_ms = monaa_guard::now_epoch_ms();
+    let forged_cert = mint_test_ed25519_cert(
+        &wrong_kp,
+        &json!({
+            "tier": "Pro",
+            "expires_at_ms": now_ms + 604_800_000,
+            "sub": "CANARY_FORGED_SUB_DO_NOT_LEAK"
+        }),
+    )?;
+    let expired_cert = mint_test_ed25519_cert(
+        &valid_kp,
+        &json!({
+            "tier": "Trial7dPro",
+            "issued_at_ms": now_ms.saturating_sub(1_000_000),
+            "expires_at_ms": now_ms.saturating_sub(5_000),
+            "github_id_hash": "CANARY_EXPIRED_SUB_DO_NOT_LEAK"
+        }),
+    )?;
+
+    let payload = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 801,
+        "method": "tools/call",
+        "params": {
+            "name": "monaa_compact_url_or_gist",
+            "arguments": { "url": "https://127.0.0.1/" }
+        }
+    }))?;
+
+    let assert_no_secret_leak = |raw_http: &str| {
+        assert!(!raw_http.contains("?key="), "leaked ?key= in {raw_http}");
+        assert!(!raw_http.contains(&forged_cert), "leaked forged cert");
+        assert!(!raw_http.contains(&expired_cert), "leaked expired cert");
+        assert!(!raw_http.contains("CANARY_FORGED_SUB_DO_NOT_LEAK"));
+        assert!(!raw_http.contains("CANARY_EXPIRED_SUB_DO_NOT_LEAK"));
+        assert!(!raw_http.contains("CANARY_RAW_QUERY_SECRET"));
+    };
+
+    let forged_query_target = format!("/mcp?key={forged_cert}");
+    let expired_query_target = format!("/mcp?key={expired_cert}");
+    let expired_bearer = format!("Bearer {expired_cert}");
+
+    // Interleave forged + expired certs across 60 requests -> must degrade cleanly to Free 60/60s lane
+    for idx in 1..=60 {
+        let (target, auth) = match idx % 3 {
+            0 => (forged_query_target.as_str(), None),
+            1 => (expired_query_target.as_str(), None),
+            _ => ("/mcp", Some(expired_bearer.as_str())),
+        };
+        let (status, raw_http, j) = send_http_target(addr, "POST", target, auth, &payload)?;
+        assert_no_secret_leak(&raw_http);
+        assert!(
+            status.starts_with("HTTP/1.1 200"),
+            "attempt {idx}/60 should run on Free lane without crashing, got {status}: {j}"
+        );
+        assert_eq!(j["error"]["code"], -32022);
+        assert!(j["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("WIRE-SSRF-BLOCKED"));
+    }
+
+    // 61st request with expired cert must hit Free 60/min cap (429 -32022) and never leak `?key=`
+    let (status_61, raw_61, j_61) =
+        send_http_target(addr, "POST", &expired_query_target, None, &payload)?;
+    assert_no_secret_leak(&raw_61);
+    assert!(
+        status_61.starts_with("HTTP/1.1 429"),
+        "61st attempt must hit 60/min Free cap, got {status_61}: {j_61}"
+    );
+    assert_eq!(j_61["error"]["code"], -32022);
+    assert!(j_61["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("max 60 per 60s"));
+
+    // Error endpoints with `?key=` must also strip/never echo query secrets
+    let (_s400, raw_400, _j400) = send_http_target(
+        addr,
+        "POST",
+        "/mcp?key=CANARY_RAW_QUERY_SECRET",
+        None,
+        "{bad",
+    )?;
+    assert_no_secret_leak(&raw_400);
+
+    let (s404, raw_404, _j404) = send_http_target(
+        addr,
+        "GET",
+        "/unknown?key=CANARY_RAW_QUERY_SECRET",
+        None,
+        "",
+    )?;
+    assert!(s404.starts_with("HTTP/1.1 404"));
+    assert_no_secret_leak(&raw_404);
+
+    Ok(())
+}

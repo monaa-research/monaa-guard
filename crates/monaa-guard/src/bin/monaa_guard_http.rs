@@ -4,12 +4,17 @@
 
 use monaa_guard::{
     error::ERR_MCP_METHOD_MISMATCH,
+    license::{
+        extract_cert_from_bearer, parse_verifying_key_hex, resolve_verifying_key_from_env,
+        verify_ed25519_cert_in_ram, VerifiedCertEntitlement, MAX_LICENSE_CERT_BYTES,
+    },
     mcp::{validate_w3c_traceparent, BuiltInDefaultsMcpSession},
     now_epoch_ms,
 };
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, VecDeque},
+    hash::Hash,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     process::ExitCode,
     sync::{Arc, Mutex},
@@ -23,10 +28,13 @@ use tokio::{
 
 const MAX_BODY_BYTES: usize = 65_536;
 const MAX_CONCURRENT_CONNS: usize = 128;
-const MAX_CONCURRENT_OUTBOUND_FETCHES: usize = 8;
-const OUTBOUND_RATE_LIMIT_MAX_REQUESTS: usize = 30;
+const MAX_CONCURRENT_OUTBOUND_FREE: usize = 12;
+const FREE_RATE_LIMIT_MAX_REQUESTS: usize = 60;
+const MAX_CONCURRENT_OUTBOUND_PRO: usize = 24;
+const PRO_RATE_LIMIT_MAX_REQUESTS: usize = 300;
 const OUTBOUND_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
 const MAX_TRACKED_OUTBOUND_IPS: usize = 4_096;
+const MAX_TRACKED_PRO_SUBJECTS: usize = 4_096;
 const MCP_VER: &str = "2026-07-28";
 const VERSIONS: [&str; 5] = [
     "2026-07-28",
@@ -161,69 +169,120 @@ struct AllowedHostEntry {
 
 #[derive(Debug)]
 struct OutboundFetchGuard {
-    sem: Arc<Semaphore>,
-    per_ip: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
+    free_sem: Arc<Semaphore>,
+    pro_sem: Arc<Semaphore>,
+    free_per_ip: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
+    pro_per_subject: Mutex<HashMap<String, VecDeque<Instant>>>,
+}
+
+struct LaneLimitSpec {
+    max_requests: usize,
+    max_concurrent: usize,
+    max_tracked: usize,
+    rate_err_prefix: &'static str,
+    conc_err_prefix: &'static str,
+}
+
+const FREE_LANE_SPEC: LaneLimitSpec = LaneLimitSpec {
+    max_requests: FREE_RATE_LIMIT_MAX_REQUESTS,
+    max_concurrent: MAX_CONCURRENT_OUTBOUND_FREE,
+    max_tracked: MAX_TRACKED_OUTBOUND_IPS,
+    rate_err_prefix: "per-IP outbound fetch rate limit exceeded",
+    conc_err_prefix: "concurrent free outbound fetch limit reached",
+};
+
+const PRO_LANE_SPEC: LaneLimitSpec = LaneLimitSpec {
+    max_requests: PRO_RATE_LIMIT_MAX_REQUESTS,
+    max_concurrent: MAX_CONCURRENT_OUTBOUND_PRO,
+    max_tracked: MAX_TRACKED_PRO_SUBJECTS,
+    rate_err_prefix: "per-cert outbound fetch rate limit exceeded",
+    conc_err_prefix: "concurrent pro outbound fetch limit reached",
+};
+
+fn acquire_lane_window_and_permit<K: Eq + Hash + Clone>(
+    map_mutex: &Mutex<HashMap<K, VecDeque<Instant>>>,
+    sem: &Arc<Semaphore>,
+    key: K,
+    spec: &LaneLimitSpec,
+    now: Instant,
+) -> Result<OwnedSemaphorePermit, String> {
+    let mut map = map_mutex
+        .lock()
+        .map_err(|_| "outbound rate limiter lock poisoned".to_string())?;
+    let cutoff = now.checked_sub(OUTBOUND_RATE_LIMIT_WINDOW);
+
+    map.retain(|_, q| {
+        if let Some(c) = cutoff {
+            while q.front().is_some_and(|t| *t < c) {
+                q.pop_front();
+            }
+        }
+        !q.is_empty()
+    });
+
+    if !map.contains_key(&key) && map.len() >= spec.max_tracked {
+        if let Some(oldest_key) = map
+            .iter()
+            .min_by_key(|(_, q)| q.back().copied())
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_key);
+        }
+    }
+
+    let count = map.get(&key).map_or(0, VecDeque::len);
+    if count >= spec.max_requests {
+        return Err(format!(
+            "{} (max {} per 60s)",
+            spec.rate_err_prefix, spec.max_requests
+        ));
+    }
+
+    let permit = Arc::clone(sem)
+        .try_acquire_owned()
+        .map_err(|_| format!("{} (max {})", spec.conc_err_prefix, spec.max_concurrent))?;
+
+    map.entry(key).or_default().push_back(now);
+    Ok(permit)
 }
 
 impl OutboundFetchGuard {
-    fn new(max_concurrent: usize) -> Self {
+    fn new() -> Self {
         Self {
-            sem: Arc::new(Semaphore::new(max_concurrent)),
-            per_ip: Mutex::new(HashMap::new()),
+            free_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_OUTBOUND_FREE)),
+            pro_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_OUTBOUND_PRO)),
+            free_per_ip: Mutex::new(HashMap::new()),
+            pro_per_subject: Mutex::new(HashMap::new()),
         }
     }
 
     fn try_acquire(
         &self,
         peer_ip: Option<IpAddr>,
+        verified_cert: Option<&VerifiedCertEntitlement>,
         now: Instant,
     ) -> Result<OwnedSemaphorePermit, String> {
-        let ip = peer_ip.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
-        let mut map = self
-            .per_ip
-            .lock()
-            .map_err(|_| "outbound rate limiter lock poisoned".to_string())?;
-        let cutoff = now.checked_sub(OUTBOUND_RATE_LIMIT_WINDOW);
-
-        map.retain(|_, q| {
-            if let Some(c) = cutoff {
-                while q.front().is_some_and(|t| *t < c) {
-                    q.pop_front();
-                }
-            }
-            !q.is_empty()
-        });
-
-        if !map.contains_key(&ip) && map.len() >= MAX_TRACKED_OUTBOUND_IPS {
-            if let Some(oldest_ip) = map
-                .iter()
-                .min_by_key(|(_, q)| q.back().copied())
-                .map(|(k, _)| *k)
-            {
-                map.remove(&oldest_ip);
-            }
+        match verified_cert {
+            Some(cert) => acquire_lane_window_and_permit(
+                &self.pro_per_subject,
+                &self.pro_sem,
+                cert.subject.clone(),
+                &PRO_LANE_SPEC,
+                now,
+            ),
+            None => acquire_lane_window_and_permit(
+                &self.free_per_ip,
+                &self.free_sem,
+                peer_ip.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+                &FREE_LANE_SPEC,
+                now,
+            ),
         }
-
-        let count = map.get(&ip).map_or(0, VecDeque::len);
-        if count >= OUTBOUND_RATE_LIMIT_MAX_REQUESTS {
-            return Err(format!(
-                "per-IP outbound fetch rate limit exceeded (max {OUTBOUND_RATE_LIMIT_MAX_REQUESTS} per 60s)"
-            ));
-        }
-
-        let permit = Arc::clone(&self.sem).try_acquire_owned().map_err(|_| {
-            format!(
-                "concurrent outbound fetch limit reached (max {MAX_CONCURRENT_OUTBOUND_FETCHES})"
-            )
-        })?;
-
-        map.entry(ip).or_default().push_back(now);
-        Ok(permit)
     }
 
     #[cfg(test)]
     fn tracked_ip_count(&self) -> usize {
-        self.per_ip.lock().map_or(0, |m| m.len())
+        self.free_per_ip.lock().map_or(0, |m| m.len())
     }
 }
 
@@ -235,6 +294,7 @@ struct HttpServerConfig {
     allowed_hosts: Vec<AllowedHostEntry>,
     bearer_token: Option<String>,
     tls_terminated: bool,
+    license_pubkey: Option<[u8; 32]>,
     outbound_guard: Arc<OutboundFetchGuard>,
 }
 
@@ -248,7 +308,8 @@ impl HttpServerConfig {
             allowed_hosts: Vec::new(),
             bearer_token: None,
             tls_terminated: false,
-            outbound_guard: Arc::new(OutboundFetchGuard::new(MAX_CONCURRENT_OUTBOUND_FETCHES)),
+            license_pubkey: None,
+            outbound_guard: Arc::new(OutboundFetchGuard::new()),
         }
     }
 }
@@ -454,9 +515,55 @@ async fn read_chunked<R: AsyncBufReadExt + AsyncReadExt + Unpin>(
     }
 }
 
-async fn read_request(
-    s: &mut TcpStream,
-) -> Result<(String, String, HashMap<String, String>, Vec<u8>), u16> {
+struct ParsedHttpRequest {
+    method: String,
+    path: String,
+    query_key: Option<String>,
+    hdrs: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+fn decode_percent_query_value(raw: &str) -> Option<String> {
+    if raw.len() > MAX_LICENSE_CERT_BYTES.saturating_mul(3) {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%' {
+            let hi = *bytes.get(idx + 1)?;
+            let lo = *bytes.get(idx + 2)?;
+            let hex_pair = [hi, lo];
+            let s = std::str::from_utf8(&hex_pair).ok()?;
+            let val = u8::from_str_radix(s, 16).ok()?;
+            out.push(val);
+            idx += 3;
+        } else {
+            out.push(bytes[idx]);
+            idx += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn extract_query_key_param(raw_query: &str) -> Option<String> {
+    for pair in raw_query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        if k == "key" {
+            let decoded = decode_percent_query_value(v)?;
+            let trimmed = decoded.trim();
+            if !trimmed.is_empty() && trimmed.len() <= MAX_LICENSE_CERT_BYTES {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+async fn read_request(s: &mut TcpStream) -> Result<ParsedHttpRequest, u16> {
     let mut r = BufReader::new(s);
     let mut req_line = String::new();
     let req_n = r.read_line(&mut req_line).await.map_err(|_| 400u16)?;
@@ -475,7 +582,11 @@ async fn read_request(
     if http_ver != "HTTP/1.1" || parts.next().is_some() {
         return Err(400);
     }
-    let path = raw_target.split('?').next().unwrap_or("/").to_string();
+    let (raw_path, query_key) = match raw_target.split_once('?') {
+        Some((p, q)) => (p, extract_query_key_param(q)),
+        None => (raw_target, None),
+    };
+    let path = if raw_path.is_empty() { "/" } else { raw_path }.to_string();
     let (mut hdrs, mut n_hdr) = (HashMap::new(), 0usize);
     loop {
         let mut line = String::new();
@@ -550,18 +661,45 @@ async fn read_request(
     } else {
         Vec::new()
     };
-    Ok((method, path, hdrs, body))
+    Ok(ParsedHttpRequest {
+        method,
+        path,
+        query_key,
+        hdrs,
+        body,
+    })
+}
+
+fn resolve_priority_entitlement(
+    license_pubkey: Option<&[u8; 32]>,
+    hdrs: &HashMap<String, String>,
+    query_key: Option<&str>,
+    now_ms: u64,
+) -> Option<VerifiedCertEntitlement> {
+    let pubkey = license_pubkey?;
+    let candidates = [
+        extract_cert_from_bearer(hdrs.get("authorization").map(String::as_str)),
+        query_key.map(str::trim).filter(|s| !s.is_empty()),
+    ];
+    for cand in candidates.into_iter().flatten() {
+        if let Ok(verified) = verify_ed25519_cert_in_ram(pubkey, cand, now_ms) {
+            return Some(verified);
+        }
+    }
+    None
 }
 
 async fn handle_post_mcp(
     s: &mut TcpStream,
     wg: &mut BuiltInDefaultsMcpSession,
-    hdrs: &HashMap<String, String>,
+    http_req: &ParsedHttpRequest,
     origin: Option<&str>,
-    body: &[u8],
     peer_ip: Option<IpAddr>,
-    outbound_guard: &OutboundFetchGuard,
+    cfg: &HttpServerConfig,
 ) {
+    let hdrs = &http_req.hdrs;
+    let body = &http_req.body;
+    let query_key = http_req.query_key.as_deref();
     let mcp_hdrs = [("MCP-Protocol-Version", MCP_VER)];
     if hdrs
         .get("traceparent")
@@ -722,7 +860,13 @@ async fn handle_post_mcp(
             raw_name,
             "monaa_compact_github_pr" | "monaa_compact_url_or_gist"
         ) {
-            match outbound_guard.try_acquire(peer_ip, Instant::now()) {
+            let now_ms = now_epoch_ms();
+            let verified_cert =
+                resolve_priority_entitlement(cfg.license_pubkey.as_ref(), hdrs, query_key, now_ms);
+            match cfg
+                .outbound_guard
+                .try_acquire(peer_ip, verified_cert.as_ref(), Instant::now())
+            {
                 Ok(permit) => _outbound_permit = Some(permit),
                 Err(msg) => {
                     return send_json(
@@ -775,55 +919,57 @@ async fn handle_conn(s: TcpStream, region: String) {
 
 async fn handle_conn_with_config(mut s: TcpStream, cfg: Arc<HttpServerConfig>) {
     let peer_ip = s.peer_addr().ok().map(|a| a.ip());
-    let (method, path, hdrs, body) =
-        match tokio::time::timeout(Duration::from_secs(5), read_request(&mut s)).await {
-            Ok(Ok(req)) => req,
-            Ok(Err(411)) => {
-                return send_status_err(
-                    &mut s,
-                    "411 Length Required",
-                    None,
-                    &[],
-                    -32600,
-                    "Length Required",
-                )
-                .await
-            }
-            Ok(Err(413)) => {
-                return send_status_err(
-                    &mut s,
-                    "413 Payload Too Large",
-                    None,
-                    &[],
-                    -32600,
-                    "Payload exceeds 64 KiB limit",
-                )
-                .await
-            }
-            Ok(Err(431)) => {
-                return send_status_err(
-                    &mut s,
-                    "431 Request Header Fields Too Large",
-                    None,
-                    &[],
-                    -32600,
-                    "Request Header Fields Too Large",
-                )
-                .await
-            }
-            Ok(Err(_)) => {
-                return send_status_err(
-                    &mut s,
-                    "400 Bad Request",
-                    None,
-                    &[],
-                    -32600,
-                    "Malformed HTTP request",
-                )
-                .await
-            }
-            Err(_) => return,
-        };
+    let http_req = match tokio::time::timeout(Duration::from_secs(5), read_request(&mut s)).await {
+        Ok(Ok(req)) => req,
+        Ok(Err(411)) => {
+            return send_status_err(
+                &mut s,
+                "411 Length Required",
+                None,
+                &[],
+                -32600,
+                "Length Required",
+            )
+            .await
+        }
+        Ok(Err(413)) => {
+            return send_status_err(
+                &mut s,
+                "413 Payload Too Large",
+                None,
+                &[],
+                -32600,
+                "Payload exceeds 64 KiB limit",
+            )
+            .await
+        }
+        Ok(Err(431)) => {
+            return send_status_err(
+                &mut s,
+                "431 Request Header Fields Too Large",
+                None,
+                &[],
+                -32600,
+                "Request Header Fields Too Large",
+            )
+            .await
+        }
+        Ok(Err(_)) => {
+            return send_status_err(
+                &mut s,
+                "400 Bad Request",
+                None,
+                &[],
+                -32600,
+                "Malformed HTTP request",
+            )
+            .await
+        }
+        Err(_) => return,
+    };
+    let hdrs = &http_req.hdrs;
+    let method = &http_req.method;
+    let path = &http_req.path;
 
     let validated_host = match validate_host_header(&cfg, hdrs.get("host").map(String::as_str)) {
         Ok(h) => h,
@@ -958,16 +1104,7 @@ async fn handle_conn_with_config(mut s: TcpStream, cfg: Arc<HttpServerConfig>) {
         .await;
     } else if path == "/mcp" || path == "/mcp/" {
         if method == "POST" {
-            handle_post_mcp(
-                &mut s,
-                &mut wg,
-                &hdrs,
-                origin,
-                &body,
-                peer_ip,
-                &cfg.outbound_guard,
-            )
-            .await;
+            handle_post_mcp(&mut s, &mut wg, &http_req, origin, peer_ip, &cfg).await;
         } else {
             send_status_err(
                 &mut s,
@@ -1000,6 +1137,7 @@ async fn main() -> ExitCode {
     let mut allow_remote = false;
     let mut tls_terminated = false;
     let mut allowed_hosts: Vec<AllowedHostEntry> = Vec::new();
+    let mut license_pubkey = resolve_verifying_key_from_env();
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -1061,6 +1199,20 @@ async fn main() -> ExitCode {
                 if !added_any {
                     eprintln!("empty --allowed-host value");
                     return ExitCode::FAILURE;
+                }
+                i += 2;
+            }
+            "--license-pubkey-hex" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("missing value for --license-pubkey-hex");
+                    return ExitCode::FAILURE;
+                };
+                match parse_verifying_key_hex(val) {
+                    Ok(pk) => license_pubkey = Some(pk),
+                    Err(e) => {
+                        eprintln!("invalid --license-pubkey-hex: {e}");
+                        return ExitCode::FAILURE;
+                    }
                 }
                 i += 2;
             }
@@ -1132,7 +1284,8 @@ async fn main() -> ExitCode {
         allowed_hosts,
         bearer_token,
         tls_terminated,
-        outbound_guard: Arc::new(OutboundFetchGuard::new(MAX_CONCURRENT_OUTBOUND_FETCHES)),
+        license_pubkey,
+        outbound_guard: Arc::new(OutboundFetchGuard::new()),
     });
     let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
     loop {
@@ -1750,75 +1903,118 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http_outbound_amplifier_guard_enforces_max_8_concurrent_and_per_ip_rate_limit(
+    async fn http_outbound_amplifier_guard_enforces_max_12_free_24_pro_concurrent_and_tiered_rates(
     ) -> DynResult<()> {
         use super::{
             handle_conn_with_config, HttpServerConfig, OutboundFetchGuard,
-            MAX_CONCURRENT_OUTBOUND_FETCHES, MAX_TRACKED_OUTBOUND_IPS,
-            OUTBOUND_RATE_LIMIT_MAX_REQUESTS,
+            FREE_RATE_LIMIT_MAX_REQUESTS, MAX_CONCURRENT_OUTBOUND_FREE,
+            MAX_CONCURRENT_OUTBOUND_PRO, MAX_TRACKED_OUTBOUND_IPS, PRO_RATE_LIMIT_MAX_REQUESTS,
         };
+        use monaa_guard::license::{CertLaneTier, VerifiedCertEntitlement};
         use std::{
             net::{IpAddr, Ipv4Addr},
             sync::Arc,
             time::{Duration, Instant},
         };
 
-        // 1. Semaphore cap (8 concurrent outbound fetches across distinct IPs) + 4,096 IP cap
-        let unit_guard = OutboundFetchGuard::new(MAX_CONCURRENT_OUTBOUND_FETCHES);
+        // 1. Free lane semaphore cap (12 concurrent) + Pro lane isolated semaphore (24 concurrent)
+        let unit_guard = OutboundFetchGuard::new();
         let t0 = Instant::now();
-        let mut held = Vec::new();
-        for idx in 1..=MAX_CONCURRENT_OUTBOUND_FETCHES {
+        let mut held_free = Vec::new();
+        for idx in 1..=MAX_CONCURRENT_OUTBOUND_FREE {
             let ip = Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, idx as u8)));
-            held.push(
+            held_free.push(
                 unit_guard
-                    .try_acquire(ip, t0)
-                    .map_err(|e| format!("slot {idx} should succeed: {e}"))?,
+                    .try_acquire(ip, None, t0)
+                    .map_err(|e| format!("free slot {idx} should succeed: {e}"))?,
             );
         }
-        let ninth_err = unit_guard
-            .try_acquire(Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 99))), t0)
+        let thirteenth_free = unit_guard
+            .try_acquire(Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 99))), None, t0)
             .err()
-            .ok_or("9th concurrent outbound fetch must fail")?;
-        assert!(ninth_err.contains("concurrent outbound fetch limit"));
-        drop(held);
+            .ok_or("13th concurrent free fetch must fail")?;
+        assert!(thirteenth_free.contains("concurrent free outbound fetch limit"));
 
-        let rl_guard = OutboundFetchGuard::new(MAX_CONCURRENT_OUTBOUND_FETCHES);
+        // While Free lane is completely saturated at 12, Pro priority lane still allows 24 slots!
+        let pro_ent = VerifiedCertEntitlement {
+            lane_tier: CertLaneTier::Pro,
+            raw_tier: "Pro".to_string(),
+            subject: "pro_sub_concurrent".to_string(),
+            expires_at_ms: u64::MAX,
+        };
+        let mut held_pro = Vec::new();
+        for idx in 1..=MAX_CONCURRENT_OUTBOUND_PRO {
+            held_pro.push(
+                unit_guard
+                    .try_acquire(None, Some(&pro_ent), t0)
+                    .map_err(|e| {
+                        format!("pro slot {idx} should succeed while free saturated: {e}")
+                    })?,
+            );
+        }
+        let twenty_fifth_pro = unit_guard
+            .try_acquire(None, Some(&pro_ent), t0)
+            .err()
+            .ok_or("25th concurrent pro fetch must fail")?;
+        assert!(twenty_fifth_pro.contains("concurrent pro outbound fetch limit"));
+        drop(held_free);
+        drop(held_pro);
+
+        // 2. Per-IP Free (60/60s) and Per-Subject Pro (300/60s) rate limits + 4,096 cap
+        let rl_guard = OutboundFetchGuard::new();
         let caller_ip = Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7)));
-        for idx in 1..=OUTBOUND_RATE_LIMIT_MAX_REQUESTS {
+        for idx in 1..=FREE_RATE_LIMIT_MAX_REQUESTS {
             let p = rl_guard
-                .try_acquire(caller_ip, t0)
-                .map_err(|e| format!("call {idx} within 30/60s should succeed: {e}"))?;
+                .try_acquire(caller_ip, None, t0)
+                .map_err(|e| format!("free call {idx} within 60/60s should succeed: {e}"))?;
             drop(p);
         }
         let rl_err = rl_guard
-            .try_acquire(caller_ip, t0 + Duration::from_secs(10))
+            .try_acquire(caller_ip, None, t0 + Duration::from_secs(10))
             .err()
-            .ok_or("31st outbound call within 60s must fail")?;
-        assert!(rl_err.contains("rate limit"));
+            .ok_or("61st free outbound call within 60s must fail")?;
+        assert!(rl_err.contains("per-IP outbound fetch rate limit"));
+
+        for idx in 1..=PRO_RATE_LIMIT_MAX_REQUESTS {
+            let p = rl_guard
+                .try_acquire(caller_ip, Some(&pro_ent), t0)
+                .map_err(|e| format!("pro call {idx} within 300/60s should succeed: {e}"))?;
+            drop(p);
+        }
+        let pro_rl_err = rl_guard
+            .try_acquire(caller_ip, Some(&pro_ent), t0 + Duration::from_secs(10))
+            .err()
+            .ok_or("301st pro outbound call within 60s must fail")?;
+        assert!(pro_rl_err.contains("per-cert outbound fetch rate limit"));
+
         let after_window = rl_guard
-            .try_acquire(caller_ip, t0 + Duration::from_secs(61))
+            .try_acquire(caller_ip, None, t0 + Duration::from_secs(61))
             .map_err(|e| format!("call after 60s window slide should pass: {e}"))?;
         drop(after_window);
 
-        let cap_guard = OutboundFetchGuard::new(MAX_CONCURRENT_OUTBOUND_FETCHES);
+        let cap_guard = OutboundFetchGuard::new();
         for n in 0..(MAX_TRACKED_OUTBOUND_IPS as u32 + 64) {
             let ip = Some(IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + n)));
             let p = cap_guard
-                .try_acquire(ip, t0)
+                .try_acquire(ip, None, t0)
                 .map_err(|e| format!("unique IP {n} failed: {e}"))?;
             drop(p);
         }
         assert!(cap_guard.tracked_ip_count() <= MAX_TRACKED_OUTBOUND_IPS);
 
-        // 2. Real TCP HTTP/1.1 test for concurrency 429 + local tool bypass
+        // 3. Real TCP HTTP/1.1 test for Free concurrency 429 + local tool bypass
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let cfg = Arc::new(HttpServerConfig::loopback_default("amp-test".to_string()));
         let mut pinned_permits = Vec::new();
-        for idx in 1..=MAX_CONCURRENT_OUTBOUND_FETCHES {
+        for idx in 1..=MAX_CONCURRENT_OUTBOUND_FREE {
             pinned_permits.push(
                 cfg.outbound_guard
-                    .try_acquire(Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, idx as u8))), t0)
+                    .try_acquire(
+                        Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, idx as u8))),
+                        None,
+                        t0,
+                    )
                     .map_err(|e| format!("pre-fill permit {idx}: {e}"))?,
             );
         }
@@ -1860,7 +2056,7 @@ mod tests {
         let status_429 = h_429.lines().next().unwrap_or("");
         assert!(
             status_429.starts_with("HTTP/1.1 429"),
-            "expected HTTP 429 when 8 outbound slots are full, got `{status_429}` body={b_429}"
+            "expected HTTP 429 when 12 free outbound slots are full, got `{status_429}` body={b_429}"
         );
         assert!(has_header(&h_429, "Retry-After"));
         let j_429: serde_json::Value = serde_json::from_str(&b_429)?;
@@ -1880,13 +2076,13 @@ mod tests {
         let _ = timeout(Duration::from_secs(5), server).await?;
         drop(pinned_permits);
 
-        // 3. Real TCP HTTP/1.1 test for per-IP 30/60s rate limit -> 31st returns 429 -32022
+        // 4. Real TCP HTTP/1.1 test for Free per-IP 60/60s rate limit -> 61st returns 429 -32022
         let listener2 = TcpListener::bind("127.0.0.1:0").await?;
         let addr2 = listener2.local_addr()?;
         let cfg2 = Arc::new(HttpServerConfig::loopback_default("rl-test".to_string()));
         let srv_cfg2 = Arc::clone(&cfg2);
         let server2 = tokio::spawn(async move {
-            for _ in 0..=OUTBOUND_RATE_LIMIT_MAX_REQUESTS {
+            for _ in 0..=FREE_RATE_LIMIT_MAX_REQUESTS {
                 if let Ok((stream, _)) = listener2.accept().await {
                     let c = Arc::clone(&srv_cfg2);
                     tokio::spawn(async move {
@@ -1901,7 +2097,7 @@ mod tests {
             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ssrf_fast_body}",
             ssrf_fast_body.len()
         );
-        for attempt in 1..=OUTBOUND_RATE_LIMIT_MAX_REQUESTS + 1 {
+        for attempt in 1..=FREE_RATE_LIMIT_MAX_REQUESTS + 1 {
             let (head, resp_body) = timeout(Duration::from_secs(5), async {
                 let mut client = TcpStream::connect(addr2).await?;
                 client.write_all(ssrf_req.as_bytes()).await?;
@@ -1918,15 +2114,15 @@ mod tests {
             let status_line = head.lines().next().unwrap_or("");
             let j: serde_json::Value = serde_json::from_str(&resp_body)?;
             assert_eq!(j["error"]["code"], -32022);
-            if attempt <= OUTBOUND_RATE_LIMIT_MAX_REQUESTS {
+            if attempt <= FREE_RATE_LIMIT_MAX_REQUESTS {
                 assert!(
                     status_line.starts_with("HTTP/1.1 200"),
-                    "attempt {attempt} expected 200 SSRF block before rate limit, got {status_line}"
+                    "attempt {attempt} expected 200 SSRF block before 60/min rate limit, got {status_line}"
                 );
             } else {
                 assert!(
                     status_line.starts_with("HTTP/1.1 429"),
-                    "31st attempt expected HTTP 429 rate limit, got {status_line}: {resp_body}"
+                    "61st attempt expected HTTP 429 rate limit, got {status_line}: {resp_body}"
                 );
                 assert!(j["error"]["message"]
                     .as_str()

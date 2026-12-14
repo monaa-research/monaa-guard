@@ -24,6 +24,7 @@ path = "src/bin/monaa_guard_http.rs"
 clap = { version = "4.6", features = ["derive"] }
 hex = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+ring = "0.17"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
