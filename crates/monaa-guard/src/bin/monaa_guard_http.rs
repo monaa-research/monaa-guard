@@ -79,15 +79,19 @@ fn meta_obj() -> Value {
     json!({ "io.modelcontextprotocol/serverInfo": { "name": "monaa-guard", "version": env!("CARGO_PKG_VERSION") } })
 }
 
-async fn send_http(
+async fn send_http_frame(
     s: &mut TcpStream,
     status: &str,
     origin: Option<&str>,
+    cache_control: &str,
     extra: &[(&str, &str)],
+    declared_len: usize,
     body: &[u8],
 ) {
     let cors = cors_block(origin);
-    let mut head = format!("HTTP/1.1 {status}\r\nConnection: close\r\nCache-Control: no-store, no-cache, must-revalidate\r\nX-Accel-Buffering: no\r\n{cors}Content-Length: {}\r\n", body.len());
+    let mut head = format!(
+        "HTTP/1.1 {status}\r\nConnection: close\r\nCache-Control: {cache_control}\r\nX-Accel-Buffering: no\r\n{cors}Content-Length: {declared_len}\r\n"
+    );
     for (k, v) in extra {
         head.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -97,6 +101,25 @@ async fn send_http(
         let _ = s.write_all(body).await;
     }
     let _ = s.flush().await;
+}
+
+async fn send_http(
+    s: &mut TcpStream,
+    status: &str,
+    origin: Option<&str>,
+    extra: &[(&str, &str)],
+    body: &[u8],
+) {
+    send_http_frame(
+        s,
+        status,
+        origin,
+        "no-store, no-cache, must-revalidate",
+        extra,
+        body.len(),
+        body,
+    )
+    .await;
 }
 
 async fn send_json(
@@ -1205,18 +1228,24 @@ async fn handle_conn_with_config(mut s: TcpStream, cfg: Arc<HttpServerConfig>) {
         }
     }
 
-    if method == "GET" && path == "/health" {
-        send_json(
+    if (method == "GET" || method == "HEAD") && path == "/health" {
+        let body = serde_json::to_vec(&json!({
+            "ok": true,
+            "status": "healthy",
+            "service": "monaa-guard",
+            "version": env!("CARGO_PKG_VERSION"),
+            "tools": 11
+        }))
+        .unwrap_or_else(|_| b"{}".to_vec());
+        let wire_body: &[u8] = if method == "HEAD" { &[] } else { &body };
+        send_http_frame(
             &mut s,
             "200 OK",
             origin,
-            &[],
-            &json!({
-                "status": "ok",
-                "region": cfg.region,
-                "protocol_version": MCP_VER,
-                "service": "monaa-guard"
-            }),
+            "no-store",
+            &[("Content-Type", "application/json; charset=utf-8")],
+            body.len(),
+            wire_body,
         )
         .await;
     } else if path == "/mcp" || path == "/mcp/" {

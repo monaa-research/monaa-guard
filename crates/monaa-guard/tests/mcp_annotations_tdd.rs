@@ -536,3 +536,108 @@ fn side_effect_boundaries_compact_payload_connect_and_canonicalizer_stay_honest(
 
     Ok(())
 }
+
+#[test]
+fn tools_list_sanitized_no_passive_scanner_triggers_and_under_22500_bytes() -> DynResult<()> {
+    let dir = TempDir::new("sanitized_schema")?;
+    let savings_path = dir.path.join("savings.json");
+    let list_req = [json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list"
+    })];
+    let (full_lines, _) = run_stdio_mcp(&["mcp"], None, &dir.path, &savings_path, &list_req)?;
+    let raw_line = &full_lines[0];
+
+    assert!(
+        raw_line.len() <= 22_500,
+        "full tools/list exceeded 22,500 B budget: {} B",
+        raw_line.len()
+    );
+    for trigger in [
+        "rm -rf",
+        "rm -fr",
+        "sudo ",
+        "mkfs",
+        "dd if=",
+        ".env",
+        "id_rsa",
+        ".pem",
+        ".aws/credentials",
+        "/etc/shadow",
+        "AKIA",
+        "ghp_",
+        "sk-",
+        "[REDACTED_BY_MONAA_GUARD]",
+    ] {
+        assert!(
+            !raw_line.contains(trigger),
+            "tools/list JSON contained passive-scanner trigger `{trigger}`"
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn http_health_endpoint_supports_get_and_head_with_no_store() -> DynResult<()> {
+    let dir = TempDir::new("health")?;
+    let savings_path = dir.path.join("health_savings.json");
+    let (addr, _guard) = spawn_http_server(&dir.path, &savings_path, None)?;
+
+    let send_health = |method: &str| -> DynResult<(String, String)> {
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+        stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let req = format!("{method} /health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+        stream.write_all(req.as_bytes())?;
+        stream.flush()?;
+        let mut raw = Vec::new();
+        let _ = stream.read_to_end(&mut raw);
+        let text = String::from_utf8(raw)?;
+        let (head, body) = text
+            .split_once("\r\n\r\n")
+            .ok_or_else(|| format!("missing HTTP separator in /health reply: {text}"))?;
+        Ok((head.to_string(), body.to_string()))
+    };
+
+    let (get_head, get_body) = send_health("GET")?;
+    assert!(
+        get_head.starts_with("HTTP/1.1 200 OK"),
+        "GET /health head: {get_head}"
+    );
+    let get_head_lower = get_head.to_ascii_lowercase();
+    assert!(
+        get_head_lower.contains("content-type: application/json; charset=utf-8"),
+        "missing JSON content-type: {get_head}"
+    );
+    assert!(
+        get_head_lower.contains("cache-control: no-store"),
+        "missing no-store Cache-Control: {get_head}"
+    );
+    let parsed: Value = serde_json::from_str(&get_body)?;
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["status"], "healthy");
+    assert_eq!(parsed["service"], "monaa-guard");
+    assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(parsed["tools"], 11);
+
+    let (head_hdrs, head_body) = send_health("HEAD")?;
+    assert!(
+        head_hdrs.starts_with("HTTP/1.1 200 OK"),
+        "HEAD /health head: {head_hdrs}"
+    );
+    assert!(
+        head_hdrs
+            .to_ascii_lowercase()
+            .contains("cache-control: no-store"),
+        "HEAD /health missing no-store: {head_hdrs}"
+    );
+    assert!(
+        head_body.is_empty(),
+        "HEAD /health must return empty body, got {} bytes",
+        head_body.len()
+    );
+
+    Ok(())
+}

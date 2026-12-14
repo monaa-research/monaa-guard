@@ -2373,7 +2373,10 @@ async fn t18_proxy_zero_schema_tax_rug_pull_32021_and_compact_schema_cli() -> Dy
 
     let full_bytes = full_lines[0].len();
     let compact_bytes = compact_flag_lines[0].len();
-    assert!(full_bytes >= 22_000, "unexpected full size {full_bytes}");
+    assert!(
+        (16_000..=22_000).contains(&full_bytes),
+        "unexpected full size {full_bytes}"
+    );
     assert!(
         compact_bytes <= 4_500,
         "compact CLI tools/list exceeded 4500 B: {compact_bytes}"
