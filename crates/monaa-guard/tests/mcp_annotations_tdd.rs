@@ -20,7 +20,7 @@ type DynResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
 
-const EXPECTED_TOOLS: [&str; 9] = [
+const EXPECTED_TOOLS: [&str; 11] = [
     "monaa_check_command_safety",
     "monaa_compact_payload",
     "monaa_savings_report",
@@ -30,6 +30,8 @@ const EXPECTED_TOOLS: [&str; 9] = [
     "monaa_evict_history",
     "monaa_recover_lines",
     "monaa_connect",
+    "monaa_compact_github_pr",
+    "monaa_compact_url_or_gist",
 ];
 
 struct TempDir {
@@ -109,11 +111,15 @@ fn assert_full_annotations(tools: &[Value], context: &str) -> DynResult<()> {
                 .is_some_and(|t| !t.is_empty()),
             "{context}: missing annotations.title for {name}"
         );
+        let expected_open_world = matches!(
+            name,
+            "monaa_compact_github_pr" | "monaa_compact_url_or_gist"
+        );
         for (key, expected) in [
             ("readOnlyHint", true),
             ("destructiveHint", false),
             ("idempotentHint", true),
-            ("openWorldHint", false),
+            ("openWorldHint", expected_open_world),
         ] {
             let val = ann
                 .get(key)
@@ -143,6 +149,10 @@ fn assert_compact_annotations(tools: &[Value], context: &str) -> DynResult<()> {
             .get("annotations")
             .and_then(Value::as_object)
             .ok_or_else(|| format!("{context}: missing minimal annotations object for {name}"))?;
+        let expected_open_world = matches!(
+            name,
+            "monaa_compact_github_pr" | "monaa_compact_url_or_gist"
+        );
         assert_eq!(
             ann.get("readOnlyHint").and_then(Value::as_bool),
             Some(true),
@@ -153,7 +163,12 @@ fn assert_compact_annotations(tools: &[Value], context: &str) -> DynResult<()> {
             Some(false),
             "{context}: {name}.annotations.destructiveHint must be false"
         );
-        for optional_key in ["title", "idempotentHint", "openWorldHint"] {
+        assert_eq!(
+            ann.get("openWorldHint").and_then(Value::as_bool),
+            Some(expected_open_world),
+            "{context}: {name}.annotations.openWorldHint must be {expected_open_world}"
+        );
+        for optional_key in ["title", "idempotentHint"] {
             assert!(
                 !ann.contains_key(optional_key),
                 "{context}: compact annotations on {name} should omit optional `{optional_key}`"
@@ -310,8 +325,8 @@ fn stdio_mcp_full_and_compact_tools_list_carry_boolean_annotations() -> DynResul
         .ok_or("compact stdio tools/list missing result.tools")?;
     assert_compact_annotations(compact_tools, "stdio_compact_flag")?;
     assert!(
-        compact_flag_lines[0].len() <= 3_400,
-        "compact tools/list exceeded 3400 B: {} B (full={} B)",
+        compact_flag_lines[0].len() <= 4_500,
+        "compact tools/list exceeded 4500 B: {} B (full={} B)",
         compact_flag_lines[0].len(),
         full_lines[0].len()
     );

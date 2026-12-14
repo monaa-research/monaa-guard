@@ -70,6 +70,8 @@ fn has_sibling_differentiation(name: &str, desc: &str) -> bool {
         "monaa_evict_history",
         "monaa_recover_lines",
         "monaa_connect",
+        "monaa_compact_github_pr",
+        "monaa_compact_url_or_gist",
     ];
     let mentions_other = siblings.iter().any(|&s| s != name && desc.contains(s));
     let has_guidance = desc.contains("Use this")
@@ -295,10 +297,14 @@ fn score_tool_glama_tdqs(tool: &Value) -> ToolTdqsScore {
     } else {
         notes.push("missing annotations.title or boolean MCP annotations".to_string());
     }
-    if ro == Some(true) && des == Some(false) && idem == Some(true) && open == Some(false) {
+    let expected_open = matches!(
+        name.as_str(),
+        "monaa_compact_github_pr" | "monaa_compact_url_or_gist"
+    );
+    if ro == Some(true) && des == Some(false) && idem == Some(true) && open == Some(expected_open) {
         annotations_sync += 0.60;
     } else {
-        notes.push("annotation flags conflict with stateless read-only semantics".to_string());
+        notes.push("annotation flags conflict with tool side-effect/egress semantics".to_string());
     }
 
     let total =
@@ -399,7 +405,12 @@ fn rlvr_tdqs_gate_verifies_glama_de_redundant_schemas_and_output_contracts() -> 
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .ok_or("tools/list missing result.tools array")?;
-    assert_eq!(tools.len(), 9, "expected 9 MCP tools, got {}", tools.len());
+    assert_eq!(
+        tools.len(),
+        11,
+        "expected 11 MCP tools, got {}",
+        tools.len()
+    );
     assert_eq!(
         tools,
         &standalone_mcp_tools(),
@@ -410,7 +421,7 @@ fn rlvr_tdqs_gate_verifies_glama_de_redundant_schemas_and_output_contracts() -> 
     let avg = scores.iter().map(|s| s.total).sum::<f64>() / (scores.len() as f64);
 
     println!(
-        "\nGlama-Aligned RLVR TDQS Scorecard (9 tools, avg={:.2}/5.00, tools/list={} bytes):",
+        "\nGlama-Aligned RLVR TDQS Scorecard (11 tools, avg={:.2}/5.00, tools/list={} bytes):",
         avg,
         stdout_str.lines().nth(1).map_or(0, str::len)
     );

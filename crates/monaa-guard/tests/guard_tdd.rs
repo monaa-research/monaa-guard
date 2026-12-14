@@ -1421,14 +1421,14 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
     assert_eq!(lines[1]["id"], 2);
     assert!(lines[1]["result"].is_object());
 
-    // 3. tools/list (9 documented tools + inputSchema + readOnlyHint; never injects _monaa_hint)
+    // 3. tools/list (11 documented tools + inputSchema + annotations; never injects _monaa_hint)
     assert_eq!(lines[2]["id"], 3);
     assert!(lines[2]["result"].get("_monaa_hint").is_none());
     assert!(lines[2]["result"].pointer("/_meta/_monaa_hint").is_none());
     let tools = lines[2]["result"]["tools"]
         .as_array()
         .ok_or("tools/list missing array")?;
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 11);
     for expected_name in [
         "monaa_check_command_safety",
         "monaa_compact_payload",
@@ -1439,6 +1439,8 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
         "monaa_evict_history",
         "monaa_recover_lines",
         "monaa_connect",
+        "monaa_compact_github_pr",
+        "monaa_compact_url_or_gist",
     ] {
         let tool = tools
             .iter()
@@ -1473,7 +1475,11 @@ async fn t13_standalone_mcp_server_handshake_and_tools_call() -> DynResult<()> {
         assert_eq!(tool["annotations"]["readOnlyHint"], true);
         assert_eq!(tool["annotations"]["destructiveHint"], false);
         assert_eq!(tool["annotations"]["idempotentHint"], true);
-        assert_eq!(tool["annotations"]["openWorldHint"], false);
+        let expected_open = matches!(
+            expected_name,
+            "monaa_compact_github_pr" | "monaa_compact_url_or_gist"
+        );
+        assert_eq!(tool["annotations"]["openWorldHint"], expected_open);
     }
 
     // 4. dangerous command check -> BLOCK (-32022)
@@ -2369,8 +2375,8 @@ async fn t18_proxy_zero_schema_tax_rug_pull_32021_and_compact_schema_cli() -> Dy
     let compact_bytes = compact_flag_lines[0].len();
     assert!(full_bytes >= 22_000, "unexpected full size {full_bytes}");
     assert!(
-        compact_bytes <= 3_400,
-        "compact CLI tools/list exceeded 3400 B: {compact_bytes}"
+        compact_bytes <= 4_500,
+        "compact CLI tools/list exceeded 4500 B: {compact_bytes}"
     );
     assert_eq!(
         compact_flag_lines[1], full_lines[1],

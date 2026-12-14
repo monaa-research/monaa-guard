@@ -653,7 +653,7 @@ async fn handle_post_mcp(
     if method == "server/discover" {
         return send_json(s, "200 OK", origin, &mcp_hdrs, &json!({ "jsonrpc": "2.0", "id": id, "result": { "resultType": "complete", "supportedVersions": VERSIONS, "protocolVersions": VERSIONS, "capabilities": { "tools": { "listChanged": false } }, "_meta": meta_obj(), "serverInfo": { "name": "monaa-guard", "version": env!("CARGO_PKG_VERSION") } } })).await;
     }
-    if let Some(mut resp) = wg.handle_request(&req) {
+    if let Some(mut resp) = wg.handle_request_async(&req).await {
         if matches!(method.as_str(), "tools/list" | "tools/call") {
             if let Some(res) = resp.get_mut("result").and_then(Value::as_object_mut) {
                 res.entry("resultType").or_insert_with(|| json!("complete"));

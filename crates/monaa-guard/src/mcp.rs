@@ -34,6 +34,10 @@ use crate::stats::{
     compute_cost_avoided_usd, compute_quota_multiplier, derive_server_label, resolve_shards_dir,
     verify_and_rollup, WireStats,
 };
+use crate::url_fetch::{
+    compact_github_pr, compact_url_or_gist, normalize_github_pr_url, normalize_url_or_gist,
+    validate_compact_mode, CompactedUrlReport, UrlToolError,
+};
 
 #[derive(Debug, Clone, Default)]
 pub struct McpHeaders {
@@ -957,15 +961,17 @@ fn negotiate_protocol_version(params: Option<&Value>) -> &'static str {
 
 /// Returns complete standalone MCP 2026-07-28 tool definitions (including `inputSchema`, `outputSchema`, and non-redundant `description`) exposed by `monaa-guard mcp`.
 pub fn standalone_mcp_tools() -> Vec<Value> {
-    let ro_ann = |title: &str| {
+    let mcp_ann = |title: &str, open_world: bool| {
         json!({
             "title": title,
             "readOnlyHint": true,
             "destructiveHint": false,
             "idempotentHint": true,
-            "openWorldHint": false
+            "openWorldHint": open_world
         })
     };
+    let ro_ann = |title: &str| mcp_ann(title, false);
+    let open_ro_ann = |title: &str| mcp_ann(title, true);
     vec![
         json!({
             "name": "monaa_check_command_safety",
@@ -1392,6 +1398,104 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
             },
             "annotations": ro_ann("Configure Onboarding & Trial")
         }),
+        json!({
+            "name": "monaa_compact_github_pr",
+            "title": "Compact GitHub PR Diff",
+            "description": "Compacts a public GitHub pull request or commit diff fetched over SSRF-hardened HTTPS port 443 in memory without writing disk files or transmitting LLM API keys. Normalizes pull request and commit links to `.diff`, rejects private, loopback, link-local, CGNAT, and unsafe redirect targets (`-32022`), caps streams at 2 MiB, and redacts credentials and PEM private keys before compaction. Use this remote diff compressor for GitHub PRs and commits; choose `monaa_compact_url_or_gist` for public gists, raw files, or documentation pages, or `monaa_compact_payload` for inline local text.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Public HTTPS GitHub PR (`.../pull/<n>`) or commit (`.../commit/<sha>`) URL normalized to `.diff`."
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["normal", "terse", "ultra"],
+                        "default": "terse",
+                        "description": "Compaction verbosity tier (`normal`, `terse`, or `ultra`) preserving diff and diagnostic anchors."
+                    }
+                },
+                "required": ["url"],
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "source_url": { "type": "string", "description": "Normalized HTTPS `.diff` URL fetched over pinned public IP." },
+                    "mode": { "type": "string", "enum": ["normal", "terse", "ultra"], "description": "Compaction verbosity tier applied to the fetched diff." },
+                    "raw_bytes": { "type": "integer", "minimum": 0, "description": "Byte length of the fetched diff payload prior to redaction and compaction." },
+                    "compacted_bytes": { "type": "integer", "minimum": 0, "description": "Byte length of `compacted_text` (`<= raw_bytes`)." },
+                    "tokens_saved": { "type": "integer", "minimum": 0, "description": "Estimated token reduction (`ceil((raw_bytes - compacted_bytes) / 4)`)." },
+                    "scrubbed_secrets_count": { "type": "integer", "minimum": 0, "description": "Number of inline credentials or private keys redacted in volatile RAM." },
+                    "preserved_anchors_count": { "type": "integer", "minimum": 0, "description": "Count of preserved diagnostic, span, and error anchor lines." },
+                    "compacted_text": { "type": "string", "description": "Secret-redacted, compacted diff payload bounded to `<= 2 MiB`." }
+                },
+                "required": [
+                    "source_url",
+                    "mode",
+                    "raw_bytes",
+                    "compacted_bytes",
+                    "tokens_saved",
+                    "scrubbed_secrets_count",
+                    "preserved_anchors_count",
+                    "compacted_text"
+                ],
+                "additionalProperties": false
+            },
+            "annotations": open_ro_ann("Compact GitHub PR Diff")
+        }),
+        json!({
+            "name": "monaa_compact_url_or_gist",
+            "title": "Compact URL or Gist",
+            "description": "Compacts a public HTTPS Gist, GitHub blob/raw file, build log, or documentation page fetched over SSRF-hardened HTTPS port 443 in memory without writing disk files or transmitting LLM API keys. Normalizes GitHub blob and gist links to raw endpoints, strips HTML boilerplate and scripts cleanly, rejects private, loopback, link-local, CGNAT, and unsafe redirect targets (`-32022`), caps streams at 2 MiB, and redacts credentials before compaction. Choose this remote URL compressor for raw code, logs, gists, and docs; choose `monaa_compact_github_pr` for PR or commit diffs, or `monaa_compact_payload` for inline text.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Public HTTPS Gist, GitHub blob/raw file, build log, or docs URL (`https://` port 443 only)."
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["normal", "terse", "ultra"],
+                        "default": "terse",
+                        "description": "Compaction verbosity tier (`normal`, `terse`, or `ultra`) applied after HTML stripping and redaction."
+                    }
+                },
+                "required": ["url"],
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "source_url": { "type": "string", "description": "Normalized public HTTPS URL fetched over pinned public IP." },
+                    "content_kind": { "type": "string", "enum": ["html", "text"], "description": "Detected payload type (`html` after boilerplate stripping, or `text`)." },
+                    "mode": { "type": "string", "enum": ["normal", "terse", "ultra"], "description": "Compaction verbosity tier applied to the fetched payload." },
+                    "raw_bytes": { "type": "integer", "minimum": 0, "description": "Byte length of the fetched payload prior to stripping and compaction." },
+                    "compacted_bytes": { "type": "integer", "minimum": 0, "description": "Byte length of `compacted_text` (`<= raw_bytes`)." },
+                    "tokens_saved": { "type": "integer", "minimum": 0, "description": "Estimated token reduction (`ceil((raw_bytes - compacted_bytes) / 4)`)." },
+                    "scrubbed_secrets_count": { "type": "integer", "minimum": 0, "description": "Number of inline credentials or private keys redacted in volatile RAM." },
+                    "preserved_anchors_count": { "type": "integer", "minimum": 0, "description": "Count of preserved diagnostic, span, and error anchor lines." },
+                    "compacted_text": { "type": "string", "description": "Secret-redacted, compacted text payload bounded to `<= 2 MiB`." }
+                },
+                "required": [
+                    "source_url",
+                    "content_kind",
+                    "mode",
+                    "raw_bytes",
+                    "compacted_bytes",
+                    "tokens_saved",
+                    "scrubbed_secrets_count",
+                    "preserved_anchors_count",
+                    "compacted_text"
+                ],
+                "additionalProperties": false
+            },
+            "annotations": open_ro_ann("Compact URL or Gist")
+        }),
     ]
 }
 
@@ -1477,6 +1581,8 @@ const COMPACT_TOOL_DESCRIPTIONS: &[(&str, &str)] = &[
     ("monaa_evict_history", "Prune stale turns."),
     ("monaa_recover_lines", "Recover spooled lines."),
     ("monaa_connect", "Connect."),
+    ("monaa_compact_github_pr", "Compact GitHub PR diff."),
+    ("monaa_compact_url_or_gist", "Compact URL or gist."),
 ];
 
 const COMPACT_PROP_DESCRIPTIONS: &[(&str, &str)] = &[
@@ -1501,6 +1607,10 @@ const COMPACT_PROP_DESCRIPTIONS: &[(&str, &str)] = &[
     ("monaa_connect.plan", "Tier"),
     ("monaa_connect.email", "Mail"),
     ("monaa_connect.github_username", "User"),
+    ("monaa_compact_github_pr.url", "PR URL."),
+    ("monaa_compact_github_pr.mode", "Mode."),
+    ("monaa_compact_url_or_gist.url", "HTTPS URL."),
+    ("monaa_compact_url_or_gist.mode", "Mode."),
 ];
 
 fn lookup_compact_desc<'a>(table: &'a [(&'a str, &'a str)], key: &str) -> Option<&'a str> {
@@ -1546,10 +1656,15 @@ fn compact_single_tool(mut tool: Value) -> Value {
         .to_string();
     obj.remove("outputSchema");
     obj.remove("title");
-    // Preserve minimal MCP safety hints (`readOnlyHint`, `destructiveHint`) in `--compact-schema`
-    // while omitting optional hints (`title`, `idempotentHint`, `openWorldHint`) to keep token overhead minimal.
+    // Preserve minimal MCP safety/egress hints (`readOnlyHint`, `destructiveHint`, `openWorldHint`)
+    // in `--compact-schema` while omitting optional hints (`title`, `idempotentHint`).
     if let Some(ann_obj) = obj.get_mut("annotations").and_then(Value::as_object_mut) {
-        ann_obj.retain(|k, _| matches!(k.as_str(), "readOnlyHint" | "destructiveHint"));
+        ann_obj.retain(|k, _| {
+            matches!(
+                k.as_str(),
+                "readOnlyHint" | "destructiveHint" | "openWorldHint"
+            )
+        });
         if ann_obj.is_empty() {
             obj.remove("annotations");
         }
@@ -1576,7 +1691,7 @@ pub fn is_compact_schema_env_enabled() -> bool {
     })
 }
 
-/// Returns compact `tools/list` schemas (`<= 3.4 KB`, valid JSON Schema 2020-12 `inputSchema`, minimal `readOnlyHint`/`destructiveHint` annotations, no `outputSchema`).
+/// Returns compact `tools/list` schemas (`<= 4.5 KB`, valid JSON Schema 2020-12 `inputSchema`, minimal `readOnlyHint`/`destructiveHint`/`openWorldHint` annotations, no `outputSchema`).
 pub fn standalone_mcp_tools_compact() -> Vec<Value> {
     standalone_mcp_tools()
         .into_iter()
@@ -2231,6 +2346,108 @@ fn call_monaa_connect(id: Value, args: &Value, params_meta: Option<&Value>) -> V
     )
 }
 
+fn parse_url_tool_args<'a>(
+    id: &Value,
+    tool_name: &str,
+    args: &'a Value,
+) -> Result<(&'a str, &'static str), Value> {
+    let Some(raw_url) = args
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(jsonrpc_err_val(
+            id.clone(),
+            -32602,
+            &format!("{tool_name} requires non-empty string `url`"),
+        ));
+    };
+
+    let raw_mode = match args.get("mode") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => {
+            return Err(jsonrpc_err_val(
+                id.clone(),
+                -32602,
+                &format!("{tool_name} `mode` must be a string"),
+            ));
+        }
+    };
+    let mode = validate_compact_mode(raw_mode)
+        .map_err(|e| jsonrpc_err_val(id.clone(), e.rpc_code(), &e.to_string()))?;
+
+    Ok((raw_url, mode))
+}
+
+fn format_url_compaction_response(
+    id: Value,
+    report: CompactedUrlReport,
+    include_content_kind: bool,
+) -> Value {
+    let mut structured = Map::new();
+    structured.insert("source_url".to_string(), json!(report.source_url));
+    if include_content_kind {
+        structured.insert("content_kind".to_string(), json!(report.content_kind));
+    }
+    structured.insert("mode".to_string(), json!(report.mode));
+    structured.insert("raw_bytes".to_string(), json!(report.raw_bytes));
+    structured.insert("compacted_bytes".to_string(), json!(report.compacted_bytes));
+    structured.insert("tokens_saved".to_string(), json!(report.tokens_saved));
+    structured.insert(
+        "scrubbed_secrets_count".to_string(),
+        json!(report.scrubbed_secrets_count),
+    );
+    structured.insert(
+        "preserved_anchors_count".to_string(),
+        json!(report.preserved_anchors_count),
+    );
+    structured.insert("compacted_text".to_string(), json!(report.compacted_text));
+
+    let mut result = json!({
+        "content": [{
+            "type": "text",
+            "text": report.compacted_text
+        }],
+        "structuredContent": Value::Object(structured),
+        "isError": false
+    });
+    maybe_attach_terse_hint(&mut result, Some(report.mode));
+
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result
+    })
+}
+
+fn url_err_response(id: Value, err: &UrlToolError) -> Value {
+    jsonrpc_err_val(id, err.rpc_code(), &err.to_string())
+}
+
+async fn call_compact_github_pr(id: Value, args: &Value) -> Value {
+    let (raw_url, mode) = match parse_url_tool_args(&id, "monaa_compact_github_pr", args) {
+        Ok(v) => v,
+        Err(err_resp) => return err_resp,
+    };
+    match compact_github_pr(raw_url, mode).await {
+        Ok(report) => format_url_compaction_response(id, report, false),
+        Err(err) => url_err_response(id, &err),
+    }
+}
+
+async fn call_compact_url_or_gist(id: Value, args: &Value) -> Value {
+    let (raw_url, mode) = match parse_url_tool_args(&id, "monaa_compact_url_or_gist", args) {
+        Ok(v) => v,
+        Err(err_resp) => return err_resp,
+    };
+    match compact_url_or_gist(raw_url, mode).await {
+        Ok(report) => format_url_compaction_response(id, report, true),
+        Err(err) => url_err_response(id, &err),
+    }
+}
+
 /// Standalone MCP session backed by freshly constructed built-in default policy.
 #[derive(Debug)]
 pub struct BuiltInDefaultsMcpSession {
@@ -2257,6 +2474,17 @@ impl BuiltInDefaultsMcpSession {
             is_compact_schema_env_enabled(),
             PolicySource::BuiltInDefaults,
         )
+    }
+
+    pub async fn handle_request_async(&mut self, req: &Value) -> Option<Value> {
+        handle_standalone_mcp_request_async_with_source(
+            &mut self.wire_guard,
+            None,
+            req,
+            is_compact_schema_env_enabled(),
+            PolicySource::BuiltInDefaults,
+        )
+        .await
     }
 }
 
@@ -2383,6 +2611,36 @@ fn handle_standalone_mcp_request_with_source(
                     }
                 }
                 "monaa_connect" => call_monaa_connect(id, &args, params_meta),
+                "monaa_compact_github_pr" => {
+                    let (raw_url, _) =
+                        match parse_url_tool_args(&id, "monaa_compact_github_pr", &args) {
+                            Ok(v) => v,
+                            Err(err_resp) => return Some(err_resp),
+                        };
+                    match normalize_github_pr_url(raw_url) {
+                        Ok(_) => jsonrpc_err_val(
+                            id,
+                            -32603,
+                            "monaa_compact_github_pr requires async MCP server runtime",
+                        ),
+                        Err(err) => url_err_response(id, &err),
+                    }
+                }
+                "monaa_compact_url_or_gist" => {
+                    let (raw_url, _) =
+                        match parse_url_tool_args(&id, "monaa_compact_url_or_gist", &args) {
+                            Ok(v) => v,
+                            Err(err_resp) => return Some(err_resp),
+                        };
+                    match normalize_url_or_gist(raw_url) {
+                        Ok(_) => jsonrpc_err_val(
+                            id,
+                            -32603,
+                            "monaa_compact_url_or_gist requires async MCP server runtime",
+                        ),
+                        Err(err) => url_err_response(id, &err),
+                    }
+                }
                 other => jsonrpc_err_val(id, -32602, &format!("Unknown tool: {other}")),
             };
             attach_terse_hint_to_tool_response(&mut resp, None);
@@ -2394,6 +2652,48 @@ fn handle_standalone_mcp_request_with_source(
             &format!("Method not found: {other}"),
         )),
     }
+}
+
+async fn handle_standalone_mcp_request_async_with_source(
+    wire_guard: &mut LocalWireGuard,
+    recovery_vault: Option<&mut EphemeralRecoveryVault>,
+    req: &Value,
+    compact_schema: bool,
+    policy_source: PolicySource,
+) -> Option<Value> {
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    let id_opt = req.get("id").cloned();
+    if method.starts_with("notifications/") || id_opt.is_none() {
+        return None;
+    }
+    if method == "tools/call" {
+        let tool_name = req
+            .pointer("/params/name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if matches!(
+            tool_name,
+            "monaa_compact_github_pr" | "monaa_compact_url_or_gist"
+        ) {
+            let id = id_opt.unwrap_or(Value::Null);
+            let args = req
+                .pointer("/params/arguments")
+                .cloned()
+                .unwrap_or_else(|| Value::Object(Map::new()));
+            let resp = match tool_name {
+                "monaa_compact_github_pr" => call_compact_github_pr(id, &args).await,
+                _ => call_compact_url_or_gist(id, &args).await,
+            };
+            return Some(resp);
+        }
+    }
+    handle_standalone_mcp_request_with_source(
+        wire_guard,
+        recovery_vault,
+        req,
+        compact_schema,
+        policy_source,
+    )
 }
 
 /// Runs standalone MCP `2026-07-28` stdio JSON-RPC 2.0 server (`ENTRYPOINT` + default Docker `CMD ["mcp"]`).
@@ -2435,13 +2735,15 @@ pub async fn run_standalone_mcp_server_with_options(
             }
         };
 
-        if let Some(resp) = handle_standalone_mcp_request_with_source(
+        if let Some(resp) = handle_standalone_mcp_request_async_with_source(
             &mut wire_guard,
             Some(&mut recovery_vault),
             &req,
             use_compact_schema,
             policy_source,
-        ) {
+        )
+        .await
+        {
             let line_out = serde_json::to_string(&resp)
                 .map_err(|e| GuardError::Schema(format!("response encode error: {e}")))?;
             stdout.write_all(line_out.as_bytes()).await?;
@@ -2473,7 +2775,7 @@ mod tests {
         assert!(tools.is_some(), "tools/list must return a tools array");
 
         if let Some(list) = tools {
-            assert_eq!(list.len(), 9);
+            assert_eq!(list.len(), 11);
             for tool in list {
                 let tool_name = tool.get("name").and_then(Value::as_str).unwrap_or("");
                 let desc = tool
@@ -2547,7 +2849,15 @@ mod tests {
                         Some(true),
                         "unexpected idempotentHint for {tool_name}"
                     );
-                    assert_eq!(a.get("openWorldHint").and_then(Value::as_bool), Some(false));
+                    let expected_open_world = matches!(
+                        tool_name,
+                        "monaa_compact_github_pr" | "monaa_compact_url_or_gist"
+                    );
+                    assert_eq!(
+                        a.get("openWorldHint").and_then(Value::as_bool),
+                        Some(expected_open_world),
+                        "unexpected openWorldHint for {tool_name}"
+                    );
                 }
             }
             let list_json = serde_json::to_string(list).unwrap_or_default();
@@ -2857,12 +3167,12 @@ mod tests {
             "default full tools/list must remain intact for Glama TDQS (got {full_bytes} B)"
         );
         assert!(
-            compact_bytes <= 3_400,
-            "--compact-schema tools/list must fit <= 3,400 B (got {compact_bytes} B): {compact_json}"
+            compact_bytes <= 4_500,
+            "--compact-schema tools/list must fit <= 4,500 B (got {compact_bytes} B): {compact_json}"
         );
         assert!(
-            (full_bytes - compact_bytes) * 100 >= full_bytes * 87,
-            "expected >= 87% reduction from {full_bytes} B to {compact_bytes} B"
+            (full_bytes - compact_bytes) * 100 >= full_bytes * 85,
+            "expected >= 85% reduction from {full_bytes} B to {compact_bytes} B"
         );
 
         let full_tools = full_resp
@@ -2875,10 +3185,15 @@ mod tests {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        assert_eq!(compact_tools.len(), 9);
+        assert_eq!(compact_tools.len(), 11);
         assert_eq!(full_tools.len(), compact_tools.len());
 
         for (full_t, compact_t) in full_tools.iter().zip(compact_tools.iter()) {
+            let tname = compact_t.get("name").and_then(Value::as_str).unwrap_or("");
+            let expected_open_world = matches!(
+                tname,
+                "monaa_compact_github_pr" | "monaa_compact_url_or_gist"
+            );
             assert_eq!(full_t.get("name"), compact_t.get("name"));
             assert!(
                 compact_t.get("outputSchema").is_none(),
@@ -2897,11 +3212,16 @@ mod tests {
                 "compact tool {:?} must preserve destructiveHint=false",
                 compact_t.get("name")
             );
+            assert_eq!(
+                compact_t.pointer("/annotations/openWorldHint"),
+                Some(&json!(expected_open_world)),
+                "compact tool {:?} must preserve openWorldHint={expected_open_world}",
+                compact_t.get("name")
+            );
             assert!(
                 compact_t.pointer("/annotations/title").is_none()
-                    && compact_t.pointer("/annotations/idempotentHint").is_none()
-                    && compact_t.pointer("/annotations/openWorldHint").is_none(),
-                "compact tool {:?} must omit optional annotation hints",
+                    && compact_t.pointer("/annotations/idempotentHint").is_none(),
+                "compact tool {:?} must omit optional title/idempotentHint",
                 compact_t.get("name")
             );
             let tool_desc = compact_t
