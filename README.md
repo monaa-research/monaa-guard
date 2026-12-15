@@ -5,7 +5,7 @@
 [![docs.rs](https://img.shields.io/docsrs/monaa-guard?style=flat-square)](https://docs.rs/docsrs)
 [![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.2.5%20%C2%B7%2011%20tools-141413?style=flat-square)](https://registry.modelcontextprotocol.io/?search=monaa-guard)
 [![BOTERNITY MCP Index](https://boternity.com/mcp-index/badge.svg?name=io.github.monaa-research%2Fmonaa-guard)](https://boternity.com/mcp-index/server?name=io.github.monaa-research%2Fmonaa-guard)
-[![MCP Marketplace](https://img.shields.io/badge/MCP%20Marketplace-9.6%2F10%20Low%20Risk-10B981?style=flat-square)](https://mcp-marketplace.io/server/io-github-monaa-research-monaa-guard)
+[![MCP Marketplace](https://img.shields.io/badge/MCP%20Marketplace-10.0%2F10%20Security-10B981?style=flat-square)](https://mcp-marketplace.io/server/io-github-monaa-research-monaa-guard)
 [![Glama MCP Server](https://glama.ai/mcp/servers/monaa-research/monaa-guard/badges/score.svg)](https://glama.ai/mcp/servers/monaa-research/monaa-guard)
 [![M8ven Verified](https://m8ven.ai/badge/mcp/monaa-research/monaa-guard?variant=verified)](https://m8ven.ai/mcp/monaa-research/monaa-guard?s=readme)
 [![Monaa Guard MCP on mcprush](https://mcprush.com/badge/monaa-guard-mcp/score.svg)](https://mcprush.com/to/monaa-guard-mcp?ref=badge)
