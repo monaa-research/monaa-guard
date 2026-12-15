@@ -2,7 +2,7 @@
 
 [![CI Passing](https://github.com/monaa-research/monaa-guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/monaa-research/monaa-guard/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/monaa-guard.svg?style=flat-square)](https://crates.io/crates/monaa-guard)
-[![docs.rs](https://img.shields.io/docsrs/monaa-guard?style=flat-square)](https://docs.rs/docsrs)
+[![docs.rs](https://img.shields.io/docsrs/monaa-guard?style=flat-square)](https://docs.rs/monaa-guard)
 [![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.2.5%20%C2%B7%2011%20tools-141413?style=flat-square)](https://registry.modelcontextprotocol.io/?search=monaa-guard)
 [![BOTERNITY MCP Index](https://boternity.com/mcp-index/badge.svg?name=io.github.monaa-research%2Fmonaa-guard)](https://boternity.com/mcp-index/server?name=io.github.monaa-research%2Fmonaa-guard)
 [![MCP Marketplace](https://img.shields.io/badge/MCP%20Marketplace-10.0%2F10%20Security-10B981?style=flat-square)](https://mcp-marketplace.io/server/io-github-monaa-research-monaa-guard)
@@ -139,6 +139,7 @@ Or claim your pass visually at **[monaa.tech/guard](https://monaa.tech/guard)**!
 <a id="free-local-vs-cloud"></a>
 ## Connect Any IDE or Terminal Agent
 
+- **Try Live in Browser (`0` Install, `0` Keys):** [https://monaa.tech/workbench/](https://monaa.tech/workbench/)
 - **Hosted Streamable HTTP MCP (`0` install):** `https://monaa.dev/mcp` (`11` tools; `60 req/min` Free IP · `300 req/min*` Pro hosted URL burst lane) · `https://monaa.tech/mcp` · `https://mcp.monaa.dev/mcp`
   - *\*`300 req/min` hosted URL fetch burst applies to verified `Trial7dPro` / `Pro` Ed25519 certificates via `Authorization: Bearer` or `?key=`; Free local CLI (`11` tools, telemetry strictly default-OFF via `monaa-guard telemetry`) and local wire checks remain unlimited offline.*
 - **Claude Code:**
