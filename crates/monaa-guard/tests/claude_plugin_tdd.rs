@@ -97,9 +97,15 @@ fn claude_plugin_manifests_skills_and_unscoped_npm_workspace_conform_to_schema()
         assert!(skill_md.contains(expected_cmd));
     }
 
-    // 5. Unscoped zero-postinstall npm workspace
+    // 5. Zero-postinstall npm workspace (unscoped root + Unix binaries, user-scoped Windows package)
     let wrapper_pkg = read_json(&root.join("npm/monaa-guard/package.json"))?;
     assert_eq!(wrapper_pkg["name"], "monaa-guard");
+    assert!(
+        !wrapper_pkg["name"]
+            .as_str()
+            .is_some_and(|n| n.starts_with('@')),
+        "root npm wrapper must remain unscoped (`monaa-guard`)"
+    );
     assert_eq!(wrapper_pkg["version"], expected_ver);
     assert_eq!(wrapper_pkg["type"], "module");
     assert_eq!(wrapper_pkg["license"], "Apache-2.0");
@@ -110,30 +116,41 @@ fn claude_plugin_manifests_skills_and_unscoped_npm_workspace_conform_to_schema()
     );
 
     let platforms = [
-        ("monaa-guard-darwin-arm64", "darwin", "arm64"),
-        ("monaa-guard-darwin-x64", "darwin", "x64"),
-        ("monaa-guard-linux-x64-musl", "linux", "x64"),
-        ("monaa-guard-linux-arm64-gnu", "linux", "arm64"),
-        ("monaa-guard-win32-x64", "win32", "x64"),
+        ("monaa-guard-darwin-arm64", "darwin", "arm64", false),
+        ("monaa-guard-darwin-x64", "darwin", "x64", false),
+        ("monaa-guard-linux-x64-musl", "linux", "x64", false),
+        ("monaa-guard-linux-arm64-gnu", "linux", "arm64", false),
+        ("@monaaresearch/guard-windows-x64", "win32", "x64", true),
     ];
     let opt_deps = wrapper_pkg["optionalDependencies"]
         .as_object()
         .ok_or("npm wrapper missing optionalDependencies")?;
     assert_eq!(opt_deps.len(), platforms.len());
 
-    for (pkg_name, expected_os, expected_cpu) in platforms {
-        assert!(
-            !pkg_name.starts_with('@'),
-            "npm package must be unscoped: {pkg_name}"
-        );
+    for (pkg_name, expected_os, expected_cpu, expect_scoped) in platforms {
+        if expect_scoped {
+            assert!(
+                pkg_name.starts_with("@monaaresearch/"),
+                "Windows npm package must use @monaaresearch scope: {pkg_name}"
+            );
+        } else {
+            assert!(
+                !pkg_name.starts_with('@'),
+                "Unix npm package must be unscoped: {pkg_name}"
+            );
+        }
         assert_eq!(
             opt_deps.get(pkg_name).and_then(Value::as_str),
             Some(expected_ver)
         );
-        let plat_pkg = read_json(&root.join(format!("npm/platforms/{pkg_name}/package.json")))?;
+        let dir_name = pkg_name.rsplit('/').next().unwrap_or(pkg_name);
+        let plat_pkg = read_json(&root.join(format!("npm/platforms/{dir_name}/package.json")))?;
         assert_eq!(plat_pkg["name"], pkg_name);
         assert_eq!(plat_pkg["version"], expected_ver);
         assert_eq!(plat_pkg["preferUnplugged"], true);
+        if expect_scoped {
+            assert_eq!(plat_pkg["publishConfig"]["access"], "public");
+        }
         assert!(
             plat_pkg.get("scripts").is_none(),
             "{pkg_name} must have zero scripts/postinstall"
@@ -152,6 +169,8 @@ fn claude_plugin_manifests_skills_and_unscoped_npm_workspace_conform_to_schema()
     assert!(bin_js.starts_with("#!/usr/bin/env node\n"));
     assert!(bin_js.contains("createRequire(import.meta.url)"));
     assert!(bin_js.contains(".resolve("));
+    assert!(bin_js.contains("@monaaresearch/guard-windows-x64"));
+    assert!(bin_js.contains("bin/monaa-guard.exe"));
     assert!(bin_js.contains("spawnSync("));
     assert!(bin_js.contains("cargo install monaa-guard"));
     assert!(bin_js.contains("https://monaa.dev/mcp"));

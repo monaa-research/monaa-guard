@@ -7,7 +7,7 @@ const TARGETS = {
   'darwin-x64': ['monaa-guard-darwin-x64', 'bin/monaa-guard'],
   'linux-x64': ['monaa-guard-linux-x64-musl', 'bin/monaa-guard'],
   'linux-arm64': ['monaa-guard-linux-arm64-gnu', 'bin/monaa-guard'],
-  'win32-x64': ['monaa-guard-win32-x64', 'bin/monaa-guard.exe'],
+  'win32-x64': ['@monaaresearch/guard-windows-x64', 'bin/monaa-guard.exe'],
 };
 
 const targetKey = `${process.platform}-${process.arch}`;

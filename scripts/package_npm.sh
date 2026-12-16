@@ -12,9 +12,9 @@ RUN_PACK=0
 usage() {
   cat <<'EOF' >&2
 Usage: scripts/package_npm.sh [--dist-dir DIR | --local-bin FILE] [--out-dir DIR] [--pack]
-Stages unscoped npm packages (monaa-guard + 5 platform packages) from GitHub release artifacts
-or a local host binary, verifies zero-postinstall invariants and version parity, and optionally
-runs `npm pack` into <out-dir>/tarballs.
+Stages npm packages (unscoped monaa-guard + 4 Unix packages + @monaaresearch/guard-windows-x64)
+from GitHub release artifacts or a local host binary, verifies zero-postinstall invariants
+and version parity, and optionally runs `npm pack` into <out-dir>/tarballs.
 EOF
   exit 2
 }
@@ -64,8 +64,11 @@ PLATFORMS = [
     ("monaa-guard-darwin-x64", "x86_64-apple-darwin", "tar.gz", "monaa-guard"),
     ("monaa-guard-linux-x64-musl", "x86_64-unknown-linux-musl", "tar.gz", "monaa-guard"),
     ("monaa-guard-linux-arm64-gnu", "aarch64-unknown-linux-musl", "tar.gz", "monaa-guard"),
-    ("monaa-guard-win32-x64", "x86_64-pc-windows-gnu", "zip", "monaa-guard.exe"),
+    ("@monaaresearch/guard-windows-x64", "x86_64-pc-windows-gnu", "zip", "monaa-guard.exe"),
 ]
+
+def pkg_dir_name(pkg_name: str) -> str:
+    return pkg_name.split("/")[-1]
 
 # 1. Validate all 6 npm manifests (version parity, zero postinstall/install scripts, pinned optionalDeps)
 wrapper_pkg_path = root / "npm" / "monaa-guard" / "package.json"
@@ -81,7 +84,7 @@ expected_opt = {p[0]: cargo_ver for p in PLATFORMS}
 assert opt_deps == expected_opt, f"optionalDependencies mismatch: {opt_deps} != {expected_opt}"
 
 for pkg_name, _, _, _ in PLATFORMS:
-    p_path = root / "npm" / "platforms" / pkg_name / "package.json"
+    p_path = root / "npm" / "platforms" / pkg_dir_name(pkg_name) / "package.json"
     pm = json.loads(p_path.read_text(encoding="utf-8"))
     assert pm.get("name") == pkg_name
     assert pm.get("version") == cargo_ver, f"{pkg_name} version {pm.get('version')} != {cargo_ver}"
@@ -89,6 +92,10 @@ for pkg_name, _, _, _ in PLATFORMS:
     assert not pm.get("scripts"), f"{pkg_name} must have zero scripts/postinstall"
     assert isinstance(pm.get("os"), list) and pm["os"], f"{pkg_name} missing os pin"
     assert isinstance(pm.get("cpu"), list) and pm["cpu"], f"{pkg_name} missing cpu pin"
+    if pkg_name.startswith("@"):
+        assert pm.get("publishConfig") == {"access": "public"}, (
+            f"{pkg_name} must pin publishConfig.access=public"
+        )
 
 # 2. Prepare staging layout
 packages_out = out_dir / "packages"
@@ -116,7 +123,7 @@ def host_pkg_name() -> str:
     if sys_name == "linux" and mach in ("arm64", "aarch64"):
         return "monaa-guard-linux-arm64-gnu"
     if sys_name == "windows" and mach in ("x86_64", "amd64"):
-        return "monaa-guard-win32-x64"
+        return "@monaaresearch/guard-windows-x64"
     raise SystemExit(f"Unsupported local host {sys_name}-{mach}")
 
 staged_platforms = []
@@ -126,8 +133,8 @@ if dist_dir is not None:
         archive = dist_dir / f"monaa-guard-{tag}-{target}.{ext}"
         if not archive.is_file():
             raise SystemExit(f"Missing release archive: {archive}")
-        p_stage = packages_out / pkg_name
-        shutil.copytree(root / "npm" / "platforms" / pkg_name, p_stage)
+        p_stage = packages_out / pkg_dir_name(pkg_name)
+        shutil.copytree(root / "npm" / "platforms" / pkg_dir_name(pkg_name), p_stage)
         bin_dir = p_stage / "bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
         dest_bin = bin_dir / bin_name
@@ -160,9 +167,9 @@ elif local_bin is not None:
     if not local_bin.is_file():
         raise SystemExit(f"Missing local binary: {local_bin}")
     pkg_name = host_pkg_name()
-    bin_name = "monaa-guard.exe" if pkg_name.endswith("win32-x64") else "monaa-guard"
-    p_stage = packages_out / pkg_name
-    shutil.copytree(root / "npm" / "platforms" / pkg_name, p_stage)
+    bin_name = "monaa-guard.exe" if pkg_name.endswith("windows-x64") else "monaa-guard"
+    p_stage = packages_out / pkg_dir_name(pkg_name)
+    shutil.copytree(root / "npm" / "platforms" / pkg_dir_name(pkg_name), p_stage)
     bin_dir = p_stage / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     dest_bin = bin_dir / bin_name
@@ -174,8 +181,8 @@ elif local_bin is not None:
     staged_platforms.append(p_stage)
 else:
     for pkg_name, _, _, _ in PLATFORMS:
-        p_stage = packages_out / pkg_name
-        shutil.copytree(root / "npm" / "platforms" / pkg_name, p_stage)
+        p_stage = packages_out / pkg_dir_name(pkg_name)
+        shutil.copytree(root / "npm" / "platforms" / pkg_dir_name(pkg_name), p_stage)
         shutil.copy2(root / "LICENSE", p_stage / "LICENSE")
         shutil.copy2(root / "README.md", p_stage / "README.md")
         staged_platforms.append(p_stage)
