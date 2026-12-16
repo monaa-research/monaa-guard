@@ -1,0 +1,24 @@
+{
+  "name": "monaa-guard-linux-arm64-gnu",
+  "version": "0.2.6",
+  "description": "Prebuilt Linux arm64 binary for monaa-guard (Pure-Rust MCP firewall & local token compactor).",
+  "license": "Apache-2.0",
+  "author": "monaaresearch <contact@monaa.tech>",
+  "homepage": "https://monaa.tech/guard",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/monaa-research/monaa-guard.git"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "preferUnplugged": true,
+  "files": [
+    "bin/",
+    "LICENSE",
+    "README.md"
+  ]
+}

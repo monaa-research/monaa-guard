@@ -1688,9 +1688,22 @@ fn http_mg01d_non_loopback_gate_allowed_host_and_bearer_auth() -> DynResult<()> 
         r_bad_host.status_line
     );
 
-    // Missing Bearer on /health and /mcp -> 401 + WWW-Authenticate: Bearer
-    for req in [
+    // GET /health and HEAD /health are exempt from Bearer auth for load-balancer uptime probes
+    for health_req in [
         format!("GET /health HTTP/1.1\r\nHost: {allowed_host}\r\nConnection: close\r\n\r\n"),
+        format!("HEAD /health HTTP/1.1\r\nHost: {allowed_host}\r\nConnection: close\r\n\r\n"),
+    ] {
+        let r_health = send_raw_bytes(loopback_connect, health_req.as_bytes())?;
+        assert!(
+            reply_has_status(&r_health, "200"),
+            "unauthenticated /health probe must return 200 OK, got {}",
+            r_health.status_line
+        );
+    }
+
+    // Missing Bearer on /mcp and non-exempt routes -> 401 + WWW-Authenticate: Bearer
+    for req in [
+        format!("GET /unknown HTTP/1.1\r\nHost: {allowed_host}\r\nConnection: close\r\n\r\n"),
         format!(
             "POST /mcp HTTP/1.1\r\nHost: {allowed_host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{HTTP_PING_JSON}",
             HTTP_PING_JSON.len()
@@ -1709,12 +1722,13 @@ fn http_mg01d_non_loopback_gate_allowed_host_and_bearer_auth() -> DynResult<()> 
         );
     }
 
-    // Wrong Bearer -> 401
+    // Wrong Bearer on /mcp -> 401
     let wrong_tok = ["16e1", "tok", "wrong000"].join("_");
     let r_wrong = send_raw_bytes(
         loopback_connect,
         format!(
-            "GET /health HTTP/1.1\r\nHost: {allowed_host}\r\nAuthorization: Bearer {wrong_tok}\r\nConnection: close\r\n\r\n"
+            "POST /mcp HTTP/1.1\r\nHost: {allowed_host}\r\nAuthorization: Bearer {wrong_tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{HTTP_PING_JSON}",
+            HTTP_PING_JSON.len()
         )
         .as_bytes(),
     )?;
@@ -1728,7 +1742,8 @@ fn http_mg01d_non_loopback_gate_allowed_host_and_bearer_auth() -> DynResult<()> 
     let r_ok = send_raw_bytes(
         loopback_connect,
         format!(
-            "GET /health HTTP/1.1\r\nHost: {allowed_host}\r\nAuthorization: Bearer {tok_val}\r\nConnection: close\r\n\r\n"
+            "POST /mcp HTTP/1.1\r\nHost: {allowed_host}\r\nAuthorization: Bearer {tok_val}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{HTTP_PING_JSON}",
+            HTTP_PING_JSON.len()
         )
         .as_bytes(),
     )?;

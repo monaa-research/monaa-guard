@@ -1,0 +1,41 @@
+{
+  "name": "monaa-guard",
+  "version": "0.2.6",
+  "description": "Pure-Rust MCP 2026-07-28 wire firewall, local token compactor, and BYOK shim (zero-postinstall binary launcher).",
+  "type": "module",
+  "license": "Apache-2.0",
+  "author": "monaaresearch <contact@monaa.tech>",
+  "homepage": "https://monaa.tech/guard",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/monaa-research/monaa-guard.git"
+  },
+  "bugs": {
+    "url": "https://github.com/monaa-research/monaa-guard/issues"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "monaa-guard": "./bin/monaa-guard.js"
+  },
+  "files": [
+    "bin/",
+    "LICENSE",
+    "README.md"
+  ],
+  "keywords": [
+    "mcp",
+    "ai-agents",
+    "firewall",
+    "claude-code",
+    "token-compactor"
+  ],
+  "optionalDependencies": {
+    "monaa-guard-darwin-arm64": "0.2.6",
+    "monaa-guard-darwin-x64": "0.2.6",
+    "monaa-guard-linux-x64-musl": "0.2.6",
+    "monaa-guard-linux-arm64-gnu": "0.2.6",
+    "monaa-guard-win32-x64": "0.2.6"
+  }
+}

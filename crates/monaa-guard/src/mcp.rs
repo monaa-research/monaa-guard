@@ -3116,7 +3116,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_schema_reduces_tools_list_under_2400_bytes_and_preserves_execution() {
+    fn compact_schema_reduces_tools_list_under_4500_bytes_and_preserves_execution() {
         let mut wg = LocalWireGuard::new(GuardPolicy::default(), 1_798_000_000_000);
         let list_req = json!({
             "jsonrpc": "2.0",

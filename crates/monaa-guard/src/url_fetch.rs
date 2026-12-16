@@ -920,13 +920,24 @@ fn finalize_compacted_report(
     let (final_text, scrubbed_cnt_2) = scrub_secrets(&compacted);
     let total_scrubbed = scrubbed_cnt_1.saturating_add(scrubbed_cnt_2);
 
-    let raw_bytes = payload.raw_bytes;
-    let final_safe = if final_text.len() <= raw_bytes {
-        final_text
+    let (raw_scrubbed, raw_scrubbed_cnt) = scrub_secrets(&payload.text);
+    let raw_scrubbed_ceiling = if is_html && scrubbed_cnt_1 > raw_scrubbed_cnt {
+        scrubbed.len()
+    } else if is_html {
+        scrubbed.len().min(raw_scrubbed.len())
     } else {
-        let (fallback, _) = scrub_secrets(&payload.text);
-        fallback
+        raw_scrubbed.len()
     };
+
+    let raw_bytes = payload.raw_bytes;
+    let (final_safe, final_scrubbed_count) =
+        if scrubbed_cnt_2 > 0 || final_text.len() <= raw_scrubbed_ceiling {
+            (final_text, total_scrubbed)
+        } else if is_html {
+            (scrubbed, scrubbed_cnt_1)
+        } else {
+            (raw_scrubbed, raw_scrubbed_cnt)
+        };
 
     let compacted_bytes = final_safe.len();
     let saved_bytes = raw_bytes.saturating_sub(compacted_bytes);
@@ -939,7 +950,7 @@ fn finalize_compacted_report(
         raw_bytes,
         compacted_bytes,
         tokens_saved,
-        scrubbed_secrets_count: total_scrubbed,
+        scrubbed_secrets_count: final_scrubbed_count,
         preserved_anchors_count: usize::try_from(metrics.preserved_anchors_count).unwrap_or(0),
         compacted_text: final_safe,
     }
@@ -985,4 +996,125 @@ pub async fn compact_url_or_gist(
     raw_mode: &str,
 ) -> Result<CompactedUrlReport, UrlToolError> {
     compact_url_or_gist_with_fetcher(raw_url, raw_mode, &ReqwestHopFetcher).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recovery::REDACTED_MARKER;
+
+    #[test]
+    fn url_fetch_short_secret_non_inflation_upholds_raw_scrubbed_ceiling() {
+        // Case 1a: Plain text with short secrets + compactable blank lines and trailing spaces.
+        // Marker `[REDACTED_BY_MONAA_GUARD]` (25 B) exceeds `ab1` (3 B) and `short_sk` (9 B),
+        // so post-redaction text > raw_bytes while compaction still shrinks below raw_scrubbed.
+        let short_sk = concat!("sk-", "a1b2c3");
+        let short_gh = concat!("ghp_", "x9y8z7");
+        let pad_lines = "   keep line with trailing spaces   \n";
+        let raw_plain = format!("API_KEY=ab1\ntoken_b={short_sk}\n\n\n\n{pad_lines}");
+        let (raw_scrubbed, raw_scrub_cnt) = scrub_secrets(&raw_plain);
+        assert_eq!(raw_scrub_cnt, 2);
+        assert!(raw_scrubbed.len() > raw_plain.len());
+
+        let report_plain = finalize_compacted_report(
+            "https://docs.example.org/env.log".to_string(),
+            FetchedUrlPayload {
+                final_url: "https://docs.example.org/env.log".to_string(),
+                content_type: "text/plain".to_string(),
+                raw_bytes: raw_plain.len(),
+                text: raw_plain,
+            },
+            "terse",
+            true,
+        );
+        assert!(
+            report_plain.compacted_text.len() <= raw_scrubbed.len(),
+            "compacted len {} exceeded raw_scrubbed ceiling {}",
+            report_plain.compacted_text.len(),
+            raw_scrubbed.len()
+        );
+        assert!(
+            report_plain.compacted_text.len() < raw_scrubbed.len(),
+            "expected whitespace/blank-line compaction to shrink below raw_scrubbed ({} vs {})",
+            report_plain.compacted_text.len(),
+            raw_scrubbed.len()
+        );
+        assert!(!report_plain.compacted_text.contains("ab1"));
+        assert!(!report_plain.compacted_text.contains(short_sk));
+        assert_eq!(report_plain.tokens_saved, 0);
+
+        // Case 1b: Adjacent short secrets where echo-folding would not shrink -> strict raw_scrubbed ceiling
+        let raw_adj = format!("{short_sk}\n{short_gh}\n");
+        let (adj_scrubbed, _) = scrub_secrets(&raw_adj);
+        let report_adj = finalize_compacted_report(
+            "https://docs.example.org/adj.log".to_string(),
+            FetchedUrlPayload {
+                final_url: "https://docs.example.org/adj.log".to_string(),
+                content_type: "text/plain".to_string(),
+                raw_bytes: raw_adj.len(),
+                text: raw_adj,
+            },
+            "terse",
+            true,
+        );
+        assert!(report_adj.compacted_text.len() <= adj_scrubbed.len());
+        assert!(!report_adj.compacted_text.contains(short_sk));
+        assert!(!report_adj.compacted_text.contains(short_gh));
+
+        // Case 2: Minimal single short secret where no compaction applies -> exact raw_scrubbed parity
+        let raw_tiny = concat!("Bearer ", "ab-12");
+        let (tiny_scrubbed, _) = scrub_secrets(raw_tiny);
+        let report_tiny = finalize_compacted_report(
+            "https://docs.example.org/tiny.txt".to_string(),
+            FetchedUrlPayload {
+                final_url: "https://docs.example.org/tiny.txt".to_string(),
+                content_type: "text/plain".to_string(),
+                raw_bytes: raw_tiny.len(),
+                text: raw_tiny.to_string(),
+            },
+            "ultra",
+            true,
+        );
+        assert!(report_tiny.compacted_text.len() <= tiny_scrubbed.len());
+        assert_eq!(report_tiny.compacted_text, REDACTED_MARKER);
+        assert!(!report_tiny.compacted_text.contains("ab-12"));
+
+        // Case 3: HTML with short secret -> must NOT fall back to unstripped `<p>...` HTML
+        let raw_html = "<p>API_KEY=ab1</p>";
+        let (html_raw_scrubbed, _) = scrub_secrets(raw_html);
+        let report_html = finalize_compacted_report(
+            "https://docs.example.org/short.html".to_string(),
+            FetchedUrlPayload {
+                final_url: "https://docs.example.org/short.html".to_string(),
+                content_type: "text/html".to_string(),
+                raw_bytes: raw_html.len(),
+                text: raw_html.to_string(),
+            },
+            "terse",
+            true,
+        );
+        assert!(report_html.compacted_text.len() <= html_raw_scrubbed.len());
+        assert!(!report_html.compacted_text.contains("<p>"));
+        assert!(!report_html.compacted_text.contains("ab1"));
+        assert_eq!(
+            report_html.compacted_text,
+            format!("API_KEY={REDACTED_MARKER}")
+        );
+
+        // Case 4: ANSI-obfuscated short secret -> stripped + scrubbed without falling back to unredacted raw_scrubbed
+        let raw_ansi = format!("sk-\x1b[31m{}\x1b[0m", "a1b2c3");
+        let report_ansi = finalize_compacted_report(
+            "https://docs.example.org/ansi.log".to_string(),
+            FetchedUrlPayload {
+                final_url: "https://docs.example.org/ansi.log".to_string(),
+                content_type: "text/plain".to_string(),
+                raw_bytes: raw_ansi.len(),
+                text: raw_ansi,
+            },
+            "terse",
+            false,
+        );
+        assert_eq!(report_ansi.compacted_text, REDACTED_MARKER);
+        assert!(!report_ansi.compacted_text.contains("a1b2c3"));
+    }
 }

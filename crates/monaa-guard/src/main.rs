@@ -320,7 +320,7 @@ async fn main() -> ExitCode {
                         "7-day cloud M-PrefixLock trial cert saved to {DEFAULT_CERT_PATH}.\n\
                          Clock starts on your first cloud call (7 full days = {} ms).\n\
                          Includes: M-PrefixLock Cloud KV-Prefix alignment + -32021 schema pinning + M-ReceiptWORM + $5,000 multi-asset cap + Day-1 Priority on Coming Soon MONAA Native AI Model.\n\
-                         After Day 7: smoothly keeps 100% unlimited free local compactor + upgrade at India ₹9 No-AutoPay -> ₹999 / Global $3.90 Month 1 -> $30/mo.",
+                         After Day 7: smoothly keeps 100% unlimited free local compactor + upgrade at India ₹9 No-AutoPay -> ₹999/30d / Global $3.90 Month 1 -> $25/mo.",
                         resp.trial_duration_ms
                     );
                     ExitCode::SUCCESS

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "monaa-guard": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "monaa-guard",
+        "mcp"
+      ]
+    }
+  }
+}

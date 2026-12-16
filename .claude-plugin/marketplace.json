@@ -1,0 +1,36 @@
+{
+  "name": "monaa-research",
+  "owner": {
+    "name": "MONAA Systems & Research",
+    "email": "contact@monaa.tech"
+  },
+  "metadata": {
+    "description": "Official MONAA Systems & Research plugin marketplace for MONAA-Guard.",
+    "version": "0.2.6"
+  },
+  "plugins": [
+    {
+      "name": "monaa-guard",
+      "displayName": "MONAA-Guard",
+      "source": "./",
+      "description": "Pure-Rust MCP 2026-07-28 wire firewall, local token compactor, and 100% BYOK shield for Claude Code.",
+      "version": "0.2.6",
+      "author": {
+        "name": "MONAA Systems & Research",
+        "email": "contact@monaa.tech"
+      },
+      "homepage": "https://monaa.tech/guard",
+      "repository": "https://github.com/monaa-research/monaa-guard",
+      "license": "Apache-2.0",
+      "keywords": [
+        "mcp",
+        "security",
+        "firewall",
+        "token-compactor",
+        "rust"
+      ],
+      "category": "security",
+      "defaultEnabled": true
+    }
+  ]
+}

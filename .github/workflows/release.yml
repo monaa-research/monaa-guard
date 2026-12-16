@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (e.g. v0.2.5)'
+        description: 'Release tag to publish (e.g. v0.2.6)'
         required: true
-        default: 'v0.2.5'
+        default: 'v0.2.6'
 
 permissions:
   contents: write
@@ -375,3 +375,60 @@ jobs:
           else
             gh release create "$RELEASE_TAG" * -R "${{ github.repository }}" --title "monaa-guard ${RELEASE_TAG}" --generate-notes --latest
           fi
+
+  publish-npm:
+    name: Package & Publish Unscoped npm (zero-postinstall)
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist_all
+          merge-multiple: true
+
+      - name: Stage and verify zero-postinstall npm tarballs
+        run: |
+          ./scripts/package_npm.sh --dist-dir dist_all --out-dir target/npm-dist --pack
+          ls -la target/npm-dist/tarballs
+
+      - name: Smoke-test staged npx wrapper against linux-x64-musl binary
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          EXPECTED_VER="${RELEASE_TAG#v}"
+          mkdir -p /tmp/npm-smoke/node_modules
+          cp -R target/npm-dist/packages/monaa-guard /tmp/npm-smoke/node_modules/monaa-guard
+          cp -R target/npm-dist/packages/monaa-guard-linux-x64-musl /tmp/npm-smoke/node_modules/monaa-guard-linux-x64-musl
+          VER_OUT="$(node /tmp/npm-smoke/node_modules/monaa-guard/bin/monaa-guard.js --version)"
+          echo "$VER_OUT"
+          case "$VER_OUT" in
+            *"$EXPECTED_VER"*) ;;
+            *) echo "npm smoke version mismatch: $VER_OUT" >&2; exit 1 ;;
+          esac
+          node /tmp/npm-smoke/node_modules/monaa-guard/bin/monaa-guard.js doctor
+
+      - name: Publish unscoped npm packages with provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_PROVENANCE: true
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "NPM_TOKEN secret is not set; skipping live npm publish after tarball validation." >&2
+            exit 1
+          fi
+          while IFS= read -r tgz; do
+            echo "Publishing $tgz..."
+            npm publish "$tgz" --provenance --access public
+          done < target/npm-dist/publish-tarballs.txt

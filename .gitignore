@@ -48,3 +48,4 @@ target/
 .env.*
 .mcpregistry_*
 .DS_Store
+npm/platforms/*/bin/

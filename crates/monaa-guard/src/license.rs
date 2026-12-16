@@ -13,7 +13,7 @@ use crate::error::GuardError;
 
 pub const DEFAULT_CLOUD_BASE_URL: &str = "https://monaa.tech";
 pub const UPGRADE_CTA_MESSAGE: &str =
-    "Free local token compactor + fail-closed wire shield (8-12 us p50 / 23-37 us p99 in-process) remain 100% unlimited forever. Start your 7-day cloud trial (M-PrefixLock Cloud KV-Prefix alignment + -32021 + M-ReceiptWORM + Day-1 MONAA Native AI Model priority) via `monaa-guard trial <email> --github <id>`, or upgrade at https://monaa.tech/guard (India: ₹9 No-AutoPay -> ₹999 | Global: $3.90 Month 1 -> $30/mo).";
+    "Free local token compactor + fail-closed wire shield (8-12 us p50 / 23-37 us p99 in-process) remain 100% unlimited forever. Start your 7-day cloud trial (M-PrefixLock Cloud KV-Prefix alignment + -32021 + M-ReceiptWORM + Day-1 MONAA Native AI Model priority) via `monaa-guard trial <email> --github <id>`, or upgrade at https://monaa.tech/guard (India: ₹9 No-AutoPay -> ₹999/30d | Global: $3.90 Month 1 -> $25/mo).";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CloudEntitlementStatus {
@@ -643,6 +643,9 @@ mod tests {
             Some("\u{00e9}")
         );
         assert_eq!(extract_cert_from_bearer(Some("Basic xyz")), None);
+        assert!(UPGRADE_CTA_MESSAGE.contains("₹999/30d"));
+        assert!(UPGRADE_CTA_MESSAGE.contains("$25/mo"));
+        assert!(!UPGRADE_CTA_MESSAGE.contains("$30/mo"));
 
         Ok(())
     }

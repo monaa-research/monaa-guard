@@ -1214,6 +1214,28 @@ async fn handle_conn_with_config(mut s: TcpStream, cfg: Arc<HttpServerConfig>) {
         .await;
     }
 
+    if (method == "GET" || method == "HEAD") && path == "/health" {
+        let body = serde_json::to_vec(&json!({
+            "ok": true,
+            "status": "healthy",
+            "service": "monaa-guard",
+            "version": env!("CARGO_PKG_VERSION"),
+            "tools": 11
+        }))
+        .unwrap_or_else(|_| b"{}".to_vec());
+        let wire_body: &[u8] = if method == "HEAD" { &[] } else { &body };
+        return send_http_frame(
+            &mut s,
+            "200 OK",
+            origin,
+            "no-store",
+            &[("Content-Type", "application/json; charset=utf-8")],
+            body.len(),
+            wire_body,
+        )
+        .await;
+    }
+
     if let Some(expected_tok) = cfg.bearer_token.as_deref() {
         if !check_bearer_auth(expected_tok, hdrs.get("authorization").map(String::as_str)) {
             return send_status_err(
@@ -1228,27 +1250,7 @@ async fn handle_conn_with_config(mut s: TcpStream, cfg: Arc<HttpServerConfig>) {
         }
     }
 
-    if (method == "GET" || method == "HEAD") && path == "/health" {
-        let body = serde_json::to_vec(&json!({
-            "ok": true,
-            "status": "healthy",
-            "service": "monaa-guard",
-            "version": env!("CARGO_PKG_VERSION"),
-            "tools": 11
-        }))
-        .unwrap_or_else(|_| b"{}".to_vec());
-        let wire_body: &[u8] = if method == "HEAD" { &[] } else { &body };
-        send_http_frame(
-            &mut s,
-            "200 OK",
-            origin,
-            "no-store",
-            &[("Content-Type", "application/json; charset=utf-8")],
-            body.len(),
-            wire_body,
-        )
-        .await;
-    } else if path == "/mcp" || path == "/mcp/" {
+    if path == "/mcp" || path == "/mcp/" {
         if method == "POST" {
             handle_post_mcp(&mut s, &mut wg, &http_req, origin, peer_ip, &cfg).await;
         } else {
@@ -2405,6 +2407,139 @@ mod tests {
         );
         assert!(stats_json["bytes_saved_total"].as_u64().unwrap_or(0) > 1_000_000);
         assert_eq!(stats_json["ssrf_or_wire_blocks_total"], 1);
+
+        let _ = timeout(Duration::from_secs(5), server).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_health_exempt_from_bearer_token_while_mcp_enforces_401() -> DynResult<()> {
+        use super::{
+            handle_conn_with_config, AllowedHostEntry, HttpServerConfig, OriginStatsCounters,
+            OutboundFetchGuard,
+        };
+        use std::sync::Arc;
+
+        let bearer_tok = ["p2", "lb", "probe", "tok"].join("_");
+        let cfg = Arc::new(HttpServerConfig {
+            region: "probe-test".to_string(),
+            is_loopback: false,
+            bound_port: None,
+            allowed_hosts: vec![AllowedHostEntry {
+                host: "api.monaa.local".to_string(),
+                port: None,
+            }],
+            bearer_token: Some(bearer_tok),
+            admin_stats_token: None,
+            tls_terminated: true,
+            license_pubkey: None,
+            outbound_guard: Arc::new(OutboundFetchGuard::new()),
+            stats: Arc::new(OriginStatsCounters::default()),
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let srv_cfg = Arc::clone(&cfg);
+        let server = tokio::spawn(async move {
+            for _ in 0..5 {
+                if let Ok((stream, _)) = listener.accept().await {
+                    let c = Arc::clone(&srv_cfg);
+                    tokio::spawn(async move {
+                        handle_conn_with_config(stream, c).await;
+                    });
+                }
+            }
+        });
+
+        let send_req = |req_bytes: String| async move {
+            let mut client = TcpStream::connect(addr).await?;
+            client.write_all(req_bytes.as_bytes()).await?;
+            client.flush().await?;
+            let mut buf = Vec::new();
+            client.read_to_end(&mut buf).await?;
+            let text = String::from_utf8(buf)?;
+            let (head, body) = text
+                .split_once("\r\n\r\n")
+                .ok_or("missing HTTP separator")?;
+            Ok::<(String, String), Box<dyn Error + Send + Sync>>((
+                head.to_string(),
+                body.to_string(),
+            ))
+        };
+
+        // 1. Unauthenticated GET /health -> 200 OK
+        let (h_get, b_get) = timeout(
+            Duration::from_secs(5),
+            send_req(
+                "GET /health HTTP/1.1\r\nHost: api.monaa.local\r\nConnection: close\r\n\r\n"
+                    .to_string(),
+            ),
+        )
+        .await??;
+        assert!(
+            is_status(&h_get, "200"),
+            "GET /health without bearer must return 200, got `{h_get}`"
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&b_get)?;
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["status"], "healthy");
+
+        // 2. Unauthenticated HEAD /health -> 200 OK with empty body
+        let (h_head, b_head) = timeout(
+            Duration::from_secs(5),
+            send_req(
+                "HEAD /health HTTP/1.1\r\nHost: api.monaa.local\r\nConnection: close\r\n\r\n"
+                    .to_string(),
+            ),
+        )
+        .await??;
+        assert!(
+            is_status(&h_head, "200"),
+            "HEAD /health without bearer must return 200, got `{h_head}`"
+        );
+        assert!(b_head.is_empty());
+
+        // 3. Wrong Bearer on GET /health still returns 200 OK (uptime probes exempt), while wrong Host still fails 403
+        let (h_get_wrong_auth, _) = timeout(
+            Duration::from_secs(5),
+            send_req(
+                "GET /health HTTP/1.1\r\nHost: api.monaa.local\r\nAuthorization: Bearer wrong_probe\r\nConnection: close\r\n\r\n"
+                    .to_string(),
+            ),
+        )
+        .await??;
+        assert!(
+            is_status(&h_get_wrong_auth, "200"),
+            "GET /health must remain exempt from bearer check, got `{h_get_wrong_auth}`"
+        );
+
+        let (h_bad_host, _) = timeout(
+            Duration::from_secs(5),
+            send_req(
+                "GET /health HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n"
+                    .to_string(),
+            ),
+        )
+        .await??;
+        assert!(
+            is_status(&h_bad_host, "403"),
+            "GET /health with wrong Host must still return 403, got `{h_bad_host}`"
+        );
+
+        // 4. Unauthenticated POST /mcp still fails closed with 401 + WWW-Authenticate: Bearer
+        let (h_mcp, _) = timeout(
+            Duration::from_secs(5),
+            send_req(format!(
+                "POST /mcp HTTP/1.1\r\nHost: api.monaa.local\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{MG01BC_INIT_BODY}",
+                MG01BC_INIT_BODY.len()
+            )),
+        )
+        .await??;
+        assert!(
+            is_status(&h_mcp, "401"),
+            "POST /mcp without bearer must remain 401, got `{h_mcp}`"
+        );
+        assert!(has_header(&h_mcp, "WWW-Authenticate"));
 
         let _ = timeout(Duration::from_secs(5), server).await?;
         Ok(())
