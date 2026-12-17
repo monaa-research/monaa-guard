@@ -4,7 +4,9 @@
 
 use std::error::Error;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
@@ -180,6 +182,196 @@ fn claude_plugin_manifests_skills_and_unscoped_npm_workspace_conform_to_schema()
     assert_eq!(server_json["version"], expected_ver);
     let glama_json = read_json(&root.join("glama.json"))?;
     assert_eq!(glama_json["version"], expected_ver);
+
+    Ok(())
+}
+
+struct TempFixtureDir(PathBuf);
+
+impl Drop for TempFixtureDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> DynResult<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let dst_path = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &dst_path)?;
+        } else if ty.is_file() {
+            fs::copy(entry.path(), dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn bump_version_check_passes_and_dry_run_roundtrip_is_atomic() -> DynResult<()> {
+    if cfg!(windows) {
+        return Ok(());
+    }
+
+    let root = repo_root()?;
+    let script = root.join("scripts/bump_version.sh");
+    assert!(script.is_file(), "missing scripts/bump_version.sh");
+
+    let live_check = Command::new("bash")
+        .arg(&script)
+        .arg("--check")
+        .current_dir(&root)
+        .output()?;
+    assert!(
+        live_check.status.success(),
+        "bump_version.sh --check failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&live_check.stdout),
+        String::from_utf8_lossy(&live_check.stderr)
+    );
+
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let fixture_root =
+        std::env::temp_dir().join(format!("monaa-bump-tdd-{}-{nonce}", std::process::id()));
+    let _guard = TempFixtureDir(fixture_root.clone());
+
+    let manifests = [
+        "Cargo.toml",
+        "Cargo.lock",
+        "server.json",
+        "glama.json",
+        "install.sh",
+        "install.ps1",
+        "SECURITY.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "README.md",
+        ".claude-plugin/plugin.json",
+        ".claude-plugin/marketplace.json",
+        ".github/workflows/release.yml",
+        "npm/monaa-guard/package.json",
+        "npm/platforms/monaa-guard-darwin-arm64/package.json",
+        "npm/platforms/monaa-guard-darwin-x64/package.json",
+        "npm/platforms/monaa-guard-linux-x64-musl/package.json",
+        "npm/platforms/monaa-guard-linux-arm64-gnu/package.json",
+        "npm/platforms/guard-windows-x64/package.json",
+        "crates/monaa-guard/Cargo.toml",
+        ".mcp.json",
+        "scripts/bump_version.sh",
+    ];
+
+    let mut originals = Vec::with_capacity(manifests.len());
+    for rel in manifests {
+        let src = root.join(rel);
+        let dst = fixture_root.join(rel);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(&src, &dst)?;
+        originals.push((rel, fs::read(&src)?));
+    }
+    copy_dir_recursive(
+        &root.join("crates/monaa-guard/src"),
+        &fixture_root.join("crates/monaa-guard/src"),
+    )?;
+    copy_dir_recursive(&root.join("skills"), &fixture_root.join("skills"))?;
+
+    let orig_ver = env!("CARGO_PKG_VERSION");
+    let orig_srv = read_json(&fixture_root.join("server.json"))?;
+    let orig_shas: Vec<String> = orig_srv["packages"]
+        .as_array()
+        .ok_or("server.json missing packages")?
+        .iter()
+        .filter_map(|p| {
+            p.get("fileSha256")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+    assert_eq!(orig_shas.len(), 5);
+
+    let fixture_script = fixture_root.join("scripts/bump_version.sh");
+    let bump_up = Command::new("bash")
+        .arg(&fixture_script)
+        .arg("--skip-claude")
+        .arg("0.2.7")
+        .current_dir(&fixture_root)
+        .output()?;
+    assert!(
+        bump_up.status.success(),
+        "bump to 0.2.7 failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&bump_up.stdout),
+        String::from_utf8_lossy(&bump_up.stderr)
+    );
+
+    let srv_27 = read_json(&fixture_root.join("server.json"))?;
+    assert_eq!(srv_27["version"], "0.2.7");
+    let pkgs_27 = srv_27["packages"]
+        .as_array()
+        .ok_or("server.json 0.2.7 missing packages")?;
+    assert_eq!(pkgs_27.len(), orig_shas.len());
+    for (i, pkg) in pkgs_27.iter().enumerate() {
+        assert_eq!(pkg["version"], "0.2.7");
+        let ident = pkg["identifier"].as_str().ok_or("missing identifier")?;
+        assert!(ident.contains("/releases/download/v0.2.7/monaa-guard-v0.2.7-"));
+        assert_eq!(pkg["fileSha256"].as_str(), Some(orig_shas[i].as_str()));
+    }
+
+    let npm_27 = read_json(&fixture_root.join("npm/monaa-guard/package.json"))?;
+    assert_eq!(npm_27["version"], "0.2.7");
+    for (_k, v) in npm_27["optionalDependencies"]
+        .as_object()
+        .ok_or("missing optionalDependencies")?
+    {
+        assert_eq!(v, "0.2.7");
+    }
+
+    let plugin_27 = read_json(&fixture_root.join(".claude-plugin/plugin.json"))?;
+    assert_eq!(plugin_27["version"], "0.2.7");
+    assert!(plugin_27.get("engines").is_none());
+
+    let market_27 = read_json(&fixture_root.join(".claude-plugin/marketplace.json"))?;
+    assert_eq!(market_27["metadata"]["version"], "0.2.7");
+    assert_eq!(market_27["plugins"][0]["version"], "0.2.7");
+    assert!(market_27.get("engines").is_none());
+    assert!(market_27["plugins"][0].get("engines").is_none());
+
+    let bump_back = Command::new("bash")
+        .arg(&fixture_script)
+        .arg("--skip-claude")
+        .arg(orig_ver)
+        .current_dir(&fixture_root)
+        .output()?;
+    assert!(
+        bump_back.status.success(),
+        "bump back to {orig_ver} failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&bump_back.stdout),
+        String::from_utf8_lossy(&bump_back.stderr)
+    );
+
+    for (rel, orig_bytes) in originals {
+        let now_bytes = fs::read(fixture_root.join(rel))?;
+        assert_eq!(now_bytes, orig_bytes, "roundtrip drifted for {rel}");
+    }
+
+    let glama_path = fixture_root.join("glama.json");
+    let drifted = fs::read_to_string(&glama_path)?.replace(orig_ver, "9.9.9");
+    fs::write(&glama_path, drifted)?;
+    let drift_check = Command::new("bash")
+        .arg(&fixture_script)
+        .arg("--check")
+        .current_dir(&fixture_root)
+        .output()?;
+    assert!(
+        !drift_check.status.success(),
+        "--check unexpectedly passed after glama.json drift"
+    );
+    let drift_err = String::from_utf8_lossy(&drift_check.stderr);
+    assert!(
+        drift_err.contains("glama.json"),
+        "stderr missing drifted file: {drift_err}"
+    );
 
     Ok(())
 }
