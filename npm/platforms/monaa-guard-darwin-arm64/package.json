@@ -1,6 +1,6 @@
 {
   "name": "monaa-guard-darwin-arm64",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "description": "Prebuilt macOS arm64 binary for monaa-guard (Pure-Rust MCP firewall & local token compactor).",
   "license": "Apache-2.0",
   "author": "monaaresearch <contact@monaa.tech>",

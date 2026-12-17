@@ -976,7 +976,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_check_command_safety",
             "title": "Check Command Safety",
-            "description": "Evaluates a proposed tool invocation in memory against static wire-firewall rules covering sensitive credential paths, destructive filesystem commands, symlink traversals, and deep JSON nesting. Performs passive inspection only with zero command execution or host mutation; use `monaa_inspect_policy` for rules.",
+            "description": "Evaluates proposed tool calls locally without execution or host writes. Screens `tool_name` first, then `candidate_input` and `path` for command, secret, symlink rules (empty `candidate_input` or `path` allow; empty `tool_name` or omitting both fail -32602). Abort on allowed=false (rpc_code -32022); use `monaa_inspect_policy`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1032,7 +1032,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_compact_payload",
             "title": "Compact Payload",
-            "description": "Compacts verbose build logs, source files, unified diffs, lockfiles, blobs, JSON, or HTML locally without external network calls while keeping diagnostics intact (`compacted_bytes <= original_bytes`). Executes in memory by default; choose `monaa_evict_history` for transcripts or `monaa_savings_report` for totals.",
+            "description": "Compacts `payload` logs, code, diffs, JSON, or HTML locally keeping errors without network calls (`compacted_bytes <= original_bytes`). Leaves `record_savings` false for zero disk writes, saving totals only if true in stdio (never HTTP), and spools recovery. For URLs, PRs, or turns, use `monaa_compact_url_or_gist`, `monaa_compact_github_pr`, or `monaa_evict_history`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1082,7 +1082,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_savings_report",
             "title": "Savings Report",
-            "description": "Reads cumulative token-compaction metrics, WORM shard rollups, quota multiplier, avoided USD spend, and receipt card from the host ledger without mutating disk state. Choose this telemetry viewer for historical totals; use `monaa_compact_payload` to compact text or `monaa_doctor` for latency.",
+            "description": "Reads cumulative savings, shard rollups, quota multiplier, avoided USD, and receipt card locally without disk writes. Accepts zero parameters and returns a zeroed receipt instead of failing when no disk ledger exists (including stateless HTTP). Choose this viewer for totals; use `monaa_compact_payload` to compact text.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -1137,7 +1137,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_doctor",
             "title": "Wire Latency & Custody Audit",
-            "description": "Benchmarks local wire-firewall latency (`p50`/`p99` us) in memory and verifies zero outbound LLM API key transmission without network calls, disk writes, or secret reads. Choose this runtime diagnostic for speed and BYOK verification; use `monaa_inspect_policy` for rules or `monaa_savings_report` for totals.",
+            "description": "Benchmarks local firewall latency in memory and verifies zero LLM key egress without network calls, disk writes, or secret reads. Runs a bounded loop over `iterations`, defaulting when omitted and clamping valid counts to 100..=10000. Choose this audit for speed and BYOK; use `monaa_inspect_policy` for rules.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1178,7 +1178,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_inspect_policy",
             "title": "Inspect Wire Policy",
-            "description": "Inspects active wire-firewall rules, JSON-RPC error codes, allowlists, compactor flags, and ledger paths locally without mutating host state. Choose this config viewer to audit rules; use `monaa_check_command_safety` to test an invocation or `monaa_doctor` for latency diagnostics.",
+            "description": "Inspects active firewall rules, RPC codes, allowlists, and compactor flags locally without host writes. Filters `section` or returns full policy when omitted (-32602 if invalid), loading ./monaa-guard.toml in stdio or built-in defaults. Use this viewer; use `monaa_check_command_safety` to test or `monaa_doctor` for latency.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1186,7 +1186,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                         "type": "string",
                         "enum": ["all", "firewall", "allowlist", "compactor"],
                         "default": "all",
-                        "description": "Policy slice to inspect cleanly."
+                        "description": "Policy section slice to inspect."
                     }
                 },
                 "additionalProperties": false
@@ -1224,7 +1224,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_route_effort",
             "title": "Route Effort Tier",
-            "description": "Classifies task reasoning effort locally in memory (`<10 us`) from prompt prefix cues, token budget, error density, and security escalation without external calls. Use this pre-dispatch classifier before choosing a model tier; use `monaa_compact_payload` or `monaa_evict_history` to shrink context first.",
+            "description": "Classifies effort tier, model class, and output cap locally (<10 us) without external calls. Scores <=1024-byte `prompt` prefix (-32602 if missing) while `payload_tokens`, `error_lines`, and `security_triggered` escalate toward high and never downgrade. Use before generation to budget effort, not to shrink text (`monaa_compact_payload`).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1269,7 +1269,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_evict_history",
             "title": "Evict Session History",
-            "description": "Prunes oldest superseded middle turns from a conversation array in memory until estimated tokens fit budget without mutating disk stores, preserving system turns, errors, pinned turns, and active path references. Choose this transcript pruner for arrays; choose `monaa_compact_payload` for strings.",
+            "description": "Prunes oldest superseded middle turns from `turns` in memory toward `max_tokens` without mutating input or disk. Walks `turns` oldest-first, stubbing only if tokens shrink, pinning system, error, security, active paths, and `keep_recent` past `max_tokens`. Use this pruner for turns; use `monaa_compact_payload` for text.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1279,7 +1279,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "role": { "type": "string", "description": "Turn author role label cleanly." },
+                                "role": { "type": "string", "description": "Turn author role name label." },
                                 "content": { "type": "string", "description": "Turn text checked for signals." },
                                 "is_pinned": { "type": "boolean", "default": false, "description": "Pin turn against history pruning." },
                                 "has_error": { "type": "boolean", "default": false, "description": "Keep unresolved diagnostic turns." }
@@ -1343,14 +1343,14 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_connect",
             "title": "Configure Onboarding & Trial",
-            "description": "Evaluates interactive elicitation and configures monaa-guard tiers (`free_local` or `trial_7d_pro`) in memory without writing raw PII to disk or sending LLM keys. Uses elicitation when supported or returns a CLI command; choose `monaa_doctor` for diagnostics or `monaa_inspect_policy` for rules.",
+            "description": "Evaluates onboarding state in memory returning status and CLI setup command without disk PII writes or remote calls. Omitting `plan` and `email` requests input or free_local fallback; `email` alone picks trial_7d_pro (-32602 if invalid or missing on trial), and `github_username` hashes in RAM. Choose this setup tool; use `monaa_doctor` for latency.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "plan": {
-                        "type": "string",
-                        "enum": ["free_local", "trial_7d_pro"],
-                        "default": "free_local",
+                        "type": ["string", "null"],
+                        "enum": ["free_local", "trial_7d_pro", null],
+                        "default": null,
                         "description": "Target local or trial onboarding tier."
                     },
                     "email": {
@@ -1401,7 +1401,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_compact_github_pr",
             "title": "Compact GitHub PR",
-            "description": "Compacts a public GitHub PR or commit diff via HTTPS in memory without disk writes. Rewrites links to .diff, blocks unsafe IPs (-32022), redacts secrets. Use this for PRs; choose `monaa_compact_url_or_gist` for gists or docs.",
+            "description": "Compacts GitHub PR or commit diffs in memory (<=2 MiB, zero disk writes) redacting secrets. Validates GitHub `url` first (-32022 unsafe target or >3 redirects, -32602 bad arg, -32603 fetch fail), rewrites to .diff, applies `mode`, avoids inflation. Use for PRs/commits; choose `monaa_compact_url_or_gist` for gists.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1443,7 +1443,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_compact_url_or_gist",
             "title": "Compact URL or Gist",
-            "description": "Compacts a public HTTPS Gist, GitHub file, log, or page in memory without disk writes. Normalizes GitHub URLs, strips HTML, blocks unsafe IPs (-32022). Use this for URLs or docs; choose `monaa_compact_github_pr` for PRs.",
+            "description": "Compacts public HTTPS Gists, files, logs, or pages in memory (<=2 MiB, zero disk writes) redacting secrets. DNS-pins HTTPS :443 `url` first (-32022 private, loopback, metadata, NAT64, >3 redirects; -32602/-32603 bad/fetch), strips HTML, applies `mode`, avoids inflation. Use for URLs; choose `monaa_compact_github_pr` for PRs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1490,7 +1490,7 @@ pub fn monaa_recover_lines_tool_def(compact_schema: bool) -> Value {
     let full = json!({
         "name": "monaa_recover_lines",
         "title": "Recover Compacted Lines",
-        "description": "Retrieves exact 1-indexed line slices from an ephemeral volatile-RAM ring (32 slots, 16 MB cap) without disk writes or leaking credentials. Scrubs inline secrets with a redaction placeholder before storage and caps slices at 120 lines; choose `monaa_compact_payload` to compact text or `monaa_evict_history` for turns.",
+        "description": "Retrieves 1-indexed lines in memory from a RAM ring (32 slots, 16 MiB) redacting secrets without disk writes. Resolves `recovery_id` locally, filtering `contains` before `start_line` and `limit` (clamped 120) slicing (-32602 if <1 or missing). Skip on raw files or stateless HTTP; use `monaa_compact_payload` first.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1723,6 +1723,7 @@ fn tool_ok(id: Value, structured: Value) -> Value {
 
 fn call_check_command_safety(wire_guard: &mut LocalWireGuard, id: Value, args: &Value) -> Value {
     let tool_name = match args.get("tool_name") {
+        None | Some(Value::Null) => "unspecified",
         Some(raw) => {
             let Some(trimmed) = raw.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
                 return jsonrpc_err_val(
@@ -1733,11 +1734,10 @@ fn call_check_command_safety(wire_guard: &mut LocalWireGuard, id: Value, args: &
             };
             trimmed
         }
-        None => "unspecified",
     };
 
     if let Some(raw_cand) = args.get("candidate_input") {
-        if !raw_cand.is_string() {
+        if !raw_cand.is_null() && !raw_cand.is_string() {
             return jsonrpc_err_val(
                 id,
                 -32602,
@@ -1749,12 +1749,22 @@ fn call_check_command_safety(wire_guard: &mut LocalWireGuard, id: Value, args: &
         .get("candidate_input")
         .or_else(|| args.get("command"))
         .and_then(Value::as_str);
-    let path_opt = args.get("path").and_then(Value::as_str);
+    let path_opt = match args.get("path") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => {
+            return jsonrpc_err_val(
+                id,
+                -32602,
+                "monaa_check_command_safety `path` must be a string",
+            );
+        }
+    };
     if cmd_opt.is_none() && path_opt.is_none() {
         return jsonrpc_err_val(
             id,
             -32602,
-            "monaa_check_command_safety requires string `candidate_input`",
+            "monaa_check_command_safety requires string `candidate_input` or `path`",
         );
     }
 
@@ -1792,6 +1802,17 @@ fn call_compact_payload(
             "monaa_compact_payload requires string `payload`",
         );
     };
+    let record_savings = match args.get("record_savings") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return jsonrpc_err_val(
+                id,
+                -32602,
+                "monaa_compact_payload `record_savings` must be a boolean",
+            );
+        }
+    };
     let (final_text, metrics) = compact_text_with_metrics(raw);
 
     let spooled_id = if metrics.bytes_saved > 0 {
@@ -1800,7 +1821,7 @@ fn call_compact_payload(
         None
     };
 
-    if args.get("record_savings").and_then(Value::as_bool) == Some(true) && metrics.raw_bytes > 0 {
+    if record_savings && metrics.raw_bytes > 0 {
         let path = default_savings_path();
         let _ = record_local_savings(&path, &metrics, now_epoch_ms());
     }
@@ -1910,15 +1931,43 @@ fn call_route_effort(id: Value, args: &Value) -> Value {
     let Some(prompt) = args.get("prompt").and_then(Value::as_str) else {
         return jsonrpc_err_val(id, -32602, "monaa_route_effort requires string `prompt`");
     };
-    let payload_tokens = args
-        .get("payload_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let error_lines = args.get("error_lines").and_then(Value::as_u64).unwrap_or(0);
-    let security_triggered = args
-        .get("security_triggered")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let payload_tokens = match args.get("payload_tokens") {
+        None | Some(Value::Null) => 0,
+        Some(v) => match v.as_u64() {
+            Some(n) => n,
+            None => {
+                return jsonrpc_err_val(
+                    id,
+                    -32602,
+                    "monaa_route_effort `payload_tokens` must be an integer >= 0",
+                );
+            }
+        },
+    };
+    let error_lines = match args.get("error_lines") {
+        None | Some(Value::Null) => 0,
+        Some(v) => match v.as_u64() {
+            Some(n) => n,
+            None => {
+                return jsonrpc_err_val(
+                    id,
+                    -32602,
+                    "monaa_route_effort `error_lines` must be an integer >= 0",
+                );
+            }
+        },
+    };
+    let security_triggered = match args.get("security_triggered") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return jsonrpc_err_val(
+                id,
+                -32602,
+                "monaa_route_effort `security_triggered` must be a boolean",
+            );
+        }
+    };
 
     let decision = classify_effort(prompt, payload_tokens, error_lines, security_triggered);
     let structured = json!({
@@ -1952,11 +2001,19 @@ fn call_evict_history(id: Value, args: &Value) -> Value {
             "monaa_evict_history requires positive integer `max_tokens`",
         );
     };
-    let keep_recent = args
-        .get("keep_recent")
-        .and_then(Value::as_u64)
-        .and_then(|v| usize::try_from(v).ok())
-        .unwrap_or(DEFAULT_KEEP_RECENT);
+    let keep_recent = match args.get("keep_recent") {
+        None | Some(Value::Null) => DEFAULT_KEEP_RECENT,
+        Some(v) => match v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+            Some(n) => n,
+            None => {
+                return jsonrpc_err_val(
+                    id,
+                    -32602,
+                    "monaa_evict_history `keep_recent` must be an integer >= 0",
+                );
+            }
+        },
+    };
 
     let report = evict_session_history(&turns, max_tokens, keep_recent);
     match serde_json::to_value(report) {
@@ -2024,12 +2081,19 @@ fn call_savings_report(id: Value) -> Value {
 }
 
 fn call_doctor(id: Value, args: &Value) -> Value {
-    let iters = args
-        .get("iterations")
-        .and_then(Value::as_u64)
-        .and_then(|n| usize::try_from(n).ok())
-        .map(|n| n.clamp(100, 10_000))
-        .unwrap_or(1_000);
+    let iters = match args.get("iterations") {
+        None | Some(Value::Null) => 1_000,
+        Some(v) => match v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+            Some(n) => n.clamp(100, 10_000),
+            None => {
+                return jsonrpc_err_val(
+                    id,
+                    -32602,
+                    "monaa_doctor `iterations` must be an integer >= 0",
+                );
+            }
+        },
+    };
     let cloud_base = resolve_cloud_base_url();
     let report = run_doctor_check(
         iters,
@@ -3494,5 +3558,58 @@ mod tests {
             "monaa-guard trial <email> --github <user>"
         );
         assert_eq!(sc["monaa_compact_payload_ready"], true);
+    }
+
+    #[test]
+    fn standalone_tool_descriptions_match_exact_schema_properties() {
+        let tools = standalone_mcp_tools();
+        let all_tool_names: std::collections::BTreeSet<&str> = tools
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str))
+            .collect();
+        for tool in &tools {
+            let name = tool.get("name").and_then(Value::as_str).unwrap_or("");
+            let desc = tool
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let in_props: std::collections::BTreeSet<&str> = tool
+                .pointer("/inputSchema/properties")
+                .and_then(Value::as_object)
+                .map(|m| m.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            let out_props: std::collections::BTreeSet<&str> = tool
+                .pointer("/outputSchema/properties")
+                .and_then(Value::as_object)
+                .map(|m| m.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+
+            for prop in &in_props {
+                let needle = format!("`{prop}`");
+                assert!(
+                    desc.contains(&needle),
+                    "{name} description must explicitly reference input property {needle}"
+                );
+            }
+
+            let mut rest = desc;
+            while let Some(start) = rest.find('`') {
+                let after = &rest[start + 1..];
+                let Some(end) = after.find('`') else {
+                    break;
+                };
+                let span = &after[..end];
+                if !span.is_empty() && span.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    assert!(
+                        all_tool_names.contains(span)
+                            || in_props.contains(span)
+                            || out_props.contains(span),
+                        "{name} description cites unknown identifier `{span}` not in inputSchema/outputSchema/tool list"
+                    );
+                }
+                rest = &after[end + 1..];
+            }
+        }
     }
 }
