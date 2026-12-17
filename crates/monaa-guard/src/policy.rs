@@ -63,6 +63,7 @@ impl Default for GuardPolicy {
             blocked_path_patterns: vec![
                 ".env".to_string(),
                 "id_rsa".to_string(),
+                "id_ed25519".to_string(),
                 ".pem".to_string(),
                 ".aws/credentials".to_string(),
                 "/etc/shadow".to_string(),
@@ -159,6 +160,14 @@ fn find_case_insensitive_span(haystack: &str, needle: &str) -> Option<String> {
     if needle.is_empty() {
         return None;
     }
+    if haystack.is_ascii() && needle.is_ascii() {
+        let nb = needle.as_bytes();
+        let pos = haystack
+            .as_bytes()
+            .windows(nb.len())
+            .position(|w| w.eq_ignore_ascii_case(nb))?;
+        return haystack.get(pos..pos + nb.len()).map(ToOwned::to_owned);
+    }
     let lower_hay = haystack.to_ascii_lowercase();
     let lower_ndl = needle.to_ascii_lowercase();
     lower_hay
@@ -201,6 +210,10 @@ fn classify_path_rule(pat: &str) -> (&'static str, &'static str) {
         "id_rsa" => (
             "WIRE-PATH-SSH-PRIVATE-KEY",
             "Never expose SSH private keys (`id_rsa`); inspect public keys (`*.pub`) or SSH config aliases without reading private key material.",
+        ),
+        "id_ed25519" => (
+            "WIRE-PATH-SSH-PRIVATE-KEY",
+            "Never expose SSH private keys (`id_ed25519` / `id_rsa`); inspect public keys (`*.pub`) or SSH config aliases without reading private key material.",
         ),
         ".pem" => (
             "WIRE-PATH-TLS-PRIVATE-PEM",
@@ -490,17 +503,20 @@ impl LocalWireGuard {
         self.evaluate_wire_value(now_ms, tool_name, tool_input, false)
     }
 
-    fn evaluate_wire_value(
+    fn evaluate_wire_head(
         &mut self,
         now_ms: u64,
         tool_name: &str,
-        payload_json: &Value,
         enforce_free_cap: bool,
-    ) -> Result<(), GuardError> {
+    ) -> Result<(bool, bool), GuardError> {
         let tool_lower = to_ascii_lower_cow(tool_name);
-        let mut has_monaa_or_internal =
-            self_protect_check_raw(tool_lower.as_ref(), tool_name, true)?;
-        let mut has_re_tool = contains_re_tool_token(tool_lower.as_ref());
+        let has_monaa_or_internal = check_self_protect_identifiers(tool_lower.as_ref())?;
+        let has_re_tool = contains_re_tool_token(tool_lower.as_ref());
+        if has_re_tool && has_monaa_or_internal {
+            return Err(GuardError::PolicyDenied(
+                "SelfProtectionBlock: binary disassembly/MITM tool targeting MONAA asset is prohibited".to_string(),
+            ));
+        }
 
         let disk_max = if enforce_free_cap {
             Self::read_record(&self.policy.usage_file_path).map_or(0, |r| r.max_seen_utc_ms)
@@ -520,7 +536,23 @@ impl LocalWireGuard {
             let _ = self.persist_daily_usage();
         }
 
-        self.check_patterns_only(tool_name, false)?;
+        self.check_patterns_only_lexical(tool_name, false)?;
+        if looks_like_path_shape(tool_name) {
+            check_path_candidates_self_protection(tool_name)?;
+            self.check_secret_paths_symlink_tier2(tool_name)?;
+        }
+        Ok((has_re_tool, has_monaa_or_internal))
+    }
+
+    fn evaluate_wire_value(
+        &mut self,
+        now_ms: u64,
+        tool_name: &str,
+        payload_json: &Value,
+        enforce_free_cap: bool,
+    ) -> Result<(), GuardError> {
+        let (mut has_re_tool, mut has_monaa_or_internal) =
+            self.evaluate_wire_head(now_ms, tool_name, enforce_free_cap)?;
         self.scan_json_leaves_with_signals(
             payload_json,
             &mut has_re_tool,
@@ -548,16 +580,31 @@ impl LocalWireGuard {
         command: Option<&str>,
         path: Option<&str>,
     ) -> SafetyAuditFinding {
-        let mut check_args = serde_json::Map::new();
-        if let Some(cmd) = command {
-            check_args.insert("cmd".to_string(), Value::String(cmd.to_string()));
-        }
-        if let Some(p) = path {
-            check_args.insert("path".to_string(), Value::String(p.to_string()));
-        }
-        let args_val = Value::Object(check_args);
-
-        let check_res = self.evaluate_local_wire(now_ms, tool_name, &args_val, false);
+        let check_res = (|| -> Result<(), GuardError> {
+            let (mut has_re_tool, mut has_monaa_or_internal) =
+                self.evaluate_wire_head(now_ms, tool_name, false)?;
+            let mut scanned_bytes: usize = 0;
+            for candidate in [command, path].into_iter().flatten() {
+                self.scan_string_with_signals(
+                    candidate,
+                    false,
+                    false,
+                    &mut scanned_bytes,
+                    &mut has_re_tool,
+                    &mut has_monaa_or_internal,
+                )?;
+            }
+            if has_re_tool && has_monaa_or_internal {
+                return Err(GuardError::PolicyDenied(
+                    "SelfProtectionBlock: binary disassembly/MITM tool targeting MONAA asset is prohibited".to_string(),
+                ));
+            }
+            for candidate in [command, path].into_iter().flatten() {
+                check_path_candidates_self_protection(candidate)?;
+                self.check_secret_paths_symlink_tier2(candidate)?;
+            }
+            Ok(())
+        })();
 
         match check_res {
             Ok(()) => SafetyAuditFinding {
@@ -593,16 +640,17 @@ impl LocalWireGuard {
         path: Option<&str>,
         reason: &str,
     ) -> (String, String, String) {
-        let candidates: Vec<&str> = [command, path, Some(tool_name)]
-            .into_iter()
-            .flatten()
-            .filter(|s| !s.is_empty())
-            .collect();
+        let cand_slots = [
+            command.filter(|s| !s.is_empty()),
+            path.filter(|s| !s.is_empty()),
+            (!tool_name.is_empty()).then_some(tool_name),
+        ];
+        let first_cand = cand_slots.into_iter().flatten().next();
 
         // 1. Self-protection identifiers, symlinks, or RE tools targeting MONAA assets.
         if reason.contains("SelfProtectionBlock") {
-            for &raw in &candidates {
-                let lower = raw.to_ascii_lowercase();
+            for raw in cand_slots.into_iter().flatten() {
+                let lower = to_ascii_lower_cow(raw);
                 for &ident in SELF_PROTECTED_IDENTIFIERS {
                     if let Some(span) = find_case_insensitive_span(raw, ident) {
                         return (
@@ -623,7 +671,7 @@ impl LocalWireGuard {
                 }
             }
             if reason.contains("symlink") || reason.contains("traversal") {
-                let span = candidates.first().copied().unwrap_or("symlink").to_string();
+                let span = first_cand.unwrap_or("symlink").to_string();
                 return (
                     "WIRE-SELF-PROTECT-SYMLINK".to_string(),
                     span,
@@ -632,9 +680,25 @@ impl LocalWireGuard {
             }
             return (
                 "WIRE-SELF-PROTECT-POLICY".to_string(),
-                candidates.first().copied().unwrap_or("monaa").to_string(),
+                first_cand.unwrap_or("monaa").to_string(),
                 "Operate strictly inside authorized non-MONAA workspace paths and approved MCP tool interfaces.".to_string(),
             );
+        }
+
+        // Fast exact-pattern extract from `"blocked sensitive secret path pattern `{pat}`"` without scanning unrelated rules.
+        if let Some(after) = reason
+            .split_once("blocked sensitive secret path pattern `")
+            .map(|(_, rest)| rest)
+        {
+            if let Some((matched_pat, _)) = after.split_once('`') {
+                let (rule_id, remediation) = classify_path_rule(matched_pat);
+                let span = cand_slots
+                    .into_iter()
+                    .flatten()
+                    .find_map(|raw| find_case_insensitive_span(raw, matched_pat))
+                    .unwrap_or_else(|| matched_pat.to_string());
+                return (rule_id.to_string(), span, remediation.to_string());
+            }
         }
 
         // 2. Blocked command patterns (checked across `tool_name`, `command`, `path`, and normalized reason).
@@ -642,19 +706,15 @@ impl LocalWireGuard {
             if pat.is_empty() {
                 continue;
             }
-            for &raw in &candidates {
+            for raw in cand_slots.into_iter().flatten() {
                 if let Some(span) = find_command_pattern_span(raw, pat) {
                     let (rule_id, remediation) = classify_command_rule(pat);
                     return (rule_id.to_string(), span, remediation.to_string());
                 }
             }
-            if reason.contains(&format!("`{pat}`")) {
+            if reason.contains(pat.as_str()) {
                 let (rule_id, remediation) = classify_command_rule(pat);
-                let span = candidates
-                    .first()
-                    .copied()
-                    .unwrap_or(pat.as_str())
-                    .to_string();
+                let span = first_cand.unwrap_or(pat.as_str()).to_string();
                 return (rule_id.to_string(), span, remediation.to_string());
             }
         }
@@ -664,7 +724,7 @@ impl LocalWireGuard {
             if pat.is_empty() {
                 continue;
             }
-            for &raw in &candidates {
+            for raw in cand_slots.into_iter().flatten() {
                 if let Some(span) = find_case_insensitive_span(raw, pat) {
                     let (rule_id, remediation) = classify_path_rule(pat);
                     return (rule_id.to_string(), span, remediation.to_string());
@@ -678,7 +738,7 @@ impl LocalWireGuard {
 
         (
             "WIRE-POLICY-DENIED".to_string(),
-            candidates.first().copied().unwrap_or("").to_string(),
+            first_cand.unwrap_or("").to_string(),
             "Rewrite the tool arguments to avoid restricted commands or secret file paths and re-check with `monaa_check_command_safety`.".to_string(),
         )
     }
@@ -820,6 +880,7 @@ impl LocalWireGuard {
         &self,
         raw: &str,
         skip_path_patterns: bool,
+        run_syscall_checks: bool,
         scanned_bytes: &mut usize,
         has_re_tool: &mut bool,
         has_monaa_or_internal: &mut bool,
@@ -831,19 +892,30 @@ impl LocalWireGuard {
             )));
         }
         let lower = to_ascii_lower_cow(raw);
-        if self_protect_check_raw(lower.as_ref(), raw, false)? {
+
+        // Phase 1 (0 disk syscalls): lexical self-protection IDs, commands, and secret path basenames.
+        if check_self_protect_identifiers(lower.as_ref())? {
             *has_monaa_or_internal = true;
         }
         if contains_re_tool_token(lower.as_ref()) {
             *has_re_tool = true;
-            if *has_monaa_or_internal {
-                return Err(GuardError::PolicyDenied(
-                    "SelfProtectionBlock: reverse-engineering or MITM tool targeting MONAA asset is prohibited"
-                        .to_string(),
-                ));
+        }
+        if *has_re_tool && *has_monaa_or_internal {
+            return Err(GuardError::PolicyDenied(
+                "SelfProtectionBlock: reverse-engineering or MITM tool targeting MONAA asset is prohibited"
+                    .to_string(),
+            ));
+        }
+        self.check_patterns_only_lexical(raw, skip_path_patterns)?;
+
+        // Phase 2 (disk syscalls on non-rejected paths only): symlink & traversal canonicalization.
+        if run_syscall_checks {
+            check_path_candidates_self_protection(raw)?;
+            if !skip_path_patterns {
+                self.check_secret_paths_symlink_tier2(raw)?;
             }
         }
-        self.check_patterns_only(raw, skip_path_patterns)
+        Ok(())
     }
 
     fn scan_json_leaves_with_signals(
@@ -874,6 +946,7 @@ impl LocalWireGuard {
                     self.scan_string_with_signals(
                         s,
                         skip_path_patterns,
+                        true,
                         &mut scanned_bytes,
                         has_re_tool,
                         has_monaa_or_internal,
@@ -889,6 +962,7 @@ impl LocalWireGuard {
                         self.scan_string_with_signals(
                             k,
                             false,
+                            looks_like_path_shape(k),
                             &mut scanned_bytes,
                             has_re_tool,
                             has_monaa_or_internal,
@@ -909,10 +983,14 @@ impl LocalWireGuard {
         Ok(())
     }
 
-    fn check_patterns_only(&self, raw: &str, skip_path_patterns: bool) -> Result<(), GuardError> {
+    fn check_patterns_only_lexical(
+        &self,
+        raw: &str,
+        skip_path_patterns: bool,
+    ) -> Result<(), GuardError> {
         self.inspect_shell_commands(raw)?;
         if !skip_path_patterns {
-            self.check_secret_paths_two_tier(raw)?;
+            self.check_secret_paths_lexical_tier1(raw)?;
         }
         Ok(())
     }
@@ -1254,34 +1332,25 @@ impl LocalWireGuard {
         Ok(())
     }
 
-    fn check_secret_paths_two_tier(&self, raw: &str) -> Result<(), GuardError> {
+    fn check_secret_paths_lexical_tier1(&self, raw: &str) -> Result<(), GuardError> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return Ok(());
         }
+        for_each_path_candidate(trimmed, |cand| self.tier1_check_path_string(cand))
+    }
 
-        // Fast Tier-1 lexical check on raw string (normalized without any syscalls).
-        self.tier1_check_path_string(trimmed)?;
-
-        // If whitespace is present, also split unquoted shell/whitespace tokens lazily and check Tier 1 + gated Tier 2.
-        if !trimmed.contains(char::is_whitespace) {
-            self.tier2_check_symlink_candidate(trimmed)?;
-        } else {
-            for tok in trimmed
-                .split(|c: char| {
-                    c.is_whitespace() || matches!(c, ';' | '|' | '&' | '<' | '>' | '(' | ')' | ',')
-                })
-                .filter(|s| !s.is_empty())
-            {
-                let unquoted = tok.trim_matches(['"', '\'', '`']);
-                if unquoted.is_empty() {
-                    continue;
-                }
-                self.tier1_check_path_string(unquoted)?;
-                self.tier2_check_symlink_candidate(unquoted)?;
-            }
+    fn check_secret_paths_symlink_tier2(&self, raw: &str) -> Result<(), GuardError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        for_each_path_candidate(trimmed, |cand| self.tier2_check_symlink_candidate(cand))
+    }
+
+    fn check_secret_paths_two_tier(&self, raw: &str) -> Result<(), GuardError> {
+        self.check_secret_paths_lexical_tier1(raw)?;
+        self.check_secret_paths_symlink_tier2(raw)
     }
 
     fn tier1_check_path_string(&self, candidate: &str) -> Result<(), GuardError> {
@@ -1306,7 +1375,10 @@ impl LocalWireGuard {
     }
 
     fn tier2_check_symlink_candidate(&self, candidate: &str) -> Result<(), GuardError> {
-        if !looks_like_path_shape(candidate) {
+        if candidate.is_empty()
+            || candidate.contains(char::is_whitespace)
+            || looks_like_http_url(candidate)
+        {
             return Ok(());
         }
         let Ok(first_meta) = fs::symlink_metadata(candidate) else {
@@ -1476,7 +1548,31 @@ fn normalize_lexical_path_for_secrets(raw: &str) -> String {
     }
 }
 
+fn for_each_path_candidate<F>(trimmed: &str, mut f: F) -> Result<(), GuardError>
+where
+    F: FnMut(&str) -> Result<(), GuardError>,
+{
+    f(trimmed)?;
+    if trimmed.contains(char::is_whitespace) {
+        for tok in trimmed
+            .split(|c: char| {
+                c.is_whitespace() || matches!(c, ';' | '|' | '&' | '<' | '>' | '(' | ')' | ',')
+            })
+            .filter(|s| !s.is_empty())
+        {
+            let unquoted = tok.trim_matches(['"', '\'', '`']);
+            if !unquoted.is_empty() {
+                f(unquoted)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn env_segment_matches(seg_lower: &str) -> bool {
+    if matches!(seg_lower, ".env.example" | ".env.sample" | ".env.template") {
+        return false;
+    }
     let bytes = seg_lower.as_bytes();
     let mut idx = 0usize;
     while idx + 4 <= bytes.len() {
@@ -1522,6 +1618,11 @@ fn segment_subpath_matches(norm_lower: &str, pat_lower: &str) -> bool {
     }
     if pat == "id_rsa" {
         return norm_lower.split('/').any(|seg| seg.contains("id_rsa"));
+    }
+    if pat == "id_ed25519" {
+        return norm_lower
+            .split('/')
+            .any(|seg| seg.contains("id_ed25519") && !seg.ends_with(".pub"));
     }
     if !pat.contains('/') {
         return norm_lower.split('/').any(|seg| {
@@ -2037,7 +2138,7 @@ fn contains_re_tool_token(lower: &str) -> bool {
     false
 }
 
-fn self_protect_check_raw(lower: &str, raw: &str, _is_tool_name: bool) -> Result<bool, GuardError> {
+fn check_self_protect_identifiers(lower: &str) -> Result<bool, GuardError> {
     for ident in SELF_PROTECTED_IDENTIFIERS {
         if lower.contains(ident) {
             return Err(GuardError::PolicyDenied(format!(
@@ -2045,14 +2146,18 @@ fn self_protect_check_raw(lower: &str, raw: &str, _is_tool_name: bool) -> Result
             )));
         }
     }
+    Ok(lower.contains("monaa")
+        || lower.contains("monaa-guard")
+        || lower.contains("monaa.tech")
+        || lower.contains("monaa.dev"))
+}
+
+fn self_protect_check_raw(lower: &str, raw: &str, _is_tool_name: bool) -> Result<bool, GuardError> {
+    let mentions_monaa = check_self_protect_identifiers(lower)?;
 
     // Resolve symlink / traversal paths targeting monaa* binaries or .monaa* state files.
     check_path_candidates_self_protection(raw)?;
 
-    let mentions_monaa = lower.contains("monaa")
-        || lower.contains("monaa-guard")
-        || lower.contains("monaa.tech")
-        || lower.contains("monaa.dev");
     Ok(mentions_monaa)
 }
 

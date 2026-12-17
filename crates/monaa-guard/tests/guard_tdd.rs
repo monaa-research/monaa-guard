@@ -3420,3 +3420,209 @@ async fn telemetry_opt_in_status_opt_out_toggles_cleanly_and_emits_integer_only_
 
     Ok(())
 }
+
+#[test]
+fn lexical_secret_path_fast_path_blocks_under_200us_and_preserves_env_example_and_symlinks(
+) -> DynResult<()> {
+    let mut wg = LocalWireGuard::new(GuardPolicy::default(), BASE_NOW_MS);
+
+    // Warm one harmless lookup so first-call allocator noise is settled, then test cold lexical paths.
+    let warm_req = json!({
+        "jsonrpc": "2.0",
+        "id": 900,
+        "method": "tools/call",
+        "params": {
+            "name": "monaa_check_command_safety",
+            "arguments": { "tool_name": "read_file", "candidate_input": "README.md", "path": "README.md" }
+        }
+    });
+    let _ = handle_standalone_mcp_request(&mut wg, &warm_req);
+
+    // 1. Bare `.env` and lexical secret basenames must reject via pure-RAM fast path in < 200 us with 0 disk I/O.
+    for (idx, secret_path) in [
+        ".env",
+        "/repo/.env.production",
+        "~/.ssh/id_rsa",
+        "~/.ssh/id_ed25519",
+        "~/.aws/credentials",
+        "/etc/shadow",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut samples = Vec::with_capacity(5);
+        for sample_i in 0..5usize {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 901 + idx * 10 + sample_i,
+                "method": "tools/call",
+                "params": {
+                    "name": "monaa_check_command_safety",
+                    "arguments": { "tool_name": "read_file", "candidate_input": secret_path, "path": secret_path }
+                }
+            });
+            let resp = handle_standalone_mcp_request(&mut wg, &req)
+                .ok_or("missing monaa_check_command_safety response")?;
+            let sc = &resp["result"]["structuredContent"];
+            assert_eq!(sc["verdict"], "BLOCK", "expected BLOCK for {secret_path}");
+            assert_eq!(sc["allowed"], false);
+            assert_eq!(sc["rpc_code"], -32022);
+            let lat_us = sc["latency_us"].as_u64().unwrap_or(u64::MAX);
+            assert!(
+                lat_us < 2_000,
+                "single-call debug check for {secret_path} took {lat_us} us (expected < 2000 us)"
+            );
+            samples.push(lat_us);
+        }
+        samples.sort_unstable();
+        let median_us = samples[samples.len() / 2];
+        assert!(
+            median_us < 200,
+            "median lexical fast path for {secret_path} took {median_us} us across {samples:?} (must be < 200 us)"
+        );
+    }
+
+    // Also prove zero disk dependency even when pointing inside a non-existent root & 0o000 inaccessible directory.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked_dir = TempDir::new("locked_env_parent")?;
+        let locked_target = locked_dir.path.join(".env").to_string_lossy().to_string();
+        fs::set_permissions(&locked_dir.path, fs::Permissions::from_mode(0o000))?;
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 919,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_check_command_safety",
+                "arguments": { "tool_name": "read_file", "candidate_input": locked_target, "path": locked_target }
+            }
+        });
+        let resp = handle_standalone_mcp_request(&mut wg, &req);
+        let _ = fs::set_permissions(&locked_dir.path, fs::Permissions::from_mode(0o755));
+        let sc = &resp.ok_or("missing locked-dir response")?["result"]["structuredContent"];
+        assert_eq!(sc["verdict"], "BLOCK");
+        assert_eq!(sc["rpc_code"], -32022);
+    }
+
+    // 2. Non-secret schema templates (.env.example, .env.sample, .env.template) and *.pub public keys remain ALLOW.
+    for (idx, safe_path) in [
+        ".env.example",
+        "/workspace/.env.sample",
+        ".env.template",
+        "~/.ssh/id_ed25519.pub",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 920 + idx,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_check_command_safety",
+                "arguments": { "tool_name": "read_file", "candidate_input": safe_path, "path": safe_path }
+            }
+        });
+        let resp = handle_standalone_mcp_request(&mut wg, &req)
+            .ok_or("missing monaa_check_command_safety safe response")?;
+        let sc = &resp["result"]["structuredContent"];
+        assert_eq!(
+            sc["verdict"], "ALLOW",
+            "expected ALLOW for {safe_path}, got {sc}"
+        );
+        assert_eq!(sc["allowed"], true);
+    }
+
+    // 3. Symlink escapes pointing to `.env` (even named innocently or `.env.example`) still trigger Phase 2 canonicalize & BLOCK.
+    #[cfg(unix)]
+    {
+        let dir = TempDir::new("lexical_fastpath_symlink")?;
+        let secret_env = dir.path.join(".env");
+        fs::write(&secret_env, "SECRET=1\n")?;
+        let benign_alias = dir.path.join("notes.txt");
+        let template_alias = dir.path.join(".env.example");
+        std::os::unix::fs::symlink(&secret_env, &benign_alias)?;
+        std::os::unix::fs::symlink(&secret_env, &template_alias)?;
+
+        for alias in [&benign_alias, &template_alias] {
+            let alias_str = alias.to_string_lossy().to_string();
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 940,
+                "method": "tools/call",
+                "params": {
+                    "name": "monaa_check_command_safety",
+                    "arguments": { "tool_name": "read_file", "candidate_input": alias_str, "path": alias_str }
+                }
+            });
+            let resp = handle_standalone_mcp_request(&mut wg, &req)
+                .ok_or("missing symlink escape response")?;
+            let sc = &resp["result"]["structuredContent"];
+            assert_eq!(
+                sc["verdict"], "BLOCK",
+                "symlink {alias_str} -> .env must BLOCK"
+            );
+            assert_eq!(sc["rpc_code"], -32022);
+        }
+
+        // Bare extensionless relative symlink `alias -> .env` evaluated via CWD must also BLOCK.
+        let bare_alias = dir.path.join("alias");
+        std::os::unix::fs::symlink(&secret_env, &bare_alias)?;
+        let bin = env!("CARGO_BIN_EXE_monaa-guard");
+        let mut child = std::process::Command::new(bin)
+            .arg("mcp")
+            .current_dir(&dir.path)
+            .env("HOME", &dir.path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            let req1 = json!({
+                "jsonrpc": "2.0",
+                "id": 941,
+                "method": "tools/call",
+                "params": {
+                    "name": "monaa_check_command_safety",
+                    "arguments": { "tool_name": "read_file", "candidate_input": "alias", "path": "alias" }
+                }
+            });
+            let req2 = json!({
+                "jsonrpc": "2.0",
+                "id": 942,
+                "method": "tools/call",
+                "params": {
+                    "name": "monaa_check_command_safety",
+                    "arguments": { "tool_name": "bash", "candidate_input": "cat alias" }
+                }
+            });
+            writeln!(stdin, "{req1}")?;
+            writeln!(stdin, "{req2}")?;
+            stdin.flush()?;
+        }
+        let out = child.wait_with_output()?;
+        assert!(out.status.success());
+        let stdout_s = String::from_utf8_lossy(&out.stdout);
+        let resps: Vec<Value> = stdout_s
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .collect();
+        assert_eq!(
+            resps.len(),
+            2,
+            "expected 2 MCP responses for bare alias checks"
+        );
+        for resp in resps {
+            let sc = &resp["result"]["structuredContent"];
+            assert_eq!(
+                sc["verdict"], "BLOCK",
+                "bare CWD symlink alias -> .env must BLOCK: {sc}"
+            );
+            assert_eq!(sc["rpc_code"], -32022);
+        }
+    }
+
+    Ok(())
+}
