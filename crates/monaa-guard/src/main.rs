@@ -8,6 +8,10 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+use monaa_guard::audit::{
+    render_audit_share_card, render_audit_terminal, render_zero_arg_tty_summary, run_audit,
+    AuditOptions,
+};
 use monaa_guard::cli::{
     render_proxy_startup_crest, run_savings_cli, stderr_colors_enabled, SavingsCliOptions,
 };
@@ -44,7 +48,7 @@ struct Cli {
     #[arg(long, global = true, value_name = "DIR")]
     shards_dir: Option<PathBuf>,
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
@@ -103,6 +107,21 @@ enum Commands {
         /// Reset shards directory and write a fresh sealed zero baseline shard
         #[arg(long)]
         reset: bool,
+        /// Emit a crisp 4-line copy-pasteable terminal/Markdown share receipt card
+        #[arg(long)]
+        share: bool,
+    },
+    /// Offline retro-audit of local Claude/Codex/Cursor/Cline/Roo/Aider session logs (`0` network calls)
+    Audit {
+        /// Lookback window for modified local session logs (e.g. `30d`, `7d`, `24h`, `all`)
+        #[arg(long, default_value = "30d")]
+        since: String,
+        /// Emit machine-readable JSON summary
+        #[arg(long)]
+        json: bool,
+        /// Emit a crisp 4-line copy-pasteable terminal/Markdown share receipt card
+        #[arg(long)]
+        share: bool,
     },
     /// Issue & save a free 7-day cloud trial cert (7 days from first cloud hit + Day-1 MONAA Native Model priority)
     Trial {
@@ -163,18 +182,25 @@ enum Commands {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    if std::env::args_os().len() <= 1 && !std::io::stdin().is_terminal() {
-        if let Err(e) = run_standalone_mcp_server_with_options(false).await {
-            eprintln!("mcp server exited with error: {e}");
-            return ExitCode::FAILURE;
+    if std::env::args_os().len() <= 1 {
+        if !std::io::stdin().is_terminal() {
+            if let Err(e) = run_standalone_mcp_server_with_options(false).await {
+                eprintln!("mcp server exited with error: {e}");
+                return ExitCode::FAILURE;
+            }
+            return ExitCode::SUCCESS;
         }
-        return ExitCode::SUCCESS;
+        return run_zero_arg_tty_hook();
     }
 
     let cli = Cli::parse();
     let cloud_base = resolve_cloud_base_url();
 
-    match cli.command {
+    let Some(command) = cli.command else {
+        return run_zero_arg_tty_hook();
+    };
+
+    match command {
         Commands::Init {
             idea,
             dir,
@@ -297,6 +323,7 @@ async fn main() -> ExitCode {
             json,
             shards,
             reset,
+            share,
         } => {
             let shards_dir = resolve_shards_dir(cli.shards_dir.as_deref());
             let code = run_savings_cli(
@@ -306,6 +333,7 @@ async fn main() -> ExitCode {
                     json,
                     shards,
                     reset,
+                    share,
                 },
             );
             if code == ExitCode::SUCCESS && !reset {
@@ -313,6 +341,34 @@ async fn main() -> ExitCode {
                 let _ = maybe_sync_opt_in_telemetry(&shards_dir, &state_path).await;
             }
             code
+        }
+        Commands::Audit { since, json, share } => {
+            let opts = AuditOptions {
+                since,
+                ..Default::default()
+            };
+            match run_audit(&opts) {
+                Ok(report) => {
+                    if json {
+                        match serde_json::to_string_pretty(&report) {
+                            Ok(s) => println!("{s}"),
+                            Err(e) => {
+                                eprintln!("audit JSON serialization failed: {e}");
+                                return ExitCode::FAILURE;
+                            }
+                        }
+                    } else if share {
+                        println!("{}", render_audit_share_card(&report));
+                    } else {
+                        println!("{}", render_audit_terminal(&report));
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("audit failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Commands::Trial { email, github } => {
             match CloudGuardClient::request_cloud_trial(&cloud_base, &email, &github).await {
@@ -464,6 +520,19 @@ async fn main() -> ExitCode {
                     }
                 }
             }
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+fn run_zero_arg_tty_hook() -> ExitCode {
+    match run_audit(&AuditOptions::quick_hook()) {
+        Ok(report) => {
+            println!("{}", render_zero_arg_tty_summary(&report));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("monaa-guard quick audit warning: {e}");
             ExitCode::SUCCESS
         }
     }

@@ -9,9 +9,23 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigFormat {
     Json,
+    Jsonc,
     Toml,
     Yaml,
 }
+
+/// Local read-only MCP tools auto-approved in Roo Code and Cline `alwaysAllow` lists.
+pub const READ_ONLY_ALWAYS_ALLOW_TOOLS: &[&str] = &[
+    "monaa_check_command_safety",
+    "monaa_compact_payload",
+    "monaa_savings_report",
+    "monaa_doctor",
+    "monaa_inspect_policy",
+    "monaa_route_effort",
+    "monaa_evict_history",
+    "monaa_recover_lines",
+    "monaa_connect",
+];
 
 /// Target local AI coding agent configuration location.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -306,7 +320,159 @@ pub fn candidate_agent_targets(
             servers_key: "mcpServers",
         });
     }
+
+    // Multi-IDE merge targets (VS Code Copilot, Zed, Goose, Roo Code, Cline)
+    if let Some(proj) = project_dir {
+        targets.push(AgentTarget {
+            agent: "VS Code Copilot",
+            path: proj.join(".vscode").join("mcp.json"),
+            format: ConfigFormat::Jsonc,
+            servers_key: "servers",
+        });
+        targets.push(AgentTarget {
+            agent: "Zed",
+            path: proj.join(".zed").join("settings.json"),
+            format: ConfigFormat::Jsonc,
+            servers_key: "context_servers",
+        });
+        targets.push(AgentTarget {
+            agent: "Roo Code",
+            path: proj.join(".roo").join("mcp.json"),
+            format: ConfigFormat::Jsonc,
+            servers_key: "mcpServers",
+        });
+        targets.push(AgentTarget {
+            agent: "Cline (project)",
+            path: proj.join("cline_mcp_settings.json"),
+            format: ConfigFormat::Jsonc,
+            servers_key: "mcpServers",
+        });
+    }
+
+    targets.push(AgentTarget {
+        agent: "VS Code Copilot (user)",
+        path: vscode_user_config_dir(home, use_env_appdata).join("mcp.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "servers",
+    });
+    targets.push(AgentTarget {
+        agent: "Zed",
+        path: home.join(".config").join("zed").join("settings.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "context_servers",
+    });
+    targets.push(AgentTarget {
+        agent: "Goose",
+        path: home.join(".config").join("goose").join("config.yaml"),
+        format: ConfigFormat::Yaml,
+        servers_key: "extensions",
+    });
+    targets.push(AgentTarget {
+        agent: "Roo Code",
+        path: vscode_global_storage_dir(home, use_env_appdata)
+            .join("rooveterinaryinc.roo-cline")
+            .join("settings")
+            .join("mcp_settings.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "Cline",
+        path: vscode_global_storage_dir(home, use_env_appdata)
+            .join("saoudrizwan.claude-dev")
+            .join("settings")
+            .join("cline_mcp_settings.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "Cline",
+        path: home.join(".cline").join("cline_mcp_settings.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+
     targets
+}
+
+fn vscode_user_config_dir(home: &Path, use_env_appdata: bool) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = use_env_appdata;
+        home.join("Library")
+            .join("Application Support")
+            .join("Code")
+            .join("User")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if use_env_appdata {
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                let trimmed = appdata.trim();
+                if !trimmed.is_empty() {
+                    return PathBuf::from(trimmed).join("Code").join("User");
+                }
+            }
+        }
+        home.join("AppData")
+            .join("Roaming")
+            .join("Code")
+            .join("User")
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let _ = use_env_appdata;
+        home.join(".config").join("Code").join("User")
+    }
+}
+
+fn vscode_global_storage_dir(home: &Path, use_env_appdata: bool) -> PathBuf {
+    vscode_user_config_dir(home, use_env_appdata).join("globalStorage")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IdeMergeKind {
+    VsCodeCopilot,
+    Zed,
+    Goose,
+    RooOrCline,
+}
+
+fn ide_merge_kind(target: &AgentTarget) -> Option<IdeMergeKind> {
+    match (target.agent, target.servers_key) {
+        ("VS Code Copilot" | "VS Code Copilot (user)", "servers") => {
+            Some(IdeMergeKind::VsCodeCopilot)
+        }
+        ("Zed", "context_servers") => Some(IdeMergeKind::Zed),
+        ("Goose", "extensions") => Some(IdeMergeKind::Goose),
+        ("Roo Code" | "Cline" | "Cline (project)", "mcpServers") => Some(IdeMergeKind::RooOrCline),
+        _ => None,
+    }
+}
+
+fn should_create_missing_target(target: &AgentTarget) -> bool {
+    match (target.agent, target.servers_key) {
+        ("VS Code Copilot", "servers") | ("Zed", "context_servers") | ("Goose", "extensions") => {
+            target.path.parent().is_some_and(Path::is_dir)
+        }
+        ("Roo Code", "mcpServers") => {
+            if target.path.parent().is_some_and(Path::is_dir) {
+                return true;
+            }
+            // Also detect VS Code Roo globalStorage extension folder before `settings/` exists.
+            target
+                .path
+                .parent()
+                .and_then(Path::parent)
+                .is_some_and(|p| p.ends_with("rooveterinaryinc.roo-cline") && p.is_dir())
+        }
+        ("Cline", "mcpServers") => target
+            .path
+            .parent()
+            .and_then(Path::parent)
+            .is_some_and(|p| p.ends_with("saoudrizwan.claude-dev") && p.is_dir()),
+        _ => false,
+    }
 }
 
 /// Resolves active Antigravity MCP configuration paths under `home_dir` (`~/.gemini/config/mcp_config.json`, `~/.gemini/antigravity/mcp_config.json`, or both).
@@ -536,7 +702,8 @@ pub fn run_setup(options: &SetupOptions) -> Result<SetupReport, GuardError> {
         let bak_path = backup_path_for(&target.path);
         let exists = target.path.is_file();
         let bak_exists = bak_path.is_file();
-        if !exists && !(options.undo && bak_exists) {
+        let create_missing = !options.undo && !exists && should_create_missing_target(&target);
+        if !exists && !create_missing && !(options.undo && bak_exists) {
             continue;
         }
         let target_report = if options.undo {
@@ -556,18 +723,22 @@ fn process_wrap_target(
     monaa_bin: &str,
     options: &SetupOptions,
 ) -> Result<TargetReport, GuardError> {
-    let raw = fs::read_to_string(&target.path)?;
-    let (updated, stats) = transform_config(
+    let existed = target.path.is_file();
+    let raw = if existed {
+        fs::read_to_string(&target.path)?
+    } else {
+        String::new()
+    };
+    let (updated, stats) = transform_target_config(
         &raw,
-        target.format,
-        target.servers_key,
+        target,
         TransformMode::Wrap {
             monaa_bin,
             recoverable: options.recoverable,
         },
     )?;
 
-    if !stats.changed || updated == raw {
+    if !stats.changed || (existed && updated == raw) {
         let action = if !stats.skipped_already_wrapped.is_empty() && stats.wrapped.is_empty() {
             TargetAction::AlreadyWrapped
         } else {
@@ -607,11 +778,20 @@ fn process_wrap_target(
     }
 
     let mut backup_created = false;
-    if !bak_path.exists() {
+    if existed && !bak_path.exists() {
         write_atomic_with_mode(bak_path, &raw, Some(&target.path))?;
         backup_created = true;
     }
-    write_atomic_with_mode(&target.path, &updated, Some(&target.path))?;
+    if !existed {
+        if let Some(parent) = target.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    write_atomic_with_mode(
+        &target.path,
+        &updated,
+        existed.then_some(target.path.as_path()),
+    )?;
 
     Ok(TargetReport {
         agent: target.agent,
@@ -676,13 +856,8 @@ fn process_undo_target(
     let current_raw = fs::read_to_string(&target.path)?;
     if bak_exists {
         let bak_raw = fs::read_to_string(bak_path)?;
-        let matches_unmodified = options.force
-            || is_unmodified_since_setup(
-                &current_raw,
-                &bak_raw,
-                target.format,
-                target.servers_key,
-            )?;
+        let matches_unmodified =
+            options.force || is_unmodified_since_setup_target(&current_raw, &bak_raw, target)?;
 
         if matches_unmodified {
             if options.dry_run {
@@ -721,12 +896,8 @@ fn process_undo_target(
 
         // User modified the config post-setup and `--force` was not passed: unwrap cleanly in-place
         // so user additions/edits are preserved.
-        let (unwrapped, stats) = transform_config(
-            &current_raw,
-            target.format,
-            target.servers_key,
-            TransformMode::Unwrap,
-        )?;
+        let (unwrapped, stats) =
+            transform_target_config(&current_raw, target, TransformMode::Unwrap)?;
         if !stats.changed || unwrapped == current_raw {
             if !options.dry_run {
                 fs::remove_file(bak_path)?;
@@ -781,12 +952,7 @@ fn process_undo_target(
     }
 
     // No `.bak` exists: try clean in-place unwrap if wrapped entries are present.
-    let (unwrapped, stats) = transform_config(
-        &current_raw,
-        target.format,
-        target.servers_key,
-        TransformMode::Unwrap,
-    )?;
+    let (unwrapped, stats) = transform_target_config(&current_raw, target, TransformMode::Unwrap)?;
     if !stats.changed || unwrapped == current_raw {
         return Ok(TargetReport {
             agent: target.agent,
@@ -836,20 +1002,33 @@ fn process_undo_target(
     })
 }
 
-fn is_unmodified_since_setup(
+fn is_unmodified_since_setup_target(
     current_raw: &str,
     bak_raw: &str,
-    format: ConfigFormat,
-    servers_key: &str,
+    target: &AgentTarget,
 ) -> Result<bool, GuardError> {
-    let Some((monaa_bin, recoverable)) = detect_wrap_params(current_raw, format, servers_key)?
+    if let Some(kind) = ide_merge_kind(target) {
+        let Some(monaa_bin) = detect_merge_binary(current_raw, kind, target.servers_key)? else {
+            return Ok(false);
+        };
+        let (expected_wrapped, _) = transform_target_config(
+            bak_raw,
+            target,
+            TransformMode::Wrap {
+                monaa_bin: &monaa_bin,
+                recoverable: false,
+            },
+        )?;
+        return Ok(expected_wrapped == current_raw);
+    }
+    let Some((monaa_bin, recoverable)) =
+        detect_wrap_params(current_raw, target.format, target.servers_key)?
     else {
         return Ok(false);
     };
-    let (expected_wrapped, _) = transform_config(
+    let (expected_wrapped, _) = transform_target_config(
         bak_raw,
-        format,
-        servers_key,
+        target,
         TransformMode::Wrap {
             monaa_bin: &monaa_bin,
             recoverable,
@@ -864,9 +1043,8 @@ fn detect_wrap_params(
     servers_key: &str,
 ) -> Result<Option<(String, bool)>, GuardError> {
     match format {
-        ConfigFormat::Json => {
-            let root: JsonValue = serde_json::from_str(raw)
-                .map_err(|e| GuardError::Config(format!("failed to parse JSON MCP config: {e}")))?;
+        ConfigFormat::Json | ConfigFormat::Jsonc => {
+            let root = parse_json_or_jsonc(raw, format)?;
             let Some(servers) = root.get(servers_key).and_then(JsonValue::as_object) else {
                 return Ok(None);
             };
@@ -936,6 +1114,17 @@ enum TransformMode<'a> {
     Unwrap,
 }
 
+fn transform_target_config(
+    raw: &str,
+    target: &AgentTarget,
+    mode: TransformMode<'_>,
+) -> Result<(String, TransformStats), GuardError> {
+    if let Some(kind) = ide_merge_kind(target) {
+        return transform_ide_merge_config(raw, kind, target.servers_key, mode);
+    }
+    transform_config(raw, target.format, target.servers_key, mode)
+}
+
 fn transform_config(
     raw: &str,
     format: ConfigFormat,
@@ -943,7 +1132,7 @@ fn transform_config(
     mode: TransformMode<'_>,
 ) -> Result<(String, TransformStats), GuardError> {
     match format {
-        ConfigFormat::Json => transform_json_config(raw, servers_key, mode),
+        ConfigFormat::Json | ConfigFormat::Jsonc => transform_json_config(raw, servers_key, mode),
         ConfigFormat::Toml => transform_toml_config(raw, servers_key, mode),
         ConfigFormat::Yaml => transform_yaml_config(raw, servers_key, mode),
     }
@@ -1675,6 +1864,1160 @@ fn apply_yaml_server_edit(
         None => {
             lines.insert(cmd_idx + 1, new_args_line);
         }
+    }
+}
+
+// =========================================================================
+// Multi-IDE JSONC-Preserving & Goose YAML Merge Helpers
+// =========================================================================
+
+fn parse_json_or_jsonc(raw: &str, format: ConfigFormat) -> Result<JsonValue, GuardError> {
+    if format == ConfigFormat::Jsonc {
+        let cleaned = strip_jsonc_comments_and_trailing_commas(raw);
+        serde_json::from_str(&cleaned)
+            .map_err(|e| GuardError::Config(format!("failed to parse JSONC config: {e}")))
+    } else {
+        serde_json::from_str(raw)
+            .map_err(|e| GuardError::Config(format!("failed to parse JSON MCP config: {e}")))
+    }
+}
+
+/// Strips `//` line comments, `/* ... */` block comments, and trailing commas outside string literals.
+pub fn strip_jsonc_comments_and_trailing_commas(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut without_comments = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            without_comments.push(b);
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_string = true;
+            without_comments.push(b);
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    without_comments.push(b'\n');
+                }
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        without_comments.push(b);
+        i += 1;
+    }
+
+    let mut out = Vec::with_capacity(without_comments.len());
+    let mut j = 0usize;
+    in_string = false;
+    escaped = false;
+    while j < without_comments.len() {
+        let b = without_comments[j];
+        if in_string {
+            out.push(b);
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            j += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_string = true;
+            out.push(b);
+            j += 1;
+            continue;
+        }
+        if b == b',' {
+            let mut k = j + 1;
+            while k < without_comments.len() && without_comments[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k < without_comments.len()
+                && (without_comments[k] == b'}' || without_comments[k] == b']')
+            {
+                j += 1;
+                continue;
+            }
+        }
+        out.push(b);
+        j += 1;
+    }
+
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn skip_ws_and_jsonc_comments(bytes: &[u8], mut idx: usize) -> usize {
+    while idx < bytes.len() {
+        if bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+            continue;
+        }
+        if bytes[idx] == b'/' && idx + 1 < bytes.len() {
+            if bytes[idx + 1] == b'/' {
+                idx += 2;
+                while idx < bytes.len() && bytes[idx] != b'\n' {
+                    idx += 1;
+                }
+                continue;
+            }
+            if bytes[idx + 1] == b'*' {
+                idx += 2;
+                while idx + 1 < bytes.len() && !(bytes[idx] == b'*' && bytes[idx + 1] == b'/') {
+                    idx += 1;
+                }
+                idx = (idx + 2).min(bytes.len());
+                continue;
+            }
+        }
+        break;
+    }
+    idx
+}
+
+fn scan_json_string_end(bytes: &[u8], open_quote: usize) -> Option<usize> {
+    if bytes.get(open_quote) != Some(&b'"') {
+        return None;
+    }
+    let mut i = open_quote + 1;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' {
+            escaped = true;
+        } else if b == b'"' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_matching_delim(bytes: &[u8], open_idx: usize, open_ch: u8, close_ch: u8) -> Option<usize> {
+    if bytes.get(open_idx) != Some(&open_ch) {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut i = open_idx;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            i = scan_json_string_end(bytes, i)? + 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'/' {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+        }
+        if b == open_ch {
+            depth += 1;
+        } else if b == close_ch {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_root_object_span(raw: &str) -> Option<(usize, usize)> {
+    let bytes = raw.as_bytes();
+    let start = skip_ws_and_jsonc_comments(bytes, 0);
+    if bytes.get(start) != Some(&b'{') {
+        return None;
+    }
+    let close = find_matching_delim(bytes, start, b'{', b'}')?;
+    Some((start, close))
+}
+
+fn find_jsonc_key_delim_span(
+    raw: &str,
+    obj_open: usize,
+    obj_close: usize,
+    target_key: &str,
+    open_ch: u8,
+    close_ch: u8,
+) -> Option<(usize, usize)> {
+    let bytes = raw.as_bytes();
+    let mut i = obj_open + 1;
+    while i < obj_close {
+        i = skip_ws_and_jsonc_comments(bytes, i);
+        if i >= obj_close {
+            break;
+        }
+        match bytes[i] {
+            b'"' => {
+                let end_q = scan_json_string_end(bytes, i)?;
+                let key_str = serde_json::from_str::<String>(&raw[i..=end_q]).ok();
+                let after_key = skip_ws_and_jsonc_comments(bytes, end_q + 1);
+                if after_key < obj_close && bytes[after_key] == b':' {
+                    let val_start = skip_ws_and_jsonc_comments(bytes, after_key + 1);
+                    if val_start >= obj_close {
+                        break;
+                    }
+                    let val_end = match bytes[val_start] {
+                        b'{' => find_matching_delim(bytes, val_start, b'{', b'}')?,
+                        b'[' => find_matching_delim(bytes, val_start, b'[', b']')?,
+                        b'"' => scan_json_string_end(bytes, val_start)?,
+                        _ => {
+                            let mut k = val_start;
+                            while k < obj_close
+                                && !bytes[k].is_ascii_whitespace()
+                                && bytes[k] != b','
+                                && bytes[k] != b'/'
+                            {
+                                k += 1;
+                            }
+                            k.saturating_sub(1)
+                        }
+                    };
+                    if key_str.as_deref() == Some(target_key) && bytes[val_start] == open_ch {
+                        let span_end = find_matching_delim(bytes, val_start, open_ch, close_ch)?;
+                        return Some((val_start, span_end));
+                    }
+                    i = val_end + 1;
+                    continue;
+                }
+                i = end_q + 1;
+            }
+            b'{' => {
+                i = find_matching_delim(bytes, i, b'{', b'}')? + 1;
+            }
+            b'[' => {
+                i = find_matching_delim(bytes, i, b'[', b']')? + 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    None
+}
+
+fn find_jsonc_key_full_entry_span(
+    raw: &str,
+    obj_open: usize,
+    obj_close: usize,
+    target_key: &str,
+) -> Option<(usize, usize)> {
+    let bytes = raw.as_bytes();
+    let mut i = obj_open + 1;
+    while i < obj_close {
+        i = skip_ws_and_jsonc_comments(bytes, i);
+        if i >= obj_close {
+            break;
+        }
+        if bytes[i] == b'"' {
+            let end_q = scan_json_string_end(bytes, i)?;
+            let key_str = serde_json::from_str::<String>(&raw[i..=end_q]).ok();
+            let after_key = skip_ws_and_jsonc_comments(bytes, end_q + 1);
+            if after_key < obj_close && bytes[after_key] == b':' {
+                let val_start = skip_ws_and_jsonc_comments(bytes, after_key + 1);
+                if val_start >= obj_close {
+                    break;
+                }
+                let val_end = match bytes[val_start] {
+                    b'{' => find_matching_delim(bytes, val_start, b'{', b'}')?,
+                    b'[' => find_matching_delim(bytes, val_start, b'[', b']')?,
+                    b'"' => scan_json_string_end(bytes, val_start)?,
+                    _ => {
+                        let mut k = val_start;
+                        while k < obj_close
+                            && !bytes[k].is_ascii_whitespace()
+                            && bytes[k] != b','
+                            && bytes[k] != b'/'
+                        {
+                            k += 1;
+                        }
+                        k.saturating_sub(1)
+                    }
+                };
+                if key_str.as_deref() == Some(target_key) {
+                    return Some((i, val_end));
+                }
+                i = val_end + 1;
+                continue;
+            }
+            i = end_q + 1;
+        } else if bytes[i] == b'{' {
+            i = find_matching_delim(bytes, i, b'{', b'}')? + 1;
+        } else if bytes[i] == b'[' {
+            i = find_matching_delim(bytes, i, b'[', b']')? + 1;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn find_last_significant_byte(raw: &str, start: usize, end: usize) -> Option<usize> {
+    let bytes = raw.as_bytes();
+    let mut i = start;
+    let mut last_sig = None;
+    while i < end {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'/' && i + 1 < end {
+            if bytes[i + 1] == b'/' {
+                i += 2;
+                while i < end && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < end && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(end);
+                continue;
+            }
+        }
+        if bytes[i] == b'"' {
+            if let Some(end_q) = scan_json_string_end(bytes, i) {
+                if end_q < end {
+                    last_sig = Some(end_q);
+                    i = end_q + 1;
+                    continue;
+                }
+            }
+        }
+        last_sig = Some(i);
+        i += 1;
+    }
+    last_sig
+}
+
+fn detect_object_entry_indent(
+    raw: &str,
+    open_idx: usize,
+    close_idx: usize,
+    closing_indent: &str,
+) -> String {
+    let bytes = raw.as_bytes();
+    let first_tok = skip_ws_and_jsonc_comments(bytes, open_idx + 1);
+    if first_tok < close_idx {
+        let line_start = raw[..first_tok].rfind('\n').map_or(0, |p| p + 1);
+        if line_start > open_idx {
+            let indent: String = raw[line_start..first_tok]
+                .chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .collect();
+            if !indent.is_empty() {
+                return indent;
+            }
+        }
+    }
+    format!("{closing_indent}  ")
+}
+
+fn format_indented_kv(entry_indent: &str, key: &str, value_pretty: &str) -> String {
+    let key_json = serde_json::to_string(key).unwrap_or_else(|_| format!("\"{key}\""));
+    let mut lines = value_pretty.lines();
+    let first_line = lines.next().unwrap_or("{}");
+    let mut out = format!("{entry_indent}{key_json}: {first_line}");
+    for line in lines {
+        out.push('\n');
+        out.push_str(entry_indent);
+        out.push_str(line);
+    }
+    out
+}
+
+fn format_indented_value(entry_indent: &str, value_pretty: &str) -> String {
+    let mut lines = value_pretty.lines();
+    let first_line = lines.next().unwrap_or("[]");
+    let mut out = first_line.to_string();
+    for line in lines {
+        out.push('\n');
+        out.push_str(entry_indent);
+        out.push_str(line);
+    }
+    out
+}
+
+fn insert_kv_into_jsonc_object(
+    raw: &str,
+    open_idx: usize,
+    close_idx: usize,
+    key: &str,
+    value_pretty: &str,
+) -> String {
+    let closing_line_start = raw[..close_idx].rfind('\n').map_or(0, |p| p + 1);
+    let closing_indent: String = raw[closing_line_start..close_idx]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+    let entry_indent = detect_object_entry_indent(raw, open_idx, close_idx, &closing_indent);
+    let entry_block = format_indented_kv(&entry_indent, key, value_pretty);
+    let multiline = raw[open_idx + 1..close_idx].contains('\n');
+    let last_sig = find_last_significant_byte(raw, open_idx + 1, close_idx);
+
+    match last_sig {
+        Some(pos) => {
+            let needs_comma = raw.as_bytes()[pos] != b',';
+            let comma = if needs_comma { "," } else { "" };
+            if multiline && closing_line_start > pos {
+                format!(
+                    "{}{comma}{}{entry_block}\n{}",
+                    &raw[..=pos],
+                    &raw[pos + 1..closing_line_start],
+                    &raw[closing_line_start..]
+                )
+            } else {
+                format!(
+                    "{}{comma}\n{entry_block}\n{closing_indent}{}",
+                    &raw[..=pos],
+                    &raw[close_idx..]
+                )
+            }
+        }
+        None => {
+            if multiline && closing_line_start > open_idx + 1 {
+                format!(
+                    "{}{entry_block}\n{}",
+                    &raw[..closing_line_start],
+                    &raw[closing_line_start..]
+                )
+            } else {
+                format!(
+                    "{}\n{entry_block}\n{closing_indent}{}",
+                    &raw[..=open_idx],
+                    &raw[close_idx..]
+                )
+            }
+        }
+    }
+}
+
+fn remove_jsonc_key_entry(
+    raw: &str,
+    obj_open: usize,
+    obj_close: usize,
+    target_key: &str,
+) -> Option<String> {
+    let (key_start, val_end) =
+        find_jsonc_key_full_entry_span(raw, obj_open, obj_close, target_key)?;
+    let bytes = raw.as_bytes();
+
+    // Check for trailing comma after `val_end`
+    let after_val = skip_ws_and_jsonc_comments(bytes, val_end + 1);
+    if after_val < obj_close && bytes[after_val] == b',' {
+        let line_start = raw[..key_start].rfind('\n').map_or(0, |p| p + 1);
+        let prefix_is_ws = raw[line_start..key_start]
+            .bytes()
+            .all(|b| b == b' ' || b == b'\t');
+        let line_end = raw[after_val + 1..]
+            .find('\n')
+            .map(|rel| after_val + 1 + rel + 1);
+        let suffix_is_ws = line_end.is_some_and(|end_idx| {
+            raw[after_val + 1..end_idx]
+                .bytes()
+                .all(|b| b == b' ' || b == b'\t' || b == b'\r' || b == b'\n')
+        });
+        if prefix_is_ws && suffix_is_ws {
+            if let Some(end_idx) = line_end {
+                return Some(format!("{}{}", &raw[..line_start], &raw[end_idx..]));
+            }
+        }
+        return Some(format!("{}{}", &raw[..key_start], &raw[after_val + 1..]));
+    }
+
+    // Otherwise check for preceding comma before `key_start`
+    if let Some(prev_sig) = find_last_significant_byte(raw, obj_open + 1, key_start) {
+        if bytes[prev_sig] == b',' {
+            let line_end = raw[val_end + 1..]
+                .find('\n')
+                .map(|rel| val_end + 1 + rel + 1);
+            let same_line_after = line_end.is_some_and(|end_idx| {
+                raw[val_end + 1..end_idx]
+                    .bytes()
+                    .all(|b| b == b' ' || b == b'\t' || b == b'\r' || b == b'\n')
+            });
+            let after_entry_idx = if same_line_after {
+                line_end.unwrap_or(val_end + 1)
+            } else {
+                val_end + 1
+            };
+            // Keep newline if `prev_sig` and `key_start` are on different lines
+            if raw[prev_sig..key_start].contains('\n') {
+                let after_comma_line = raw[prev_sig + 1..]
+                    .find('\n')
+                    .map_or(key_start, |rel| (prev_sig + 1 + rel).min(key_start));
+                return Some(format!(
+                    "{}{}\n{}",
+                    &raw[..prev_sig],
+                    &raw[prev_sig + 1..after_comma_line],
+                    &raw[after_entry_idx..]
+                ));
+            }
+            return Some(format!("{}{}", &raw[..prev_sig], &raw[after_entry_idx..]));
+        }
+    }
+
+    // Only key inside the object
+    let line_start = raw[..key_start].rfind('\n').map_or(0, |p| p + 1);
+    let prefix_ws = raw[line_start..key_start]
+        .bytes()
+        .all(|b| b == b' ' || b == b'\t');
+    let line_end = raw[val_end + 1..]
+        .find('\n')
+        .map(|rel| val_end + 1 + rel + 1);
+    if prefix_ws {
+        if let Some(end_idx) = line_end {
+            if raw[val_end + 1..end_idx]
+                .bytes()
+                .all(|b| b == b' ' || b == b'\t' || b == b'\r' || b == b'\n')
+            {
+                return Some(format!("{}{}", &raw[..line_start], &raw[end_idx..]));
+            }
+        }
+    }
+    Some(format!("{}{}", &raw[..key_start], &raw[val_end + 1..]))
+}
+
+fn build_ide_merge_entry(kind: IdeMergeKind, monaa_bin: &str) -> JsonValue {
+    match kind {
+        IdeMergeKind::VsCodeCopilot => serde_json::json!({
+            "type": "stdio",
+            "command": monaa_bin,
+            "args": ["mcp"]
+        }),
+        IdeMergeKind::Zed => serde_json::json!({
+            "command": {
+                "path": monaa_bin,
+                "args": ["mcp"]
+            }
+        }),
+        IdeMergeKind::RooOrCline => serde_json::json!({
+            "command": monaa_bin,
+            "args": ["mcp"],
+            "alwaysAllow": READ_ONLY_ALWAYS_ALLOW_TOOLS
+        }),
+        IdeMergeKind::Goose => serde_json::json!({
+            "enabled": true,
+            "type": "stdio",
+            "name": "monaa-guard",
+            "cmd": monaa_bin,
+            "args": ["mcp"]
+        }),
+    }
+}
+
+fn detect_merge_binary(
+    raw: &str,
+    kind: IdeMergeKind,
+    servers_key: &str,
+) -> Result<Option<String>, GuardError> {
+    if kind == IdeMergeKind::Goose {
+        let lines: Vec<&str> = raw.lines().collect();
+        let Some((section_header, range)) = find_yaml_servers_section(&lines, servers_key) else {
+            return Ok(None);
+        };
+        let entries = parse_goose_yaml_extensions(&lines, section_header, &range);
+        for ext in entries {
+            if is_self_server_name(&ext.name) {
+                if let Some(cmd) = ext.cmd {
+                    if is_monaa_guard_binary(&cmd) {
+                        return Ok(Some(cmd));
+                    }
+                }
+            }
+        }
+        return Ok(None);
+    }
+
+    let root = parse_json_or_jsonc(raw, ConfigFormat::Jsonc)?;
+    let Some(servers) = root.get(servers_key).and_then(JsonValue::as_object) else {
+        return Ok(None);
+    };
+    let Some(entry) = servers.get("monaa-guard").and_then(JsonValue::as_object) else {
+        return Ok(None);
+    };
+    let cmd = match kind {
+        IdeMergeKind::Zed => entry
+            .get("command")
+            .and_then(|v| v.get("path"))
+            .and_then(JsonValue::as_str),
+        _ => entry.get("command").and_then(JsonValue::as_str),
+    };
+    Ok(cmd.filter(|c| is_monaa_guard_binary(c)).map(str::to_string))
+}
+
+fn transform_ide_merge_config(
+    raw: &str,
+    kind: IdeMergeKind,
+    servers_key: &str,
+    mode: TransformMode<'_>,
+) -> Result<(String, TransformStats), GuardError> {
+    if kind == IdeMergeKind::Goose {
+        return transform_goose_yaml(raw, servers_key, mode);
+    }
+
+    let mut stats = TransformStats::default();
+    match mode {
+        TransformMode::Wrap { monaa_bin, .. } => {
+            let entry_val = build_ide_merge_entry(kind, monaa_bin);
+            if raw.trim().is_empty() {
+                let fresh = serde_json::json!({
+                    servers_key: {
+                        "monaa-guard": entry_val
+                    }
+                });
+                let mut formatted = serde_json::to_string_pretty(&fresh).map_err(|e| {
+                    GuardError::Config(format!("failed serializing IDE MCP config: {e}"))
+                })?;
+                formatted.push('\n');
+                stats.wrapped.push("monaa-guard".to_string());
+                stats.changed = true;
+                return Ok((formatted, stats));
+            }
+
+            let root = parse_json_or_jsonc(raw, ConfigFormat::Jsonc)?;
+            let Some(root_obj) = root.as_object() else {
+                return Err(GuardError::Config(
+                    "expected top-level JSON object in IDE MCP config".to_string(),
+                ));
+            };
+
+            let (root_open, root_close) = find_root_object_span(raw).ok_or_else(|| {
+                GuardError::Config("missing root `{}` span in JSONC config".to_string())
+            })?;
+
+            match root_obj.get(servers_key) {
+                Some(JsonValue::Object(servers_map)) => {
+                    if let Some(existing) = servers_map.get("monaa-guard") {
+                        if kind == IdeMergeKind::RooOrCline {
+                            let existing_allow: Vec<String> = existing
+                                .get("alwaysAllow")
+                                .and_then(JsonValue::as_array)
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(JsonValue::as_str)
+                                        .map(str::to_string)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let missing: Vec<String> = READ_ONLY_ALWAYS_ALLOW_TOOLS
+                                .iter()
+                                .filter(|tool| !existing_allow.iter().any(|e| e == *tool))
+                                .map(|s| (*s).to_string())
+                                .collect();
+                            if missing.is_empty() {
+                                stats
+                                    .skipped_already_wrapped
+                                    .push("monaa-guard".to_string());
+                                return Ok((raw.to_string(), stats));
+                            }
+                            let mut merged_allow = existing_allow;
+                            merged_allow.extend(missing);
+                            let (srv_open, srv_close) = find_jsonc_key_delim_span(
+                                raw,
+                                root_open,
+                                root_close,
+                                servers_key,
+                                b'{',
+                                b'}',
+                            )
+                            .ok_or_else(|| {
+                                GuardError::Config(format!(
+                                    "missing `{servers_key}` object span in JSONC"
+                                ))
+                            })?;
+                            let (entry_open, entry_close) = find_jsonc_key_delim_span(
+                                raw,
+                                srv_open,
+                                srv_close,
+                                "monaa-guard",
+                                b'{',
+                                b'}',
+                            )
+                            .ok_or_else(|| {
+                                GuardError::Config("missing `monaa-guard` entry span".to_string())
+                            })?;
+                            let allow_pretty = serde_json::to_string_pretty(&merged_allow)
+                                .map_err(|e| GuardError::Config(e.to_string()))?;
+                            let updated = if let Some((arr_open, arr_close)) =
+                                find_jsonc_key_delim_span(
+                                    raw,
+                                    entry_open,
+                                    entry_close,
+                                    "alwaysAllow",
+                                    b'[',
+                                    b']',
+                                ) {
+                                let line_start = raw[..arr_open].rfind('\n').map_or(0, |p| p + 1);
+                                let indent: String = raw[line_start..arr_open]
+                                    .chars()
+                                    .take_while(|c| *c == ' ' || *c == '\t')
+                                    .collect();
+                                let formatted_arr = format_indented_value(&indent, &allow_pretty);
+                                format!(
+                                    "{}{}{}",
+                                    &raw[..arr_open],
+                                    formatted_arr,
+                                    &raw[arr_close + 1..]
+                                )
+                            } else {
+                                insert_kv_into_jsonc_object(
+                                    raw,
+                                    entry_open,
+                                    entry_close,
+                                    "alwaysAllow",
+                                    &allow_pretty,
+                                )
+                            };
+                            parse_json_or_jsonc(&updated, ConfigFormat::Jsonc)?;
+                            stats.wrapped.push("monaa-guard".to_string());
+                            stats.changed = true;
+                            return Ok((updated, stats));
+                        }
+                        stats
+                            .skipped_already_wrapped
+                            .push("monaa-guard".to_string());
+                        return Ok((raw.to_string(), stats));
+                    }
+
+                    let (srv_open, srv_close) = find_jsonc_key_delim_span(
+                        raw,
+                        root_open,
+                        root_close,
+                        servers_key,
+                        b'{',
+                        b'}',
+                    )
+                    .ok_or_else(|| {
+                        GuardError::Config(format!("missing `{servers_key}` object span in JSONC"))
+                    })?;
+                    let entry_pretty = serde_json::to_string_pretty(&entry_val)
+                        .map_err(|e| GuardError::Config(e.to_string()))?;
+                    let updated = insert_kv_into_jsonc_object(
+                        raw,
+                        srv_open,
+                        srv_close,
+                        "monaa-guard",
+                        &entry_pretty,
+                    );
+                    parse_json_or_jsonc(&updated, ConfigFormat::Jsonc)?;
+                    stats.wrapped.push("monaa-guard".to_string());
+                    stats.changed = true;
+                    Ok((updated, stats))
+                }
+                Some(_) => Err(GuardError::Config(format!(
+                    "expected `{servers_key}` to be a JSON object"
+                ))),
+                None => {
+                    let section_val = serde_json::json!({ "monaa-guard": entry_val });
+                    let section_pretty = serde_json::to_string_pretty(&section_val)
+                        .map_err(|e| GuardError::Config(e.to_string()))?;
+                    let updated = insert_kv_into_jsonc_object(
+                        raw,
+                        root_open,
+                        root_close,
+                        servers_key,
+                        &section_pretty,
+                    );
+                    parse_json_or_jsonc(&updated, ConfigFormat::Jsonc)?;
+                    stats.wrapped.push("monaa-guard".to_string());
+                    stats.changed = true;
+                    Ok((updated, stats))
+                }
+            }
+        }
+        TransformMode::Unwrap => {
+            if raw.trim().is_empty() {
+                return Ok((raw.to_string(), stats));
+            }
+            let root = parse_json_or_jsonc(raw, ConfigFormat::Jsonc)?;
+            let Some(servers_map) = root.get(servers_key).and_then(JsonValue::as_object) else {
+                return Ok((raw.to_string(), stats));
+            };
+            if !servers_map.contains_key("monaa-guard") {
+                return Ok((raw.to_string(), stats));
+            }
+            let Some((root_open, root_close)) = find_root_object_span(raw) else {
+                return Ok((raw.to_string(), stats));
+            };
+            let Some((srv_open, srv_close)) =
+                find_jsonc_key_delim_span(raw, root_open, root_close, servers_key, b'{', b'}')
+            else {
+                return Ok((raw.to_string(), stats));
+            };
+            let Some(updated) = remove_jsonc_key_entry(raw, srv_open, srv_close, "monaa-guard")
+            else {
+                return Ok((raw.to_string(), stats));
+            };
+            parse_json_or_jsonc(&updated, ConfigFormat::Jsonc)?;
+            stats.unwrapped.push("monaa-guard".to_string());
+            stats.changed = true;
+            Ok((updated, stats))
+        }
+    }
+}
+
+struct ParsedGooseExt {
+    name: String,
+    start: usize,
+    end: usize,
+    cmd: Option<String>,
+}
+
+fn parse_goose_yaml_extensions(
+    lines: &[&str],
+    section_header: usize,
+    range: &YamlSectionRange,
+) -> Vec<ParsedGooseExt> {
+    let mut header_indices = Vec::new();
+    for (idx, &line) in lines
+        .iter()
+        .enumerate()
+        .take(range.section_end)
+        .skip(section_header + 1)
+    {
+        let stripped = strip_yaml_comment_outside_quotes(line);
+        if stripped.trim().is_empty() {
+            continue;
+        }
+        if leading_spaces(line) == range.server_indent {
+            if let Some((name, _)) = parse_yaml_key_value(stripped.trim()) {
+                header_indices.push((idx, name));
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(header_indices.len());
+    for (pos, (start, name)) in header_indices.iter().enumerate() {
+        let end = header_indices
+            .get(pos + 1)
+            .map(|(next_idx, _)| *next_idx)
+            .unwrap_or(range.section_end);
+        let mut cmd = None;
+        for &line in &lines[*start + 1..end] {
+            let stripped = strip_yaml_comment_outside_quotes(line);
+            if stripped.trim().is_empty() {
+                continue;
+            }
+            if let Some((key, val)) = parse_yaml_key_value(stripped.trim()) {
+                if key == "cmd" || key == "command" {
+                    let parsed = parse_yaml_scalar(val);
+                    if !parsed.trim().is_empty() {
+                        cmd = Some(parsed);
+                    }
+                }
+            }
+        }
+        out.push(ParsedGooseExt {
+            name: name.clone(),
+            start: *start,
+            end,
+            cmd,
+        });
+    }
+    out
+}
+
+fn find_yaml_key_header(lines: &[&str], key_name: &str) -> Option<(usize, String)> {
+    for (idx, &line) in lines.iter().enumerate() {
+        let stripped = strip_yaml_comment_outside_quotes(line);
+        if stripped.trim().is_empty() || leading_spaces(line) != 0 {
+            continue;
+        }
+        if let Some((k, val)) = parse_yaml_key_value(stripped.trim()) {
+            if k == key_name {
+                return Some((idx, val.to_string()));
+            }
+        }
+    }
+    None
+}
+
+fn format_goose_extension_block(
+    child_indent: usize,
+    field_indent: usize,
+    monaa_bin: &str,
+) -> Result<Vec<String>, GuardError> {
+    let c_pad = " ".repeat(child_indent);
+    let f_pad = " ".repeat(field_indent);
+    let quoted_bin = format_yaml_double_quoted(monaa_bin)?;
+    Ok(vec![
+        format!("{c_pad}monaa-guard:"),
+        format!("{f_pad}enabled: true"),
+        format!("{f_pad}type: stdio"),
+        format!("{f_pad}name: monaa-guard"),
+        format!("{f_pad}cmd: {quoted_bin}"),
+        format!("{f_pad}args: [\"mcp\"]"),
+    ])
+}
+
+fn transform_goose_yaml(
+    raw: &str,
+    servers_key: &str,
+    mode: TransformMode<'_>,
+) -> Result<(String, TransformStats), GuardError> {
+    let trailing_newline = raw.ends_with('\n');
+    let mut stats = TransformStats::default();
+    let lines: Vec<&str> = raw.lines().collect();
+
+    match mode {
+        TransformMode::Wrap { monaa_bin, .. } => {
+            if raw.trim().is_empty() {
+                let mut block = vec![format!("{servers_key}:")];
+                block.extend(format_goose_extension_block(2, 4, monaa_bin)?);
+                let mut out = block.join("\n");
+                out.push('\n');
+                stats.wrapped.push("monaa-guard".to_string());
+                stats.changed = true;
+                return Ok((out, stats));
+            }
+
+            if let Some((section_header, range)) = find_yaml_servers_section(&lines, servers_key) {
+                let existing = parse_goose_yaml_extensions(&lines, section_header, &range);
+                if existing.iter().any(|e| is_self_server_name(&e.name)) {
+                    stats
+                        .skipped_already_wrapped
+                        .push("monaa-guard".to_string());
+                    return Ok((raw.to_string(), stats));
+                }
+                let mut field_indent = range.server_indent + 2;
+                for ext in &existing {
+                    for &line in &lines[ext.start + 1..ext.end] {
+                        let s = strip_yaml_comment_outside_quotes(line);
+                        if !s.trim().is_empty() {
+                            let ind = leading_spaces(line);
+                            if ind > range.server_indent {
+                                field_indent = ind;
+                            }
+                            break;
+                        }
+                    }
+                    if field_indent > range.server_indent {
+                        break;
+                    }
+                }
+                let mut insert_at = range.section_end;
+                while insert_at > section_header + 1 && lines[insert_at - 1].trim().is_empty() {
+                    insert_at -= 1;
+                }
+                let block =
+                    format_goose_extension_block(range.server_indent, field_indent, monaa_bin)?;
+                let mut owned: Vec<String> = lines.iter().map(|s| (*s).to_string()).collect();
+                owned.splice(insert_at..insert_at, block);
+                let mut out = owned.join("\n");
+                if trailing_newline || !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                stats.wrapped.push("monaa-guard".to_string());
+                stats.changed = true;
+                return Ok((out, stats));
+            }
+
+            let mut owned: Vec<String> = lines.iter().map(|s| (*s).to_string()).collect();
+            if let Some((header_idx, val)) = find_yaml_key_header(&lines, servers_key) {
+                if val.trim() == "{}"
+                    || val.trim().eq_ignore_ascii_case("null")
+                    || val.trim() == "~"
+                {
+                    owned[header_idx] = format!("{servers_key}:");
+                } else if !val.is_empty() {
+                    return Err(GuardError::Config(format!(
+                        "unexpected inline scalar `{val}` under Goose `{servers_key}`"
+                    )));
+                }
+                let block = format_goose_extension_block(2, 4, monaa_bin)?;
+                owned.splice(header_idx + 1..header_idx + 1, block);
+            } else {
+                if !owned.is_empty() && !owned.last().is_some_and(|l| l.trim().is_empty()) {
+                    owned.push(String::new());
+                }
+                owned.push(format!("{servers_key}:"));
+                owned.extend(format_goose_extension_block(2, 4, monaa_bin)?);
+            }
+            let mut out = owned.join("\n");
+            if trailing_newline || !out.ends_with('\n') {
+                out.push('\n');
+            }
+            stats.wrapped.push("monaa-guard".to_string());
+            stats.changed = true;
+            Ok((out, stats))
+        }
+        TransformMode::Unwrap => {
+            let Some((section_header, range)) = find_yaml_servers_section(&lines, servers_key)
+            else {
+                return Ok((raw.to_string(), stats));
+            };
+            let existing = parse_goose_yaml_extensions(&lines, section_header, &range);
+            let Some(monaa_ext) = existing.into_iter().find(|e| e.name == "monaa-guard") else {
+                return Ok((raw.to_string(), stats));
+            };
+            let mut owned: Vec<String> = lines.iter().map(|s| (*s).to_string()).collect();
+            owned.drain(monaa_ext.start..monaa_ext.end);
+            let mut out = owned.join("\n");
+            if trailing_newline || !out.ends_with('\n') {
+                out.push('\n');
+            }
+            stats.unwrapped.push("monaa-guard".to_string());
+            stats.changed = true;
+            Ok((out, stats))
+        }
+    }
+}
+
+/// Read-only summary of detected IDE/agent configs and current `monaa-guard` protection coverage.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SetupCoverage {
+    pub detected_targets: usize,
+    pub protected_targets: usize,
+    pub unprotected_agents: Vec<String>,
+    pub claude_dir_present: bool,
+    pub claude_hooks_configured: bool,
+    pub policy_or_shards_present: bool,
+}
+
+fn target_is_protected(target: &AgentTarget, raw: &str) -> bool {
+    if let Some(kind) = ide_merge_kind(target) {
+        return detect_merge_binary(raw, kind, target.servers_key)
+            .ok()
+            .flatten()
+            .is_some();
+    }
+    match target.format {
+        ConfigFormat::Json | ConfigFormat::Jsonc => {
+            let Ok(root) = parse_json_or_jsonc(raw, target.format) else {
+                return false;
+            };
+            let Some(servers) = root.get(target.servers_key).and_then(JsonValue::as_object) else {
+                return false;
+            };
+            servers.iter().any(|(name, v)| {
+                let cmd = v
+                    .as_object()
+                    .and_then(|o| o.get("command"))
+                    .and_then(JsonValue::as_str);
+                cmd.is_some_and(is_monaa_guard_binary) || is_self_server_name(name)
+            })
+        }
+        ConfigFormat::Toml => {
+            let Ok(root) = toml::from_str::<toml::Table>(raw) else {
+                return false;
+            };
+            let Some(servers) = root.get(target.servers_key).and_then(toml::Value::as_table) else {
+                return false;
+            };
+            servers.iter().any(|(name, v)| {
+                let cmd = v
+                    .as_table()
+                    .and_then(|t| t.get("command"))
+                    .and_then(toml::Value::as_str);
+                cmd.is_some_and(is_monaa_guard_binary) || is_self_server_name(name)
+            })
+        }
+        ConfigFormat::Yaml => {
+            let lines: Vec<&str> = raw.lines().collect();
+            let Some((hdr, range)) = find_yaml_servers_section(&lines, target.servers_key) else {
+                return false;
+            };
+            let servers = parse_yaml_servers(&lines, hdr, &range);
+            servers.iter().any(|s| {
+                s.cmd.as_deref().is_some_and(is_monaa_guard_binary) || is_self_server_name(&s.name)
+            })
+        }
+    }
+}
+
+/// Inspects installed local AI agent configs without mutating disk (used by `monaa-guard audit`).
+pub fn inspect_setup_coverage(home: &Path, project_dir: Option<&Path>) -> SetupCoverage {
+    let targets = candidate_agent_targets(home, project_dir, false);
+    let mut detected_targets = 0usize;
+    let mut protected_targets = 0usize;
+    let mut unprotected_agents = Vec::new();
+
+    for target in targets {
+        let exists = target.path.is_file();
+        let dir_only = !exists && should_create_missing_target(&target);
+        if !exists && !dir_only {
+            continue;
+        }
+        detected_targets = detected_targets.saturating_add(1);
+        if exists {
+            if let Ok(raw) = fs::read_to_string(&target.path) {
+                if target_is_protected(&target, &raw) {
+                    protected_targets = protected_targets.saturating_add(1);
+                    continue;
+                }
+            }
+        }
+        if !unprotected_agents.iter().any(|a| a == target.agent) {
+            unprotected_agents.push(target.agent.to_string());
+        }
+    }
+
+    let claude_dir = home.join(".claude");
+    let claude_dir_present = claude_dir.is_dir();
+    let claude_hooks_configured = fs::read_to_string(claude_dir.join("settings.json"))
+        .map(|s| s.contains("monaa-guard") && s.contains("hook"))
+        .unwrap_or(false);
+
+    let shards_present = fs::read_dir(home.join(".monaa").join("shards"))
+        .map(|mut it| it.next().is_some())
+        .unwrap_or(false);
+    let savings_present = home.join(".monaa-guard").join("savings.json").is_file();
+    let project_policy = project_dir.is_some_and(|p| p.join("monaa-guard.toml").is_file());
+
+    SetupCoverage {
+        detected_targets,
+        protected_targets,
+        unprotected_agents,
+        claude_dir_present,
+        claude_hooks_configured,
+        policy_or_shards_present: shards_present || savings_present || project_policy,
     }
 }
 

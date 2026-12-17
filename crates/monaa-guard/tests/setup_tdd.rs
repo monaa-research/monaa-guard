@@ -749,3 +749,260 @@ fn setup_handles_universal_antigravity_config_and_dual_paths_with_undo(
     assert_eq!(fs::read_to_string(&ag_path)?, CLAUDE_SAMPLE);
     Ok(())
 }
+
+#[test]
+fn setup_merges_vscode_zed_jsonc_goose_yaml_roo_and_cline_preserving_siblings(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let home = TempHome::new("multi_ide_home")?;
+    let proj = TempHome::new("multi_ide_proj")?;
+    let bin = PathBuf::from("/opt/monaa/bin/monaa-guard");
+
+    let vscode_raw = r#"{
+  // VS Code Copilot config
+  "servers": {
+    "existing-node": { "type": "stdio", "command": "node", "args": ["srv.js"] }
+  }
+}
+"#;
+    let zed_proj_raw = r#"{
+  // User comment in Zed project JSONC!
+  "theme": "One Dark",
+  "docs_url": "https://zed.dev/docs",
+  "context_servers": {
+    "existing-zed": { "command": { "path": "npx", "args": [] } }
+  },
+}
+"#;
+    let zed_global_raw = r#"{
+  /* Global Zed settings */
+  "ui_font_size": 15,
+}
+"#;
+    let goose_raw = r#"# Goose config
+provider: anthropic
+extensions:
+  existing_ext:
+    type: stdio
+    cmd: echo
+"#;
+    let cline_raw = r#"{
+  "mcpServers": {
+    "custom_cline": { "command": "python3", "args": ["srv.py"] }
+  }
+}
+"#;
+
+    let vscode_path = proj.write_rel(".vscode/mcp.json", vscode_raw)?;
+    let zed_proj_path = proj.write_rel(".zed/settings.json", zed_proj_raw)?;
+    fs::create_dir_all(proj.path().join(".roo"))?;
+    let roo_proj_path = proj.path().join(".roo").join("mcp.json");
+    let zed_global_path = home.write_rel(".config/zed/settings.json", zed_global_raw)?;
+    let goose_path = home.write_rel(".config/goose/config.yaml", goose_raw)?;
+    let cline_path = home.write_rel(".cline/cline_mcp_settings.json", cline_raw)?;
+
+    // Dry-run writes 0 files and 0 .bak files
+    let dry = run_setup(&SetupOptions {
+        dry_run: true,
+        project: true,
+        home_dir: Some(home.path().to_path_buf()),
+        project_dir: Some(proj.path().to_path_buf()),
+        binary_path: Some(bin.clone()),
+        ..Default::default()
+    })?;
+    assert_eq!(dry.targets.len(), 6);
+    assert!(dry
+        .targets
+        .iter()
+        .all(|t| t.action == TargetAction::DryRunWrap));
+    assert!(!roo_proj_path.exists());
+    assert!(!backup_path_for(&vscode_path).exists());
+    assert_eq!(fs::read_to_string(&zed_proj_path)?, zed_proj_raw);
+
+    // Live setup merges all 6 targets cleanly with .bak backups on existing files
+    let live = run_setup(&SetupOptions {
+        dry_run: false,
+        project: true,
+        home_dir: Some(home.path().to_path_buf()),
+        project_dir: Some(proj.path().to_path_buf()),
+        binary_path: Some(bin.clone()),
+        ..Default::default()
+    })?;
+    assert_eq!(live.targets.len(), 6);
+    assert!(live
+        .targets
+        .iter()
+        .all(|t| t.action == TargetAction::Wrapped));
+    assert!(backup_path_for(&vscode_path).is_file());
+    assert!(backup_path_for(&zed_proj_path).is_file());
+    assert!(backup_path_for(&goose_path).is_file());
+    assert!(!backup_path_for(&roo_proj_path).exists());
+
+    // VS Code Copilot: root `servers` with `type: stdio`, NEVER `mcpServers`
+    let vscode_txt = fs::read_to_string(&vscode_path)?;
+    assert!(vscode_txt.contains("// VS Code Copilot config"));
+    let vscode_json: JsonValue = serde_json::from_str(
+        &monaa_guard::setup::strip_jsonc_comments_and_trailing_commas(&vscode_txt),
+    )?;
+    assert!(vscode_json.get("mcpServers").is_none());
+    assert_eq!(vscode_json["servers"]["existing-node"]["command"], "node");
+    assert_eq!(vscode_json["servers"]["monaa-guard"]["type"], "stdio");
+    assert_eq!(
+        vscode_json["servers"]["monaa-guard"]["command"],
+        "/opt/monaa/bin/monaa-guard"
+    );
+
+    // Zed project + global: JSONC comments & trailing commas preserved
+    let zed_proj_txt = fs::read_to_string(&zed_proj_path)?;
+    assert!(zed_proj_txt.contains("// User comment in Zed project JSONC!"));
+    let zed_proj_json: JsonValue = serde_json::from_str(
+        &monaa_guard::setup::strip_jsonc_comments_and_trailing_commas(&zed_proj_txt),
+    )?;
+    assert_eq!(zed_proj_json["theme"], "One Dark");
+    assert_eq!(zed_proj_json["docs_url"], "https://zed.dev/docs");
+    assert_eq!(
+        zed_proj_json["context_servers"]["existing-zed"]["command"]["path"],
+        "npx"
+    );
+    assert_eq!(
+        zed_proj_json["context_servers"]["monaa-guard"]["command"]["path"],
+        "/opt/monaa/bin/monaa-guard"
+    );
+
+    let zed_global_txt = fs::read_to_string(&zed_global_path)?;
+    assert!(zed_global_txt.contains("/* Global Zed settings */"));
+    let zed_global_json: JsonValue = serde_json::from_str(
+        &monaa_guard::setup::strip_jsonc_comments_and_trailing_commas(&zed_global_txt),
+    )?;
+    assert_eq!(zed_global_json["ui_font_size"], 15);
+    assert_eq!(
+        zed_global_json["context_servers"]["monaa-guard"]["command"]["path"],
+        "/opt/monaa/bin/monaa-guard"
+    );
+
+    // Goose YAML: preserves provider + existing_ext
+    let goose_txt = fs::read_to_string(&goose_path)?;
+    assert!(goose_txt.contains("# Goose config"));
+    assert!(goose_txt.contains("provider: anthropic"));
+    assert!(goose_txt.contains("existing_ext:\n    type: stdio\n    cmd: echo"));
+    assert!(goose_txt.contains("monaa-guard:"));
+    assert!(goose_txt.contains("/opt/monaa/bin/monaa-guard"));
+
+    // Roo Code & Cline: mcpServers + alwaysAllow read-only tools
+    let roo_json: JsonValue = serde_json::from_str(&fs::read_to_string(&roo_proj_path)?)?;
+    let roo_allow = roo_json["mcpServers"]["monaa-guard"]["alwaysAllow"]
+        .as_array()
+        .ok_or("missing roo alwaysAllow")?;
+    assert!(roo_allow.iter().any(|v| v.as_str() == Some("monaa_doctor")));
+    assert!(roo_allow
+        .iter()
+        .any(|v| v.as_str() == Some("monaa_compact_payload")));
+
+    let cline_json: JsonValue = serde_json::from_str(&fs::read_to_string(&cline_path)?)?;
+    assert_eq!(
+        cline_json["mcpServers"]["custom_cline"]["command"],
+        "python3"
+    );
+    assert!(cline_json["mcpServers"]["monaa-guard"]["alwaysAllow"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|v| v.as_str() == Some("monaa_doctor"))));
+
+    // Repeat setup is idempotent
+    let repeat = run_setup(&SetupOptions {
+        project: true,
+        home_dir: Some(home.path().to_path_buf()),
+        project_dir: Some(proj.path().to_path_buf()),
+        binary_path: Some(bin.clone()),
+        ..Default::default()
+    })?;
+    assert!(repeat
+        .targets
+        .iter()
+        .all(|t| t.action == TargetAction::AlreadyWrapped && !t.backup_created));
+
+    // Undo restores original backups cleanly and removes monaa-guard from created Roo file
+    let undo = run_setup(&SetupOptions {
+        undo: true,
+        project: true,
+        home_dir: Some(home.path().to_path_buf()),
+        project_dir: Some(proj.path().to_path_buf()),
+        binary_path: Some(bin),
+        ..Default::default()
+    })?;
+    assert!(undo
+        .targets
+        .iter()
+        .any(|t| t.agent == "Zed" && t.action == TargetAction::RestoredFromBackup));
+    assert_eq!(fs::read_to_string(&zed_proj_path)?, zed_proj_raw);
+    assert_eq!(fs::read_to_string(&vscode_path)?, vscode_raw);
+    assert_eq!(fs::read_to_string(&goose_path)?, goose_raw);
+    let roo_after_undo: JsonValue = serde_json::from_str(&fs::read_to_string(&roo_proj_path)?)?;
+    assert!(roo_after_undo["mcpServers"].get("monaa-guard").is_none());
+
+    Ok(())
+}
+
+#[test]
+fn audit_scans_multi_agent_logs_and_reflects_setup_score() -> Result<(), Box<dyn std::error::Error>>
+{
+    let home = TempHome::new("audit_multi")?;
+    let proj = TempHome::new("audit_proj")?;
+
+    let mut bloat = String::new();
+    for i in 0..180 {
+        bloat.push_str(&format!(
+            "[[package]]\nname = \"pkg-{i}\"\nversion = \"0.1.{i}\"\nchecksum = \"{}\"\n",
+            "b".repeat(64)
+        ));
+    }
+    home.write_rel(
+        ".codex/sessions/2026/rollout.jsonl",
+        &serde_json::json!({
+            "type": "response_item",
+            "payload": {
+                "type": "function_call_output",
+                "output": bloat
+            }
+        })
+        .to_string(),
+    )?;
+    proj.write_rel(
+        ".aider.chat.history.md",
+        "$ cat .env.local\n```sh\nrm -rf /var/tmp\n```\n",
+    )?;
+    proj.write_rel(
+        ".vscode/mcp.json",
+        r#"{ "servers": { "demo": { "type": "stdio", "command": "node" } } }"#,
+    )?;
+
+    let before = monaa_guard::audit::run_audit(&monaa_guard::audit::AuditOptions {
+        since: "30d".to_string(),
+        home_dir: Some(home.path().to_path_buf()),
+        project_dir: Some(proj.path().to_path_buf()),
+        measure_wire_latency: false,
+        ..Default::default()
+    })?;
+    assert_eq!(before.sessions_scanned, 2);
+    assert!(before.estimated_tokens_saveable >= 800);
+    assert!(before.security_exposures_found >= 1);
+    assert_eq!(before.setup_score, 0);
+
+    run_setup(&SetupOptions {
+        project: true,
+        home_dir: Some(home.path().to_path_buf()),
+        project_dir: Some(proj.path().to_path_buf()),
+        binary_path: Some(PathBuf::from("/usr/local/bin/monaa-guard")),
+        ..Default::default()
+    })?;
+
+    let after = monaa_guard::audit::run_audit(&monaa_guard::audit::AuditOptions {
+        since: "30d".to_string(),
+        home_dir: Some(home.path().to_path_buf()),
+        project_dir: Some(proj.path().to_path_buf()),
+        measure_wire_latency: false,
+        ..Default::default()
+    })?;
+    assert!(after.setup_score > before.setup_score);
+    assert!(after.setup_score >= 75);
+
+    Ok(())
+}

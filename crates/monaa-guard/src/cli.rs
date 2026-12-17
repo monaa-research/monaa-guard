@@ -3,6 +3,7 @@ use std::io::IsTerminal;
 use std::path::Path;
 use std::process::ExitCode;
 
+use crate::audit::render_share_receipt_card;
 use crate::compactor::{default_savings_path, load_savings_ledger, render_savings_receipt};
 use crate::doctor::measure_wire_latencies_us;
 use crate::now_epoch_ms;
@@ -28,6 +29,7 @@ pub struct SavingsCliOptions {
     pub json: bool,
     pub shards: bool,
     pub reset: bool,
+    pub share: bool,
 }
 
 /// Checks whether 24-bit TrueColor ANSI escapes should be emitted on `stdout`.
@@ -560,7 +562,45 @@ pub fn run_savings_cli(shards_dir: &Path, opts: SavingsCliOptions) -> ExitCode {
     let legacy_receipt = render_savings_receipt(&ledger);
     let (wire_p50_us, _) = measure_wire_latencies_us(120);
 
-    if opts.json {
+    if opts.share && !opts.json {
+        let tokens_saved = rollup
+            .total_session_saved_tokens
+            .max(ledger.total_tokens_saved);
+        let bytes_saved = rollup
+            .raw_bytes_in
+            .saturating_sub(rollup.compacted_bytes_out)
+            .max(ledger.total_bytes_saved);
+        let reduction_pct = if rollup.raw_bytes_in > 0 {
+            rollup.reduction_percent
+        } else {
+            legacy_receipt.reduction_percent as f64
+        };
+        let usd_avoided = if rollup.api_cost_avoided_uncached_usd > 0.0 {
+            rollup.api_cost_avoided_uncached_usd
+        } else {
+            (tokens_saved as f64) * 3.0 / 1_000_000.0
+        };
+        let shield_detail = format!(
+            "{} threats blocked · {} shards",
+            rollup.threats_blocked, rollup.shard_count
+        );
+        let scope_label = format!(
+            "{} turns",
+            rollup.turns_observed.max(ledger.responses_compacted)
+        );
+        println!(
+            "{}",
+            render_share_receipt_card(
+                reduction_pct,
+                tokens_saved,
+                bytes_saved,
+                usd_avoided,
+                wire_p50_us,
+                &shield_detail,
+                &scope_label,
+            )
+        );
+    } else if opts.json {
         let total_tokens_saved = if rollup.shard_count > 0 && rollup.total_session_saved_tokens > 0
         {
             ledger

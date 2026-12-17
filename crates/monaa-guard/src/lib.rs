@@ -2,6 +2,7 @@
 #![deny(clippy::unwrap_used)]
 #![deny(clippy::expect_used)]
 
+pub mod audit;
 pub mod cli;
 pub mod cloud_shim;
 pub mod compactor;
