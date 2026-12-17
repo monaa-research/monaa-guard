@@ -1855,7 +1855,11 @@ fn call_compact_payload(
     id: Value,
     args: &Value,
 ) -> Value {
-    let Some(raw) = args.get("payload").and_then(Value::as_str) else {
+    let Some(raw) = args
+        .get("payload")
+        .or_else(|| args.get("content"))
+        .and_then(Value::as_str)
+    else {
         return jsonrpc_err_val(
             id,
             -32602,
@@ -3041,6 +3045,23 @@ mod tests {
                 Some(non_compactable.len() as u64)
             );
         }
+
+        // Also accept `content` alias used by external MCP harnesses/gates.
+        let alias_req = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "monaa_compact_payload",
+                "arguments": { "content": "Compiling a v0.1.0\nCompiling b v0.1.0\nCompiling c v0.1.0\nCompiling d v0.1.0\nerror[E0308]: mismatched types\n" }
+            }
+        });
+        let alias_resp = handle_standalone_mcp_request(&mut wg, &alias_req);
+        assert!(alias_resp
+            .as_ref()
+            .and_then(|r| r.pointer("/result/content/0/text"))
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.contains("error[E0308]")));
     }
 
     #[test]
