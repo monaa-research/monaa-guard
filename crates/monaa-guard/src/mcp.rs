@@ -976,23 +976,27 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_check_command_safety",
             "title": "Check Command Safety",
-            "description": "Evaluates proposed tool calls locally without execution or host writes. Screens `tool_name` first, then `candidate_input` and `path` for command, secret, symlink rules (empty `candidate_input` or `path` allow; empty `tool_name` or omitting both fail -32602). Abort on allowed=false (rpc_code -32022); use `monaa_inspect_policy`.",
+            "description": "Audits credential paths, destructive shell commands, symlink escapes, and self-protection rules locally in memory without execution. Screens `tool_name` first, allowing empty `candidate_input` or `path`. Abort if `allowed` is false, skip benign reads, and use `monaa_inspect_policy` for rules.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "tool_name": {
                         "type": "string",
                         "minLength": 1,
+                        "maxLength": 128,
                         "default": "unspecified",
                         "description": "Target tool name being audited."
                     },
                     "candidate_input": {
                         "type": "string",
+                        "examples": ["echo ok"],
                         "description": "Proposed shell or path input to audit."
                     },
                     "path": {
                         "type": "string",
+                        "maxLength": 512,
                         "default": "",
+                        "examples": ["src/lib.rs"],
                         "description": "Candidate filesystem path to screen."
                     }
                 },
@@ -1032,12 +1036,13 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_compact_payload",
             "title": "Compact Payload",
-            "description": "Compacts `payload` logs, code, diffs, JSON, or HTML locally keeping errors without network calls (`compacted_bytes <= original_bytes`). Leaves `record_savings` false for zero disk writes, saving totals only if true in stdio (never HTTP), and spools recovery. For URLs, PRs, or turns, use `monaa_compact_url_or_gist`, `monaa_compact_github_pr`, or `monaa_evict_history`.",
+            "description": "Compacts `payload` logs, diffs, lockfiles, and JSON locally without network calls to save tokens, preserve errors, and never inflate bytes. Leaves `record_savings` off disk unless enabled in stdio, caching shrunk lines for `monaa_recover_lines`. Use this for text, `monaa_compact_url_or_gist` for URLs, or `monaa_evict_history` for turns.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "payload": {
                         "type": "string",
+                        "examples": ["error"],
                         "description": "Raw log, source, diff, or HTML text."
                     },
                     "record_savings": {
@@ -1082,7 +1087,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_savings_report",
             "title": "Savings Report",
-            "description": "Reads cumulative savings, shard rollups, quota multiplier, avoided USD, and receipt card locally without disk writes. Accepts zero parameters and returns a zeroed receipt instead of failing when no disk ledger exists (including stateless HTTP). Choose this viewer for totals; use `monaa_compact_payload` to compact text.",
+            "description": "Reads cumulative savings, shard rollups, quota multiplier, avoided USD, and receipt card locally without disk writes. Accepts zero parameters and returns a zeroed summary instead of failing when no disk ledger exists. Choose this viewer for totals, and use `monaa_compact_payload` for text.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -1137,7 +1142,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_doctor",
             "title": "Wire Latency & Custody Audit",
-            "description": "Benchmarks local firewall latency in memory and verifies zero LLM key egress without network calls, disk writes, or secret reads. Runs a bounded loop over `iterations`, defaulting when omitted and clamping valid counts to 100..=10000. Choose this audit for speed and BYOK; use `monaa_inspect_policy` for rules.",
+            "description": "Benchmarks wire latency in p50 and p99 microseconds locally in memory and verifies local LLM custody without network calls or disk writes. Out-of-bounds non-negative `iterations` clamp silently rather than failing to tune tail stability. Choose this diagnostic, and use `monaa_inspect_policy` for rules.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1146,7 +1151,8 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                         "minimum": 100,
                         "maximum": 10000,
                         "default": 1000,
-                        "description": "Sample count clamped to 100..=10000."
+                        "examples": [1000],
+                        "description": "Sample count clamped safely in RAM."
                     }
                 },
                 "additionalProperties": false
@@ -1158,7 +1164,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                     "p99_latency_us": { "type": "integer", "minimum": 1, "description": "99th percentile latency (us)." },
                     "byok_key_custody_local_only": { "type": "boolean", "description": "Local-only BYOK custody flag." },
                     "outbound_llm_keys_transmitted": { "type": "integer", "minimum": 0, "description": "Outbound LLM keys sent (0)." },
-                    "metadata_only_cloud_shim": { "type": "boolean", "description": "Hash/metadata cloud shim flag." },
+                    "metadata_only_cloud_shim": { "type": "boolean", "description": "Hash-only cloud shim flag." },
                     "cloud_endpoint": { "type": "string", "description": "Configured cloud shim base URL." },
                     "mode_summary": { "type": "string", "description": "Operating mode capability summary." }
                 },
@@ -1178,7 +1184,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_inspect_policy",
             "title": "Inspect Wire Policy",
-            "description": "Inspects active firewall rules, RPC codes, allowlists, and compactor flags locally without host writes. Filters `section` or returns full policy when omitted (-32602 if invalid), loading ./monaa-guard.toml in stdio or built-in defaults. Use this viewer; use `monaa_check_command_safety` to test or `monaa_doctor` for latency.",
+            "description": "Inspects firewall rules, RPC codes, allowlists, compactor flags, and ledger paths locally without host writes. Setting `section` filters one domain or all while omitting it returns full rules from config or defaults, failing on unknown names. Choose this viewer, and use `monaa_check_command_safety` to test calls.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1224,12 +1230,13 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_route_effort",
             "title": "Route Effort Tier",
-            "description": "Classifies effort tier, model class, and output cap locally (<10 us) without external calls. Scores <=1024-byte `prompt` prefix (-32602 if missing) while `payload_tokens`, `error_lines`, and `security_triggered` escalate toward high and never downgrade. Use before generation to budget effort, not to shrink text (`monaa_compact_payload`).",
+            "description": "Classifies low, medium, or high effort tiers, model classes, and output caps locally without external calls. Evaluates the opening kilobyte of `prompt` while `payload_tokens`, `error_lines`, and `security_triggered` escalate upward without downgrading. Use before generation to budget effort, and use `monaa_compact_payload` for text.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "prompt": {
                         "type": "string",
+                        "examples": ["audit auth"],
                         "description": "Task prompt prefix to classify."
                     },
                     "payload_tokens": {
@@ -1269,7 +1276,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_evict_history",
             "title": "Evict Session History",
-            "description": "Prunes oldest superseded middle turns from `turns` in memory toward `max_tokens` without mutating input or disk. Walks `turns` oldest-first, stubbing only if tokens shrink, pinning system, error, security, active paths, and `keep_recent` past `max_tokens`. Use this pruner for turns; use `monaa_compact_payload` for text.",
+            "description": "Prunes oldest middle turns from `turns` in memory toward `max_tokens`, collapsing dropped spans into `[evicted]` summary turns when shrinking without disk writes. System role, pinned, error, security, active-path, and trailing `keep_recent` turns stay over budget. Use this for turn arrays, and use `monaa_compact_payload` for text.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1279,7 +1286,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "role": { "type": "string", "description": "Turn author role name label." },
+                                "role": { "type": "string", "minLength": 1, "examples": ["user"], "description": "Turn author role name label." },
                                 "content": { "type": "string", "description": "Turn text checked for signals." },
                                 "is_pinned": { "type": "boolean", "default": false, "description": "Pin turn against history pruning." },
                                 "has_error": { "type": "boolean", "default": false, "description": "Keep unresolved diagnostic turns." }
@@ -1290,6 +1297,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                     "max_tokens": {
                         "type": "integer",
                         "minimum": 1,
+                        "examples": [2000],
                         "description": "Target maximum token budget."
                     },
                     "keep_recent": {
@@ -1343,7 +1351,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_connect",
             "title": "Configure Onboarding & Trial",
-            "description": "Evaluates onboarding state in memory returning status and CLI setup command without disk PII writes or remote calls. Omitting `plan` and `email` requests input or free_local fallback; `email` alone picks trial_7d_pro (-32602 if invalid or missing on trial), and `github_username` hashes in RAM. Choose this setup tool; use `monaa_doctor` for latency.",
+            "description": "Evaluates onboarding and CLI setup in memory without remote calls or disk writes, hashing `email` and `github_username` in RAM. Prompts interactively or falls back locally if `plan` and `email` omit values; `email` alone arms trial while trial `plan` requires valid email. Choose this for setup, and use `monaa_doctor` for speed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1354,13 +1362,17 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                         "description": "Target local or trial onboarding tier."
                     },
                     "email": {
-                        "type": "string",
-                        "default": "",
+                        "type": ["string", "null"],
+                        "format": "email",
+                        "default": null,
+                        "examples": ["dev@example.com"],
                         "description": "Optional email hashed in volatile RAM."
                     },
                     "github_username": {
                         "type": "string",
+                        "maxLength": 64,
                         "default": "",
+                        "examples": ["octocat"],
                         "description": "Optional GitHub ID hashed in RAM."
                     }
                 },
@@ -1401,13 +1413,16 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_compact_github_pr",
             "title": "Compact GitHub PR",
-            "description": "Compacts GitHub PR or commit diffs in memory (<=2 MiB, zero disk writes) redacting secrets. Validates GitHub `url` first (-32022 unsafe target or >3 redirects, -32602 bad arg, -32603 fetch fail), rewrites to .diff, applies `mode`, avoids inflation. Use for PRs/commits; choose `monaa_compact_url_or_gist` for gists.",
+            "description": "Compacts a GitHub pull or commit diff via HTTPS in memory without disk writes while redacting secrets. Blocks unsafe hosts, excess redirects, and replies past two megabytes on `url`, applying `mode` where normal keeps single spacing, terse adds hints, and ultra drops blanks. Choose this for PRs, and use `monaa_compact_url_or_gist` for gists.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "url": {
                         "type": "string",
+                        "format": "uri",
                         "minLength": 1,
+                        "pattern": "^https://(www\\.)?github\\.com/",
+                        "examples": ["https://github.com/org/repo/pull/1"],
                         "description": "Public HTTPS pull or commit URL."
                     },
                     "mode": {
@@ -1443,13 +1458,16 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
         json!({
             "name": "monaa_compact_url_or_gist",
             "title": "Compact URL or Gist",
-            "description": "Compacts public HTTPS Gists, files, logs, or pages in memory (<=2 MiB, zero disk writes) redacting secrets. DNS-pins HTTPS :443 `url` first (-32022 private, loopback, metadata, NAT64, >3 redirects; -32602/-32603 bad/fetch), strips HTML, applies `mode`, avoids inflation. Use for URLs; choose `monaa_compact_github_pr` for PRs.",
+            "description": "Compacts public HTTPS Gists, files, logs, or pages in memory without disk writes while redacting secrets. Pins `url` to port 443, blocking private hosts, excess redirects, and replies past two megabytes, then strips HTML and compacts via `mode`: normal keeps single spacing, terse adds hints, ultra drops blanks. Use this for URLs, or use `monaa_compact_github_pr` for PRs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "url": {
                         "type": "string",
+                        "format": "uri",
                         "minLength": 1,
+                        "pattern": "^https://",
+                        "examples": ["https://example.com"],
                         "description": "Public HTTPS Gist, raw, or docs URL."
                     },
                     "mode": {
@@ -1490,13 +1508,15 @@ pub fn monaa_recover_lines_tool_def(compact_schema: bool) -> Value {
     let full = json!({
         "name": "monaa_recover_lines",
         "title": "Recover Compacted Lines",
-        "description": "Retrieves 1-indexed lines in memory from a RAM ring (32 slots, 16 MiB) redacting secrets without disk writes. Resolves `recovery_id` locally, filtering `contains` before `start_line` and `limit` (clamped 120) slicing (-32602 if <1 or missing). Skip on raw files or stateless HTTP; use `monaa_compact_payload` first.",
+        "description": "Retrieves exact pre-compaction lines from a 32-slot volatile RAM ring with secrets redacted before storage without disk writes. Resolves `recovery_id` locally, filtering `contains` before `start_line` and `limit` paging, failing if unknown, evicted, or invalid. Skip on raw files or HTTP, and use `monaa_compact_payload` first.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "recovery_id": {
                     "type": "string",
                     "minLength": 1,
+                    "pattern": "^rec_[0-9]+_",
+                    "examples": ["rec_1_00000000"],
                     "description": "Opaque volatile-RAM handle ID."
                 },
                 "start_line": {
@@ -1510,7 +1530,7 @@ pub fn monaa_recover_lines_tool_def(compact_schema: bool) -> Value {
                     "minimum": 1,
                     "maximum": 120,
                     "default": 60,
-                    "description": "Max lines per call (1..=120)."
+                    "description": "Max lines per call in one window."
                 },
                 "contains": {
                     "type": "string",
@@ -1614,6 +1634,10 @@ fn compact_schema_properties(prefix: &str, schema: &mut Value, keep_descriptions
         let key = format!("{prefix}.{prop_name}");
         if let Some(prop_obj) = prop_val.as_object_mut() {
             prop_obj.remove("default");
+            prop_obj.remove("examples");
+            prop_obj.remove("format");
+            prop_obj.remove("maxLength");
+            prop_obj.remove("pattern");
             if keep_descriptions {
                 if let Some(short_desc) = lookup_compact_desc(COMPACT_PROP_DESCRIPTIONS, &key) {
                     prop_obj.insert(
@@ -2599,7 +2623,7 @@ fn handle_standalone_mcp_request_with_source(
                     "title": "MONAA Guard",
                     "version": env!("CARGO_PKG_VERSION")
                 },
-                "instructions": "Be terse and direct: skip filler prose, emit code/diffs/tables first, and request exact line ranges before expanding folded [body folded: lines X..Y] blocks."
+                "instructions": "Be terse and direct: skip filler prose, emit code, diffs, or tables first, and request exact line ranges before expanding folded [body folded: lines X..Y] blocks. Workflow routing: audit risky shell or file calls before execution with monaa_check_command_safety, size model effort beforehand via monaa_route_effort, compact text with monaa_compact_payload, shrink GitHub diffs with monaa_compact_github_pr or public HTTPS pages with monaa_compact_url_or_gist, retrieve redacted raw lines with monaa_recover_lines, prune long histories with monaa_evict_history, and view policy, latency, totals, or onboarding via monaa_inspect_policy, monaa_doctor, monaa_savings_report, and monaa_connect."
             }
         })),
         "ping" => Some(json!({
@@ -2999,7 +3023,7 @@ mod tests {
             .and_then(Value::as_str);
         assert_eq!(
             instructions,
-            Some("Be terse and direct: skip filler prose, emit code/diffs/tables first, and request exact line ranges before expanding folded [body folded: lines X..Y] blocks.")
+            Some("Be terse and direct: skip filler prose, emit code, diffs, or tables first, and request exact line ranges before expanding folded [body folded: lines X..Y] blocks. Workflow routing: audit risky shell or file calls before execution with monaa_check_command_safety, size model effort beforehand via monaa_route_effort, compact text with monaa_compact_payload, shrink GitHub diffs with monaa_compact_github_pr or public HTTPS pages with monaa_compact_url_or_gist, retrieve redacted raw lines with monaa_recover_lines, prune long histories with monaa_evict_history, and view policy, latency, totals, or onboarding via monaa_inspect_policy, monaa_doctor, monaa_savings_report, and monaa_connect.")
         );
     }
 

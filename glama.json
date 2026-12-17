@@ -4,7 +4,7 @@
     "roybballb"
   ],
   "name": "monaa-guard",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "description": "Pure-Rust 8-12us MCP firewall & 78.3%/4.60x token compactor (11 read-only tools, BYOK, Apache-2.0).",
   "homepage": "https://monaa.tech/guard",
   "endpoint": "https://monaa.dev/mcp",
