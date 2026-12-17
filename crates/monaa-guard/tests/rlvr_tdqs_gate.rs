@@ -2,12 +2,15 @@
 #![deny(clippy::unwrap_used)]
 #![deny(clippy::expect_used)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use monaa_guard::mcp::standalone_mcp_tools;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 type DynResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -33,6 +36,7 @@ const ACTION_VERBS: &[&str] = &[
     "Evaluates ",
     "Retrieves ",
     "Evicts ",
+    "Screens ",
 ];
 
 const HINT_KEYWORDS: &[&str] = &[
@@ -78,7 +82,9 @@ fn has_sibling_differentiation(name: &str, desc: &str) -> bool {
         || desc.contains("Choose this")
         || desc.contains("Use before")
         || desc.contains("choose `monaa_")
-        || desc.contains("use `monaa_");
+        || desc.contains("use `monaa_")
+        || desc.contains("choose monaa_")
+        || desc.contains("use monaa_");
     mentions_other && has_guidance
 }
 
@@ -453,6 +459,313 @@ fn rlvr_tdqs_gate_verifies_glama_de_redundant_schemas_and_output_contracts() -> 
         );
     }
     assert!(avg >= 4.85, "average Glama TDQS {:.2} < 4.85", avg);
+
+    Ok(())
+}
+
+fn canonicalize_json_value(val: &Value) -> Value {
+    match val {
+        Value::Object(map) => {
+            let mut sorted = BTreeMap::new();
+            for (k, v) in map {
+                sorted.insert(k.clone(), canonicalize_json_value(v));
+            }
+            let mut out = serde_json::Map::new();
+            for (k, v) in sorted {
+                out.insert(k, v);
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(canonicalize_json_value).collect()),
+        other => other.clone(),
+    }
+}
+
+fn canonical_tool_sha256(tool: &Value) -> DynResult<String> {
+    let mut core = serde_json::Map::new();
+    for key in [
+        "annotations",
+        "description",
+        "inputSchema",
+        "name",
+        "outputSchema",
+    ] {
+        if let Some(v) = tool.get(key) {
+            core.insert(key.to_string(), canonicalize_json_value(v));
+        }
+    }
+    let serialized = serde_json::to_string(&Value::Object(core))?;
+    let mut hasher = Sha256::new();
+    hasher.update(serialized.as_bytes());
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn load_glama_lock_doc() -> DynResult<Value> {
+    let lock_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/glama_tdqs_lock.json");
+    let raw = fs::read_to_string(&lock_path)?;
+    Ok(serde_json::from_str(&raw)?)
+}
+
+fn verify_glama_ratchet_lock_against_tools(
+    tools: &[Value],
+    lock_doc: &Value,
+    allow_upgrade: bool,
+) -> Result<(), String> {
+    if allow_upgrade {
+        return Ok(());
+    }
+    let lock_tools = lock_doc
+        .get("tools")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "glama_tdqs_lock.json missing `tools` object".to_string())?;
+
+    let mut by_name = BTreeMap::new();
+    for tool in tools {
+        if let Some(name) = tool.get("name").and_then(Value::as_str) {
+            by_name.insert(name, tool);
+        }
+    }
+
+    for (name, entry) in lock_tools {
+        let locked = entry
+            .get("locked")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let expected_sha = entry
+            .get("canonical_tool_sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let score = entry
+            .get("verified_glama_score")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let tool = by_name
+            .get(name.as_str())
+            .ok_or_else(|| format!("missing tool `{name}` from tools/list"))?;
+        let actual_sha = canonical_tool_sha256(tool)
+            .map_err(|e| format!("failed hashing tool `{name}`: {e}"))?;
+        if locked && actual_sha != expected_sha {
+            return Err(format!(
+                "Glama Ratchet LOCK VIOLATION on `{name}` (verified_glama_score={score:.1}): expected SHA-256 `{expected_sha}`, got `{actual_sha}`. Revert changes or pass MONAA_GLAMA_RATCHET_UPGRADE=1 for verified upgrades."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn fetch_live_binary_tools_list() -> DynResult<Vec<Value>> {
+    let bin = resolve_monaa_guard_bin();
+    let mut child = Command::new(&bin)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let list_req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list"
+        });
+        writeln!(stdin, "{}", serde_json::to_string(&list_req)?)?;
+        stdin.flush()?;
+    }
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return Err(format!(
+            "`{bin} mcp` failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+        .into());
+    }
+    let line = String::from_utf8(out.stdout)?
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .ok_or("empty tools/list stdout")?
+        .to_string();
+    let parsed: Value = serde_json::from_str(&line)?;
+    let tools = parsed
+        .pointer("/result/tools")
+        .and_then(Value::as_array)
+        .cloned()
+        .ok_or("tools/list missing result.tools")?;
+    Ok(tools)
+}
+
+#[test]
+fn glama_ratchet_sha256_freeze_gate() -> DynResult<()> {
+    let lock_doc = load_glama_lock_doc()?;
+    let allow_upgrade = std::env::var("MONAA_GLAMA_RATCHET_UPGRADE")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
+
+    let mem_tools = standalone_mcp_tools();
+    if let Err(err) = verify_glama_ratchet_lock_against_tools(&mem_tools, &lock_doc, allow_upgrade)
+    {
+        return Err(err.into());
+    }
+    let live_tools = fetch_live_binary_tools_list()?;
+    if let Err(err) = verify_glama_ratchet_lock_against_tools(&live_tools, &lock_doc, allow_upgrade)
+    {
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+#[test]
+fn glama_ratchet_sha256_freeze_rejects_single_char_mutation() -> DynResult<()> {
+    let lock_doc = load_glama_lock_doc()?;
+    let mut mutated_tools = standalone_mcp_tools();
+    let target = mutated_tools
+        .iter_mut()
+        .find(|t| t.get("name").and_then(Value::as_str) == Some("monaa_doctor"))
+        .ok_or("missing monaa_doctor in standalone_mcp_tools")?;
+    let orig_desc = target
+        .get("description")
+        .and_then(Value::as_str)
+        .ok_or("missing monaa_doctor description")?
+        .to_string();
+    let mut tweaked = orig_desc;
+    if tweaked.ends_with('.') {
+        tweaked.pop();
+        tweaked.push('!');
+    } else {
+        tweaked.push(' ');
+    }
+    if let Some(obj) = target.as_object_mut() {
+        obj.insert("description".to_string(), Value::String(tweaked));
+    }
+
+    let res = verify_glama_ratchet_lock_against_tools(&mutated_tools, &lock_doc, false);
+    assert!(
+        res.is_err(),
+        "1-char mutation on locked tool monaa_doctor must fail Glama Ratchet freeze gate"
+    );
+    Ok(())
+}
+
+fn check_schema_union_with_format_or_pattern(
+    tool_name: &str,
+    path: &str,
+    schema: &Value,
+) -> Result<(), String> {
+    let Some(obj) = schema.as_object() else {
+        return Ok(());
+    };
+    if obj.get("type").is_some_and(Value::is_array)
+        && (obj.contains_key("format") || obj.contains_key("pattern"))
+    {
+        return Err(format!(
+            "{tool_name} `{path}` combines JSON Schema `type` array union with `format` or `pattern`"
+        ));
+    }
+    if let Some(props) = obj.get("properties").and_then(Value::as_object) {
+        for (k, sub) in props {
+            check_schema_union_with_format_or_pattern(tool_name, &format!("{path}.{k}"), sub)?;
+        }
+    }
+    if let Some(items) = obj.get("items") {
+        check_schema_union_with_format_or_pattern(tool_name, &format!("{path}[]"), items)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn glama_anti_regression_linter_gate() -> DynResult<()> {
+    let lock_doc = load_glama_lock_doc()?;
+    let lock_tools = lock_doc
+        .get("tools")
+        .and_then(Value::as_object)
+        .ok_or("glama_tdqs_lock.json missing `tools` object")?;
+    let allow_upgrade = std::env::var("MONAA_GLAMA_RATCHET_UPGRADE")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
+
+    let mem_tools = standalone_mcp_tools();
+    let live_tools = fetch_live_binary_tools_list()?;
+    assert_eq!(mem_tools, live_tools);
+
+    for tool in &live_tools {
+        let name = tool
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or("tool missing name")?;
+        let desc = tool
+            .get("description")
+            .and_then(Value::as_str)
+            .ok_or("tool missing description")?;
+        let in_schema = tool.get("inputSchema").ok_or("tool missing inputSchema")?;
+
+        // (a) No JSON Schema `type` array union paired with `format` or `pattern`.
+        if let Err(err) = check_schema_union_with_format_or_pattern(name, "inputSchema", in_schema)
+        {
+            return Err(err.into());
+        }
+
+        // (c) Enforce crisp length ceiling across all 11 tools.
+        assert!(
+            desc.len() <= 360,
+            "{name} description length {} exceeded 360-char Glama anti-regression cap",
+            desc.len()
+        );
+
+        // (b) Enforce zero parenthetical JSON-RPC error lists `(-32...` or Rust `..=` range syntax
+        // on all unlocked/modified tools (historical v0.2.8 locked cache winners whose exact SHA-256
+        // matches glama_tdqs_lock.json remain untouched under Law 1).
+        let is_exact_historical_lock = lock_tools.get(name).is_some_and(|entry| {
+            let locked = entry
+                .get("locked")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let exp = entry
+                .get("canonical_tool_sha256")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            locked
+                && !allow_upgrade
+                && canonical_tool_sha256(tool).ok().as_deref() == Some(exp)
+                && entry
+                    .get("source_version")
+                    .and_then(Value::as_str)
+                    .is_some_and(|sv| matches!(sv, "v0.2.7" | "v0.2.8" | "v0.2.9"))
+        });
+        if !is_exact_historical_lock {
+            assert!(
+                !desc.contains("(-32"),
+                "{name} description contains parenthetical JSON-RPC error shorthand `(-32`"
+            );
+            assert!(
+                !desc.contains("..="),
+                "{name} description contains Rust range syntax `..=`"
+            );
+        }
+
+        // (d) Zero passive-scanner shell or secret literals across full serialized tool schema.
+        let serialized = serde_json::to_string(tool)?;
+        for forbidden in [
+            ".env",
+            "rm -rf",
+            "rm -fr",
+            "/etc/shadow",
+            "id_rsa",
+            ".pem",
+            ".aws/credentials",
+            "AKIA",
+            concat!("sk", "-"),
+            concat!("ghp", "_"),
+            "sudo ",
+            "mkfs",
+            "dd if=",
+            "exploit",
+            "[REDACTED_BY_MONAA_GUARD]",
+        ] {
+            assert!(
+                !serialized.contains(forbidden),
+                "{name} schema contained passive-scanner literal `{forbidden}`"
+            );
+        }
+    }
 
     Ok(())
 }

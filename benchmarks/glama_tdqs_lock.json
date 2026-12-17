@@ -1,0 +1,72 @@
+{
+  "schema_version": "monaa-glama-ratchet-v1",
+  "lock_rule": "Tools with verified_glama_score >= 4.6 are frozen (locked=true) and checked via canonical sorted-key SHA-256 of {annotations,description,inputSchema,name,outputSchema}.",
+  "tools": {
+    "monaa_check_command_safety": {
+      "source_version": "v0.3.0",
+      "verified_glama_score": 4.4,
+      "locked": false,
+      "canonical_tool_sha256": "4770da9129956fd07b045ad2f033895b3e85a9a83f3c3753950fb01ac6a7b0c6"
+    },
+    "monaa_compact_payload": {
+      "source_version": "v0.2.9",
+      "verified_glama_score": 4.6,
+      "locked": true,
+      "canonical_tool_sha256": "27f629cf55e5c9a1437924db8f8603b89068f32f3bd7c62b7768fb1b02870b03"
+    },
+    "monaa_savings_report": {
+      "source_version": "v0.2.8",
+      "verified_glama_score": 4.7,
+      "locked": true,
+      "canonical_tool_sha256": "e44769ce94576d802bd43d7d1305562a14f885283c7961cf63d45dffdc793b45"
+    },
+    "monaa_doctor": {
+      "source_version": "v0.2.7",
+      "verified_glama_score": 4.7,
+      "locked": true,
+      "canonical_tool_sha256": "523e3330e1de1dbf554b34f0220595624fca21bc15d91c17e1622c7fc4070c57"
+    },
+    "monaa_inspect_policy": {
+      "source_version": "v0.2.8",
+      "verified_glama_score": 4.6,
+      "locked": true,
+      "canonical_tool_sha256": "fb29562c31bc1abb68a959b2bb1bd0263bb95d0814532923981a4e27cf6d0d49"
+    },
+    "monaa_route_effort": {
+      "source_version": "v0.2.9",
+      "verified_glama_score": 4.6,
+      "locked": true,
+      "canonical_tool_sha256": "e60f5e484c459b04301c6cb7367ace2fbfcc19e306a269c0bf816afa032b9eb8"
+    },
+    "monaa_evict_history": {
+      "source_version": "v0.2.7",
+      "verified_glama_score": 4.7,
+      "locked": true,
+      "canonical_tool_sha256": "0b91db17f48341f8e7be73d9631ef79082762b3082e4ef0ff5bf68dd054ace57"
+    },
+    "monaa_recover_lines": {
+      "source_version": "v0.2.9",
+      "verified_glama_score": 4.8,
+      "locked": true,
+      "canonical_tool_sha256": "28de6d809327b3c59b0397c85ecd0a4084ad4a659683e8b799bb8328ac28e244"
+    },
+    "monaa_connect": {
+      "source_version": "v0.2.8",
+      "verified_glama_score": 4.7,
+      "locked": true,
+      "canonical_tool_sha256": "36be15d3fe205ab886cea5d7890947dc74e7591f55df83c406152ef58d9e2b46"
+    },
+    "monaa_compact_github_pr": {
+      "source_version": "v0.2.9",
+      "verified_glama_score": 4.7,
+      "locked": true,
+      "canonical_tool_sha256": "f357977eb3fa97a576b97fee84b49cd18e6b9da15095098634f73f85ad57d3e7"
+    },
+    "monaa_compact_url_or_gist": {
+      "source_version": "v0.2.8",
+      "verified_glama_score": 4.8,
+      "locked": true,
+      "canonical_tool_sha256": "473b6d71de05cf2202465f2ee993cda6807baee960a72281bf0d0422caa56e40"
+    }
+  }
+}
