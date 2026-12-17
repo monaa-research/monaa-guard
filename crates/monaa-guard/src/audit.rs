@@ -311,12 +311,78 @@ fn match_cline_or_roo_task(name: &str) -> Option<SessionKind> {
 }
 
 fn match_aider_files(name: &str) -> Option<SessionKind> {
+    if name.ends_with(".bak") {
+        return None;
+    }
     if name.ends_with(".jsonl") {
         Some(SessionKind::Jsonl)
-    } else if name.ends_with(".md") || name.ends_with(".txt") {
+    } else if name.ends_with(".md")
+        || name.ends_with(".txt")
+        || name.ends_with(".log")
+        || name.ends_with(".history")
+    {
         Some(SessionKind::TextHistory)
     } else {
         None
+    }
+}
+
+fn match_agent_session_logs(name: &str) -> Option<SessionKind> {
+    if name.ends_with(".bak")
+        || matches!(
+            name,
+            "settings.json"
+                | "mcp_config.json"
+                | "mcp.json"
+                | "opencode.json"
+                | "opencode.jsonc"
+                | "projects.json"
+                | "accounts.json"
+                | "oauth_creds.json"
+                | "package.json"
+        )
+    {
+        return None;
+    }
+    if name.ends_with(".jsonl") {
+        Some(SessionKind::Jsonl)
+    } else if name.ends_with(".log") || name.ends_with(".txt") || name.ends_with(".md") {
+        Some(SessionKind::TextHistory)
+    } else if name.ends_with(".json")
+        && (name.starts_with("chat")
+            || name.starts_with("session")
+            || name.starts_with("msg_")
+            || name.starts_with("ses_")
+            || name.starts_with("history"))
+    {
+        Some(SessionKind::JsonConversation)
+    } else {
+        None
+    }
+}
+
+fn collect_aider_prefix_files(collector: &mut LogCollector, dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if collector.expired() {
+            break;
+        }
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() || !ft.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if name.starts_with(".aider") && !name.ends_with(".bak") {
+                if let Some(kind) = match_aider_files(name) {
+                    collector.push_if_file("Aider", path, kind);
+                }
+            }
+        }
     }
 }
 
@@ -345,6 +411,59 @@ fn discover_session_files(
     // Codex CLI session logs
     collector.collect_dir(&home.join(".codex"), 0, "Codex CLI", match_jsonl);
 
+    // Gemini CLI & Antigravity logs (`~/.gemini/**`)
+    collector.collect_dir(
+        &home.join(".gemini"),
+        0,
+        "Gemini CLI",
+        match_agent_session_logs,
+    );
+
+    // Qwen Code logs (`~/.qwen/**`)
+    collector.collect_dir(
+        &home.join(".qwen"),
+        0,
+        "Qwen Code",
+        match_agent_session_logs,
+    );
+
+    // OpenCode logs (`~/.config/opencode/**` & XDG data dir)
+    collector.collect_dir(
+        &home.join(".config").join("opencode"),
+        0,
+        "OpenCode",
+        match_agent_session_logs,
+    );
+    collector.collect_dir(
+        &home.join(".local").join("share").join("opencode"),
+        0,
+        "OpenCode",
+        match_agent_session_logs,
+    );
+    collector.collect_dir(
+        &home
+            .join("Library")
+            .join("Application Support")
+            .join("opencode"),
+        0,
+        "OpenCode",
+        match_agent_session_logs,
+    );
+
+    // Amp & Goose logs when present
+    collector.collect_dir(
+        &home.join(".local").join("share").join("amp"),
+        0,
+        "Amp",
+        match_agent_session_logs,
+    );
+    collector.collect_dir(
+        &home.join(".local").join("share").join("goose"),
+        0,
+        "Goose",
+        match_agent_session_logs,
+    );
+
     // Cursor logs & transcripts
     collector.collect_dir(&home.join(".cursor"), 0, "Cursor", match_cursor_logs);
     for cursor_log_root in [
@@ -357,8 +476,8 @@ fn discover_session_files(
         collector.collect_dir(&cursor_log_root, 0, "Cursor", match_cursor_logs);
     }
 
-    // Cline & Roo Code VS Code task conversation histories
-    let vscode_storage_bases = [
+    // Cline, Roo Code & Kilo Code editor extension task conversation histories
+    let editor_storage_bases = [
         home.join("Library")
             .join("Application Support")
             .join("Code")
@@ -372,8 +491,26 @@ fn discover_session_files(
             .join("data")
             .join("User")
             .join("globalStorage"),
+        home.join("Library")
+            .join("Application Support")
+            .join("Cursor")
+            .join("User")
+            .join("globalStorage"),
+        home.join(".config")
+            .join("Cursor")
+            .join("User")
+            .join("globalStorage"),
+        home.join("Library")
+            .join("Application Support")
+            .join("Windsurf")
+            .join("User")
+            .join("globalStorage"),
+        home.join(".config")
+            .join("Windsurf")
+            .join("User")
+            .join("globalStorage"),
     ];
-    for base in &vscode_storage_bases {
+    for base in &editor_storage_bases {
         collector.collect_dir(
             &base.join("saoudrizwan.claude-dev").join("tasks"),
             0,
@@ -386,20 +523,40 @@ fn discover_session_files(
             "Roo Code",
             match_cline_or_roo_task,
         );
+        collector.collect_dir(
+            &base.join("kilocode.kilo-code").join("tasks"),
+            0,
+            "Kilo Code",
+            match_cline_or_roo_task,
+        );
     }
 
-    // Aider chat history logs
+    // Aider chat & input history logs (`~/.aider*`, project `.aider*`)
     collector.push_if_file(
         "Aider",
         home.join(".aider.chat.history.md"),
         SessionKind::TextHistory,
     );
     collector.collect_dir(&home.join(".aider"), 0, "Aider", match_aider_files);
+    collect_aider_prefix_files(&mut collector, home);
     if let Some(proj) = project_dir {
         collector.push_if_file(
             "Aider",
             proj.join(".aider.chat.history.md"),
             SessionKind::TextHistory,
+        );
+        collect_aider_prefix_files(&mut collector, proj);
+        collector.collect_dir(
+            &proj.join(".gemini"),
+            0,
+            "Gemini CLI",
+            match_agent_session_logs,
+        );
+        collector.collect_dir(
+            &proj.join(".opencode"),
+            0,
+            "OpenCode",
+            match_agent_session_logs,
         );
     }
 

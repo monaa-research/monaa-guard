@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+use monaa_guard::agents_registry::{render_agents_registry_json, render_agents_registry_table};
 use monaa_guard::audit::{
     render_audit_share_card, render_audit_terminal, render_zero_arg_tty_summary, run_audit,
     AuditOptions,
@@ -34,6 +35,7 @@ use monaa_guard::telemetry::{
     load_telemetry_state, maybe_sync_opt_in_telemetry, resolve_telemetry_state_path,
     save_telemetry_state_atomic,
 };
+use monaa_guard::wrap::{run_wrap, WrapOptions};
 
 const DEFAULT_CERT_PATH: &str = ".monaa/license.json";
 
@@ -144,6 +146,15 @@ enum Commands {
     },
     /// Auto-wrap installed local AI agent MCP stdio configs (or undo cleanly)
     Setup {
+        /// List all 32+ supported AI agent profiles and integration modes
+        #[arg(long)]
+        list_agents: bool,
+        /// Emit machine-readable JSON when combined with --list-agents
+        #[arg(long)]
+        json: bool,
+        /// Explicitly inspect home/global agent configs only
+        #[arg(long)]
+        global: bool,
         /// Preview changes without modifying any config files or creating backups
         #[arg(long)]
         dry_run: bool,
@@ -156,12 +167,26 @@ enum Commands {
         /// On --undo, force verbatim restore from .monaa-guard.bak even if post-setup edits exist
         #[arg(long)]
         force: bool,
-        /// Also inspect project-local ./.mcp.json alongside user home configs
+        /// Also inspect project-local ./.mcp.json and project IDE configs alongside user home configs
         #[arg(long)]
         project: bool,
         /// Override home directory (used for isolated testing; defaults to $HOME)
         #[arg(long, hide = true)]
         home_dir: Option<PathBuf>,
+    },
+    /// Wrap any non-MCP CLI agent with an ephemeral loopback HTTP wire shield & compactor
+    Wrap {
+        /// Agent profile slug or executable name (e.g. `aider`, `openhands`, `plandex`, `codex`)
+        agent: String,
+        /// Override upstream Anthropic base URL (defaults to ANTHROPIC_BASE_URL or https://api.anthropic.com)
+        #[arg(long)]
+        anthropic_upstream: Option<String>,
+        /// Override upstream OpenAI base URL (defaults to OPENAI_BASE_URL or https://api.openai.com/v1)
+        #[arg(long)]
+        openai_upstream: Option<String>,
+        /// Explicit command & arguments to run after `--` (defaults to `<agent>`)
+        #[arg(last = true, value_name = "CMD_ARGV")]
+        cmd_argv: Vec<String>,
     },
     /// Manage anonymous integer-only CLI savings telemetry (strict default: OFF)
     Telemetry {
@@ -441,6 +466,9 @@ async fn main() -> ExitCode {
             HookAction::PostTool => run_post_tool_cli(),
         },
         Commands::Setup {
+            list_agents,
+            json,
+            global,
             dry_run,
             undo,
             recoverable,
@@ -448,12 +476,29 @@ async fn main() -> ExitCode {
             project,
             home_dir,
         } => {
+            if list_agents {
+                if json {
+                    match render_agents_registry_json() {
+                        Ok(out) => {
+                            println!("{out}");
+                            return ExitCode::SUCCESS;
+                        }
+                        Err(e) => {
+                            eprintln!("setup --list-agents --json failed: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+                println!("{}", render_agents_registry_table());
+                return ExitCode::SUCCESS;
+            }
             let opts = SetupOptions {
                 dry_run,
                 undo,
                 recoverable,
                 force,
                 project,
+                global,
                 home_dir,
                 ..Default::default()
             };
@@ -467,6 +512,20 @@ async fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             }
+        }
+        Commands::Wrap {
+            agent,
+            anthropic_upstream,
+            openai_upstream,
+            cmd_argv,
+        } => {
+            run_wrap(WrapOptions {
+                agent,
+                cmd_argv,
+                anthropic_upstream,
+                openai_upstream,
+            })
+            .await
         }
         Commands::Telemetry {
             opt_in,

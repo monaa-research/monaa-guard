@@ -2,6 +2,7 @@
 #![deny(clippy::unwrap_used)]
 #![deny(clippy::expect_used)]
 
+pub mod agents_registry;
 pub mod audit;
 pub mod cli;
 pub mod cloud_shim;
@@ -22,6 +23,7 @@ pub mod setup;
 pub mod stats;
 pub mod telemetry;
 pub mod url_fetch;
+pub mod wrap;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

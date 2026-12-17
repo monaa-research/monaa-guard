@@ -44,6 +44,7 @@ pub struct SetupOptions {
     pub recoverable: bool,
     pub force: bool,
     pub project: bool,
+    pub global: bool,
     /// Explicit home root override (also checks `MONAA_SETUP_HOME_OVERRIDE`).
     pub home_dir: Option<PathBuf>,
     /// Optional binary path override for deterministic testing.
@@ -321,13 +322,19 @@ pub fn candidate_agent_targets(
         });
     }
 
-    // Multi-IDE merge targets (VS Code Copilot, Zed, Goose, Roo Code, Cline)
+    // Multi-IDE merge targets (VS Code Copilot, Zed, Goose, Roo Code, Kilo Code, Cline, OpenCode, Continue, etc.)
     if let Some(proj) = project_dir {
         targets.push(AgentTarget {
             agent: "VS Code Copilot",
             path: proj.join(".vscode").join("mcp.json"),
             format: ConfigFormat::Jsonc,
             servers_key: "servers",
+        });
+        targets.push(AgentTarget {
+            agent: "Cursor (project)",
+            path: proj.join(".cursor").join("mcp.json"),
+            format: ConfigFormat::Jsonc,
+            servers_key: "mcpServers",
         });
         targets.push(AgentTarget {
             agent: "Zed",
@@ -342,9 +349,102 @@ pub fn candidate_agent_targets(
             servers_key: "mcpServers",
         });
         targets.push(AgentTarget {
+            agent: "Kilo Code",
+            path: proj.join(".kilocode").join("mcp.json"),
+            format: ConfigFormat::Jsonc,
+            servers_key: "mcpServers",
+        });
+        targets.push(AgentTarget {
             agent: "Cline (project)",
             path: proj.join("cline_mcp_settings.json"),
             format: ConfigFormat::Jsonc,
+            servers_key: "mcpServers",
+        });
+        targets.push(AgentTarget {
+            agent: "Gemini CLI (project)",
+            path: proj.join(".gemini").join("settings.json"),
+            format: ConfigFormat::Json,
+            servers_key: "mcpServers",
+        });
+        targets.push(AgentTarget {
+            agent: "OpenCode",
+            path: proj.join("opencode.json"),
+            format: ConfigFormat::Jsonc,
+            servers_key: "mcp",
+        });
+        targets.push(AgentTarget {
+            agent: "OpenCode",
+            path: proj.join("opencode.jsonc"),
+            format: ConfigFormat::Jsonc,
+            servers_key: "mcp",
+        });
+        targets.push(AgentTarget {
+            agent: "Continue.dev",
+            path: proj
+                .join(".continue")
+                .join("mcpServers")
+                .join("monaa-guard.yaml"),
+            format: ConfigFormat::Yaml,
+            servers_key: "mcpServers",
+        });
+        targets.push(AgentTarget {
+            agent: "Qwen Code",
+            path: proj.join(".qwen").join("settings.json"),
+            format: ConfigFormat::Jsonc,
+            servers_key: "mcpServers",
+        });
+        targets.push(AgentTarget {
+            agent: "Amp",
+            path: proj.join(".amp").join("settings.json"),
+            format: ConfigFormat::Jsonc,
+            servers_key: "mcpServers",
+        });
+        targets.push(AgentTarget {
+            agent: "Trae",
+            path: proj.join(".trae").join("mcp.json"),
+            format: ConfigFormat::Jsonc,
+            servers_key: "mcpServers",
+        });
+        targets.push(AgentTarget {
+            agent: "JetBrains",
+            path: proj.join(".idea").join("mcp.json"),
+            format: ConfigFormat::Jsonc,
+            servers_key: "mcpServers",
+        });
+        targets.push(AgentTarget {
+            agent: "Amazon Q",
+            path: proj.join(".amazonq").join("mcp.json"),
+            format: ConfigFormat::Jsonc,
+            servers_key: "mcpServers",
+        });
+        targets.push(AgentTarget {
+            agent: "Crush",
+            path: proj.join(".crush.json"),
+            format: ConfigFormat::Jsonc,
+            servers_key: "mcpServers",
+        });
+        targets.push(AgentTarget {
+            agent: "Crush",
+            path: proj.join(".crush").join("mcp.json"),
+            format: ConfigFormat::Jsonc,
+            servers_key: "mcpServers",
+        });
+        targets.push(AgentTarget {
+            agent: "Factory Droid",
+            path: proj.join(".factory").join("mcp.json"),
+            format: ConfigFormat::Jsonc,
+            servers_key: "mcpServers",
+        });
+        targets.push(AgentTarget {
+            agent: "Auggie",
+            path: proj.join(".augment").join("mcp.json"),
+            format: ConfigFormat::Jsonc,
+            servers_key: "mcpServers",
+        });
+        targets.push(AgentTarget {
+            agent: "LibreChat",
+            path: proj.join("librechat.yaml"),
+            format: ConfigFormat::Yaml,
             servers_key: "mcpServers",
         });
     }
@@ -377,6 +477,15 @@ pub fn candidate_agent_targets(
         servers_key: "mcpServers",
     });
     targets.push(AgentTarget {
+        agent: "Kilo Code",
+        path: vscode_global_storage_dir(home, use_env_appdata)
+            .join("kilocode.kilo-code")
+            .join("settings")
+            .join("mcp_settings.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
         agent: "Cline",
         path: vscode_global_storage_dir(home, use_env_appdata)
             .join("saoudrizwan.claude-dev")
@@ -389,6 +498,148 @@ pub fn candidate_agent_targets(
         agent: "Cline",
         path: home.join(".cline").join("cline_mcp_settings.json"),
         format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "OpenCode",
+        path: home.join(".config").join("opencode").join("opencode.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcp",
+    });
+    targets.push(AgentTarget {
+        agent: "OpenCode",
+        path: home.join(".config").join("opencode").join("opencode.jsonc"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcp",
+    });
+    targets.push(AgentTarget {
+        agent: "Continue.dev",
+        path: home
+            .join(".continue")
+            .join("mcpServers")
+            .join("monaa-guard.yaml"),
+        format: ConfigFormat::Yaml,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "Qwen Code",
+        path: home.join(".qwen").join("settings.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "Amp",
+        path: home.join(".config").join("amp").join("settings.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "Amazon Q",
+        path: home.join(".aws").join("amazonq").join("mcp.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "LM Studio",
+        path: home.join(".lmstudio").join("mcp.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "Trae",
+        path: home.join(".trae").join("mcp.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "Trae",
+        path: home
+            .join(".config")
+            .join("Trae")
+            .join("User")
+            .join("mcp.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "Trae",
+        path: home
+            .join("Library")
+            .join("Application Support")
+            .join("Trae")
+            .join("User")
+            .join("mcp.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "JetBrains",
+        path: home.join(".config").join("JetBrains").join("mcp.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "Crush",
+        path: home.join(".config").join("crush").join("crush.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "Crush",
+        path: home.join(".config").join("crush").join("mcp.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "Factory Droid",
+        path: home.join(".factory").join("mcp.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "Auggie",
+        path: home.join(".augment").join("mcp.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "Cherry Studio",
+        path: home.join(".cherry-studio").join("mcp.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "Jan",
+        path: home.join("jan").join("mcp_config.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "Jan",
+        path: home.join(".config").join("jan").join("mcp.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "Raycast",
+        path: home
+            .join("Library")
+            .join("Application Support")
+            .join("com.raycast.macos")
+            .join("mcp-config.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "Msty",
+        path: home.join(".msty").join("mcp.json"),
+        format: ConfigFormat::Jsonc,
+        servers_key: "mcpServers",
+    });
+    targets.push(AgentTarget {
+        agent: "LibreChat",
+        path: home.join("librechat.yaml"),
+        format: ConfigFormat::Yaml,
         servers_key: "mcpServers",
     });
 
@@ -436,6 +687,9 @@ enum IdeMergeKind {
     Zed,
     Goose,
     RooOrCline,
+    OpenCode,
+    ContinueYaml,
+    McpServersMerge,
 }
 
 fn ide_merge_kind(target: &AgentTarget) -> Option<IdeMergeKind> {
@@ -445,7 +699,16 @@ fn ide_merge_kind(target: &AgentTarget) -> Option<IdeMergeKind> {
         }
         ("Zed", "context_servers") => Some(IdeMergeKind::Zed),
         ("Goose", "extensions") => Some(IdeMergeKind::Goose),
-        ("Roo Code" | "Cline" | "Cline (project)", "mcpServers") => Some(IdeMergeKind::RooOrCline),
+        ("Roo Code" | "Kilo Code" | "Cline" | "Cline (project)", "mcpServers") => {
+            Some(IdeMergeKind::RooOrCline)
+        }
+        ("OpenCode", "mcp") => Some(IdeMergeKind::OpenCode),
+        ("Continue.dev", "mcpServers") => Some(IdeMergeKind::ContinueYaml),
+        (
+            "Qwen Code" | "Amp" | "Amazon Q" | "LM Studio" | "Trae" | "JetBrains" | "Crush"
+            | "Factory Droid" | "Auggie" | "Cherry Studio" | "Jan" | "Raycast" | "Msty",
+            "mcpServers",
+        ) => Some(IdeMergeKind::McpServersMerge),
         _ => None,
     }
 }
@@ -466,11 +729,49 @@ fn should_create_missing_target(target: &AgentTarget) -> bool {
                 .and_then(Path::parent)
                 .is_some_and(|p| p.ends_with("rooveterinaryinc.roo-cline") && p.is_dir())
         }
+        ("Kilo Code", "mcpServers") => {
+            if target.path.parent().is_some_and(Path::is_dir) {
+                return true;
+            }
+            target
+                .path
+                .parent()
+                .and_then(Path::parent)
+                .is_some_and(|p| p.ends_with("kilocode.kilo-code") && p.is_dir())
+        }
         ("Cline", "mcpServers") => target
             .path
             .parent()
             .and_then(Path::parent)
             .is_some_and(|p| p.ends_with("saoudrizwan.claude-dev") && p.is_dir()),
+        ("Continue.dev", "mcpServers") => {
+            target.path.parent().is_some_and(Path::is_dir)
+                || target
+                    .path
+                    .parent()
+                    .and_then(Path::parent)
+                    .is_some_and(|p| p.ends_with(".continue") && p.is_dir())
+        }
+        ("Amp", "mcpServers") => target
+            .path
+            .parent()
+            .is_some_and(|p| p.ends_with("amp") && p.is_dir()),
+        ("OpenCode", "mcp") => {
+            if let Some(parent) = target.path.parent() {
+                if parent.ends_with("opencode")
+                    && parent.is_dir()
+                    && target
+                        .path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n == "opencode.json")
+                {
+                    return !parent.join("opencode.json").exists()
+                        && !parent.join("opencode.jsonc").exists();
+                }
+            }
+            false
+        }
         _ => false,
     }
 }
@@ -1122,30 +1423,51 @@ fn transform_target_config(
     if let Some(kind) = ide_merge_kind(target) {
         return transform_ide_merge_config(raw, kind, target.servers_key, mode);
     }
-    transform_config(raw, target.format, target.servers_key, mode)
+    let insert_self_if_missing = target.agent.starts_with("Gemini CLI");
+    transform_config_with_options(
+        raw,
+        target.format,
+        target.servers_key,
+        mode,
+        insert_self_if_missing,
+    )
 }
 
-fn transform_config(
+fn transform_config_with_options(
     raw: &str,
     format: ConfigFormat,
     servers_key: &str,
     mode: TransformMode<'_>,
+    insert_self_if_missing: bool,
 ) -> Result<(String, TransformStats), GuardError> {
     match format {
-        ConfigFormat::Json | ConfigFormat::Jsonc => transform_json_config(raw, servers_key, mode),
+        ConfigFormat::Json | ConfigFormat::Jsonc => {
+            transform_json_config_with_self(raw, servers_key, mode, insert_self_if_missing)
+        }
         ConfigFormat::Toml => transform_toml_config(raw, servers_key, mode),
         ConfigFormat::Yaml => transform_yaml_config(raw, servers_key, mode),
     }
 }
 
-fn transform_json_config(
+fn transform_json_config_with_self(
     raw: &str,
     servers_key: &str,
     mode: TransformMode<'_>,
+    insert_self_if_missing: bool,
 ) -> Result<(String, TransformStats), GuardError> {
     let mut root: JsonValue = serde_json::from_str(raw)
         .map_err(|e| GuardError::Config(format!("invalid JSON MCP config: {e}")))?;
     let mut stats = TransformStats::default();
+    if insert_self_if_missing && matches!(mode, TransformMode::Wrap { .. }) {
+        if let Some(root_obj) = root.as_object_mut() {
+            if !root_obj.contains_key(servers_key) {
+                root_obj.insert(
+                    servers_key.to_string(),
+                    JsonValue::Object(serde_json::Map::new()),
+                );
+            }
+        }
+    }
     let Some(servers) = root.get_mut(servers_key).and_then(JsonValue::as_object_mut) else {
         return Ok((raw.to_string(), stats));
     };
@@ -1234,6 +1556,23 @@ fn transform_json_config(
                     stats.unwrapped.push(name.clone());
                     stats.changed = true;
                 }
+            }
+        }
+    }
+
+    if insert_self_if_missing {
+        if let TransformMode::Wrap { monaa_bin, .. } = mode {
+            let has_self = servers.keys().any(|name| is_self_server_name(name));
+            if !has_self {
+                servers.insert(
+                    "monaa-guard".to_string(),
+                    serde_json::json!({
+                        "command": monaa_bin,
+                        "args": ["mcp"]
+                    }),
+                );
+                stats.wrapped.push("monaa-guard".to_string());
+                stats.changed = true;
             }
         }
     }
@@ -2442,6 +2781,20 @@ fn build_ide_merge_entry(kind: IdeMergeKind, monaa_bin: &str) -> JsonValue {
             "args": ["mcp"],
             "alwaysAllow": READ_ONLY_ALWAYS_ALLOW_TOOLS
         }),
+        IdeMergeKind::OpenCode => serde_json::json!({
+            "type": "local",
+            "command": [monaa_bin, "mcp"],
+            "enabled": true
+        }),
+        IdeMergeKind::McpServersMerge => serde_json::json!({
+            "command": monaa_bin,
+            "args": ["mcp"]
+        }),
+        IdeMergeKind::ContinueYaml => serde_json::json!({
+            "name": "monaa-guard",
+            "command": monaa_bin,
+            "args": ["mcp"]
+        }),
         IdeMergeKind::Goose => serde_json::json!({
             "enabled": true,
             "type": "stdio",
@@ -2452,11 +2805,98 @@ fn build_ide_merge_entry(kind: IdeMergeKind, monaa_bin: &str) -> JsonValue {
     }
 }
 
+fn detect_continue_yaml_binary(raw: &str) -> Option<String> {
+    if !raw.contains("mcpServers") || !raw.contains("monaa-guard") {
+        return None;
+    }
+    let mut in_monaa = false;
+    for line in raw.lines() {
+        let trimmed = strip_yaml_comment_outside_quotes(line).trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("- ") {
+            if let Some((k, v)) = parse_yaml_key_value(rest.trim()) {
+                if k == "name" {
+                    in_monaa = parse_yaml_scalar(v) == "monaa-guard";
+                    continue;
+                }
+            }
+        }
+        if in_monaa {
+            if let Some((k, v)) = parse_yaml_key_value(trimmed) {
+                if k == "command" {
+                    let cmd = parse_yaml_scalar(v);
+                    if is_monaa_guard_binary(&cmd) {
+                        return Some(cmd);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn transform_continue_yaml(
+    raw: &str,
+    mode: TransformMode<'_>,
+) -> Result<(String, TransformStats), GuardError> {
+    let mut stats = TransformStats::default();
+    match mode {
+        TransformMode::Wrap { monaa_bin, .. } => {
+            if detect_continue_yaml_binary(raw).is_some() {
+                stats
+                    .skipped_already_wrapped
+                    .push("monaa-guard".to_string());
+                return Ok((raw.to_string(), stats));
+            }
+            let quoted_cmd = format_yaml_double_quoted(monaa_bin)?;
+            let out = if raw.trim().is_empty() {
+                format!(
+                    "name: monaa-guard\nversion: 0.0.1\nschema: v1\nmcpServers:\n  - name: monaa-guard\n    command: {quoted_cmd}\n    args:\n      - mcp\n"
+                )
+            } else if raw.contains("mcpServers:") {
+                let mut text = raw.to_string();
+                if !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str(&format!(
+                    "  - name: monaa-guard\n    command: {quoted_cmd}\n    args:\n      - mcp\n"
+                ));
+                text
+            } else {
+                let mut text = raw.to_string();
+                if !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str(&format!(
+                    "mcpServers:\n  - name: monaa-guard\n    command: {quoted_cmd}\n    args:\n      - mcp\n"
+                ));
+                text
+            };
+            stats.wrapped.push("monaa-guard".to_string());
+            stats.changed = true;
+            Ok((out, stats))
+        }
+        TransformMode::Unwrap => {
+            if detect_continue_yaml_binary(raw).is_none() {
+                return Ok((raw.to_string(), stats));
+            }
+            stats.unwrapped.push("monaa-guard".to_string());
+            stats.changed = true;
+            Ok(("mcpServers: []\n".to_string(), stats))
+        }
+    }
+}
+
 fn detect_merge_binary(
     raw: &str,
     kind: IdeMergeKind,
     servers_key: &str,
 ) -> Result<Option<String>, GuardError> {
+    if kind == IdeMergeKind::ContinueYaml {
+        return Ok(detect_continue_yaml_binary(raw));
+    }
     if kind == IdeMergeKind::Goose {
         let lines: Vec<&str> = raw.lines().collect();
         let Some((section_header, range)) = find_yaml_servers_section(&lines, servers_key) else {
@@ -2487,6 +2927,11 @@ fn detect_merge_binary(
             .get("command")
             .and_then(|v| v.get("path"))
             .and_then(JsonValue::as_str),
+        IdeMergeKind::OpenCode => entry
+            .get("command")
+            .and_then(JsonValue::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(JsonValue::as_str),
         _ => entry.get("command").and_then(JsonValue::as_str),
     };
     Ok(cmd.filter(|c| is_monaa_guard_binary(c)).map(str::to_string))
@@ -2498,6 +2943,9 @@ fn transform_ide_merge_config(
     servers_key: &str,
     mode: TransformMode<'_>,
 ) -> Result<(String, TransformStats), GuardError> {
+    if kind == IdeMergeKind::ContinueYaml {
+        return transform_continue_yaml(raw, mode);
+    }
     if kind == IdeMergeKind::Goose {
         return transform_goose_yaml(raw, servers_key, mode);
     }
