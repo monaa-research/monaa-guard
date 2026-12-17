@@ -4,8 +4,9 @@
 
 use std::error::Error;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -174,12 +175,21 @@ fn claude_plugin_manifests_skills_and_unscoped_npm_workspace_conform_to_schema()
     assert!(bin_js.contains("@monaaresearch/guard-windows-x64"));
     assert!(bin_js.contains("bin/monaa-guard.exe"));
     assert!(bin_js.contains("spawnSync("));
+    assert!(bin_js.contains("!process.stdin.isTTY"));
+    assert!(bin_js.contains("'mcp'"));
     assert!(bin_js.contains("cargo install monaa-guard"));
     assert!(bin_js.contains("https://monaa.dev/mcp"));
 
     // 6. Registry manifest version sync
     let server_json = read_json(&root.join("server.json"))?;
     assert_eq!(server_json["version"], expected_ver);
+    let srv_pkgs = server_json["packages"]
+        .as_array()
+        .ok_or("server.json missing packages")?;
+    assert_eq!(srv_pkgs.len(), 6);
+    assert_eq!(srv_pkgs[0]["registryType"], "npm");
+    assert_eq!(srv_pkgs[0]["identifier"], "monaa-guard");
+    assert_eq!(srv_pkgs[0]["version"], expected_ver);
     let glama_json = read_json(&root.join("glama.json"))?;
     assert_eq!(glama_json["version"], expected_ver);
 
@@ -310,13 +320,26 @@ fn bump_version_check_passes_and_dry_run_roundtrip_is_atomic() -> DynResult<()> 
     let pkgs_27 = srv_27["packages"]
         .as_array()
         .ok_or("server.json 0.2.7 missing packages")?;
-    assert_eq!(pkgs_27.len(), orig_shas.len());
-    for (i, pkg) in pkgs_27.iter().enumerate() {
+    assert_eq!(pkgs_27.len(), orig_shas.len() + 1);
+    let mut mcpb_idx = 0usize;
+    let mut npm_count = 0usize;
+    for pkg in pkgs_27 {
         assert_eq!(pkg["version"], "0.2.7");
+        if pkg.get("registryType").and_then(Value::as_str) == Some("npm") {
+            npm_count += 1;
+            assert_eq!(pkg["identifier"], "monaa-guard");
+            continue;
+        }
         let ident = pkg["identifier"].as_str().ok_or("missing identifier")?;
         assert!(ident.contains("/releases/download/v0.2.7/monaa-guard-v0.2.7-"));
-        assert_eq!(pkg["fileSha256"].as_str(), Some(orig_shas[i].as_str()));
+        assert_eq!(
+            pkg["fileSha256"].as_str(),
+            Some(orig_shas[mcpb_idx].as_str())
+        );
+        mcpb_idx += 1;
     }
+    assert_eq!(npm_count, 1);
+    assert_eq!(mcpb_idx, orig_shas.len());
 
     let npm_27 = read_json(&fixture_root.join("npm/monaa-guard/package.json"))?;
     assert_eq!(npm_27["version"], "0.2.7");
@@ -371,6 +394,63 @@ fn bump_version_check_passes_and_dry_run_roundtrip_is_atomic() -> DynResult<()> 
     assert!(
         drift_err.contains("glama.json"),
         "stderr missing drifted file: {drift_err}"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn zero_arg_piped_stdin_auto_starts_mcp_stdio_and_serves_initialize() -> DynResult<()> {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let workdir = std::env::temp_dir().join(format!(
+        "monaa-zero-arg-pipe-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&workdir)?;
+    let _guard = TempFixtureDir(workdir.clone());
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_monaa-guard"))
+        .current_dir(&workdir)
+        .env("HOME", &workdir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let init_req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "zero-arg-pipe-tdd", "version": "1.0" }
+            }
+        });
+        writeln!(stdin, "{init_req}")?;
+        stdin.flush()?;
+    }
+
+    let out = child.wait_with_output()?;
+    assert!(
+        out.status.success(),
+        "0-arg piped monaa-guard exited {:?}: stderr={}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout)?;
+    let first_line = stdout
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .ok_or("0-arg piped monaa-guard produced empty stdout")?;
+    let resp: Value = serde_json::from_str(first_line)?;
+    assert_eq!(resp["jsonrpc"], "2.0");
+    assert_eq!(resp["id"], 1);
+    assert_eq!(resp["result"]["serverInfo"]["name"], "monaa-guard");
+    assert_eq!(
+        resp["result"]["serverInfo"]["version"],
+        env!("CARGO_PKG_VERSION")
     );
 
     Ok(())

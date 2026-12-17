@@ -26,6 +26,22 @@
   ],
   "packages": [
     {
+      "registryType": "npm",
+      "registryBaseUrl": "https://npmjs.org",
+      "identifier": "monaa-guard",
+      "version": "0.3.0",
+      "runtimeHint": "npx",
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
       "registryType": "mcpb",
       "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.3.0/monaa-guard-v0.3.0-aarch64-apple-darwin.mcpb",
       "version": "0.3.0",

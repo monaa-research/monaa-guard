@@ -2,6 +2,7 @@
 #![deny(clippy::unwrap_used)]
 #![deny(clippy::expect_used)]
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -162,6 +163,14 @@ enum Commands {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    if std::env::args_os().len() <= 1 && !std::io::stdin().is_terminal() {
+        if let Err(e) = run_standalone_mcp_server_with_options(false).await {
+            eprintln!("mcp server exited with error: {e}");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
+
     let cli = Cli::parse();
     let cloud_base = resolve_cloud_base_url();
 

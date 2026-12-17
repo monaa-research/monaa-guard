@@ -30,7 +30,9 @@ try {
   process.exit(1);
 }
 
-const child = spawnSync(binPath, process.argv.slice(2), { stdio: 'inherit' });
+const rawArgs = process.argv.slice(2);
+const args = rawArgs.length === 0 && !process.stdin.isTTY ? ['mcp'] : rawArgs;
+const child = spawnSync(binPath, args, { stdio: 'inherit' });
 if (child.error) {
   console.error(`[monaa-guard] Failed to execute ${binPath}: ${child.error.message}`);
   process.exit(1);

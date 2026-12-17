@@ -226,16 +226,29 @@ def check_repo(expected_ver: str) -> list[str]:
     if not isinstance(pkgs, list) or not pkgs:
         fail("server.json", "packages", "empty/non-list", "non-empty list")
     else:
+        npm_count = 0
+        mcpb_count = 0
         for i, pkg in enumerate(pkgs):
             if pkg.get("version") != expected_ver:
                 fail("server.json", f"packages[{i}].version", pkg.get("version"))
+            reg_type = pkg.get("registryType")
             ident = str(pkg.get("identifier", ""))
-            tag_prefix = f"/releases/download/v{expected_ver}/monaa-guard-v{expected_ver}-"
-            if tag_prefix not in ident:
-                fail("server.json", f"packages[{i}].identifier", ident, f"*{tag_prefix}*")
-            sha = str(pkg.get("fileSha256", ""))
-            if not SHA256_HEX_RE.match(sha):
-                fail("server.json", f"packages[{i}].fileSha256", sha, "64-char hex sha256")
+            if reg_type == "npm":
+                npm_count += 1
+                if ident != "monaa-guard":
+                    fail("server.json", f"packages[{i}].identifier", ident, "monaa-guard")
+            elif reg_type == "mcpb":
+                mcpb_count += 1
+                tag_prefix = f"/releases/download/v{expected_ver}/monaa-guard-v{expected_ver}-"
+                if tag_prefix not in ident:
+                    fail("server.json", f"packages[{i}].identifier", ident, f"*{tag_prefix}*")
+                sha = str(pkg.get("fileSha256", ""))
+                if not SHA256_HEX_RE.match(sha):
+                    fail("server.json", f"packages[{i}].fileSha256", sha, "64-char hex sha256")
+            else:
+                fail("server.json", f"packages[{i}].registryType", reg_type, "npm|mcpb")
+        if npm_count != 1 or mcpb_count != 5:
+            fail("server.json", "packages.counts", f"npm={npm_count},mcpb={mcpb_count}", "npm=1,mcpb=5")
 
     glama = json.loads(read_text("glama.json"))
     if glama.get("version") != expected_ver:
@@ -357,6 +370,8 @@ def prepare_updates(new_ver: str) -> dict[str, str]:
     srv["version"] = new_ver
     for i, pkg in enumerate(srv.get("packages", [])):
         pkg["version"] = new_ver
+        if pkg.get("registryType") == "npm":
+            continue
         ident = str(pkg.get("identifier", ""))
         new_ident, count = re.subn(
             r"(/releases/download/)v[0-9]+\.[0-9]+\.[0-9]+(/monaa-guard-)v[0-9]+\.[0-9]+\.[0-9]+(-)",
