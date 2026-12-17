@@ -20,6 +20,7 @@ pub mod router;
 pub mod scaffold;
 pub mod schema_pin;
 pub mod setup;
+pub mod share_card;
 pub mod stats;
 pub mod telemetry;
 pub mod url_fetch;

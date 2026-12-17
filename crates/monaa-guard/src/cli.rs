@@ -1,12 +1,15 @@
 use std::ffi::OsStr;
 use std::io::IsTerminal;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::audit::render_share_receipt_card;
+use crate::audit::detect_current_setup_score;
 use crate::compactor::{default_savings_path, load_savings_ledger, render_savings_receipt};
 use crate::doctor::measure_wire_latencies_us;
 use crate::now_epoch_ms;
+use crate::share_card::{
+    render_terminal_qr_share_card, write_share_card_svg, ShareCardData, ShareCardSummary,
+};
 use crate::stats::{reset_shards, verify_and_rollup, RollupReport, ShardBreakdown};
 
 const CARDINAL_RED: &str = "\x1b[38;2;203;23;30m";
@@ -23,13 +26,14 @@ const LEFT_HUD_WIDTH: usize = 38;
 const HUD_COL_GUTTER: usize = 3;
 
 /// Options controlling `monaa-guard savings` / `stats` execution and rendering.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct SavingsCliOptions {
     pub verify: bool,
     pub json: bool,
     pub shards: bool,
     pub reset: bool,
     pub share: bool,
+    pub share_svg: Option<PathBuf>,
 }
 
 /// Checks whether 24-bit TrueColor ANSI escapes should be emitted on `stdout`.
@@ -562,7 +566,7 @@ pub fn run_savings_cli(shards_dir: &Path, opts: SavingsCliOptions) -> ExitCode {
     let legacy_receipt = render_savings_receipt(&ledger);
     let (wire_p50_us, _) = measure_wire_latencies_us(120);
 
-    if opts.share && !opts.json {
+    if (opts.share || opts.share_svg.is_some()) && !opts.json {
         let tokens_saved = rollup
             .total_session_saved_tokens
             .max(ledger.total_tokens_saved);
@@ -581,25 +585,43 @@ pub fn run_savings_cli(shards_dir: &Path, opts: SavingsCliOptions) -> ExitCode {
             (tokens_saved as f64) * 3.0 / 1_000_000.0
         };
         let shield_detail = format!(
-            "{} threats blocked · {} shards",
+            "{} blocks · {} shards",
             rollup.threats_blocked, rollup.shard_count
         );
         let scope_label = format!(
-            "{} turns",
-            rollup.turns_observed.max(ledger.responses_compacted)
+            "{} turns · {} bytes compacted",
+            rollup.turns_observed.max(ledger.responses_compacted),
+            bytes_saved
         );
-        println!(
-            "{}",
-            render_share_receipt_card(
-                reduction_pct,
+        let setup_score = detect_current_setup_score(None, None);
+        let card_data = ShareCardData::from_summary(
+            "WIRE SAVINGS",
+            ShareCardSummary {
+                reduction_percent: reduction_pct,
                 tokens_saved,
                 bytes_saved,
-                usd_avoided,
+                usd_saved: usd_avoided,
                 wire_p50_us,
-                &shield_detail,
-                &scope_label,
-            )
+                setup_score,
+                shield_detail,
+                scope_label,
+            },
         );
+        if opts.share {
+            println!("{}", render_terminal_qr_share_card(&card_data));
+        }
+        if let Some(ref svg_path) = opts.share_svg {
+            if let Err(e) = write_share_card_svg(svg_path, &card_data) {
+                eprintln!("failed writing share card SVG: {e}");
+                return ExitCode::FAILURE;
+            }
+            println!(
+                "Exported custom QR share card SVG ({}x{} -> {})",
+                1200,
+                630,
+                svg_path.display()
+            );
+        }
     } else if opts.json {
         let total_tokens_saved = if rollup.shard_count > 0 && rollup.total_session_saved_tokens > 0
         {

@@ -14,6 +14,10 @@ use crate::now_epoch_ms;
 use crate::policy::{GuardPolicy, LocalWireGuard};
 use crate::recovery::scrub_secrets;
 use crate::setup::{inspect_setup_coverage, SetupCoverage};
+use crate::share_card::{
+    render_share_card_svg, render_terminal_qr_share_card, write_share_card_svg, ShareCardData,
+    ShareCardSummary,
+};
 use crate::stats::compute_cost_avoided_usd;
 
 const BYTES_PER_TOKEN: u64 = 4;
@@ -1098,7 +1102,19 @@ fn format_commas_u64(n: u64) -> String {
     out.chars().rev().collect()
 }
 
-/// Renders a crisp 4-line copy-pasteable terminal/Markdown receipt card shared by `audit --share` and `savings --share`.
+/// Computes the live `0..=100` setup coverage score offline without writing files.
+pub fn detect_current_setup_score(home: Option<&Path>, project_dir: Option<&Path>) -> u8 {
+    let Ok(resolved_home) = resolve_audit_home(home) else {
+        return 0;
+    };
+    let proj = project_dir
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok());
+    let coverage = inspect_setup_coverage(&resolved_home, proj.as_deref());
+    compute_setup_score(&coverage)
+}
+
+/// Renders a crisp 4-line copy-pasteable terminal/Markdown receipt card.
 pub fn render_share_receipt_card(
     reduction_percent: f64,
     tokens_saved: u64,
@@ -1119,29 +1135,62 @@ pub fn render_share_receipt_card(
     let line3 = format!(
         "> **Est. API Savings**: ~${usd_saved:.2} avoided · 100% offline, 0 bytes phoned home"
     );
-    let line4 = "> **Run locally**: `npx monaa-guard audit --since 30d` · Apache-2.0 · https://monaa.tech/guard".to_string();
+    let line4 =
+        "> **Run locally**: `npx -y monaa-guard audit` · Apache-2.0 · https://monaa.tech/guard"
+            .to_string();
     [line1, line2, line3, line4].join("\n")
 }
 
-/// Renders the 4-line share receipt card for an `AuditReport`.
-pub fn render_audit_share_card(report: &AuditReport) -> String {
+/// Converts an `AuditReport` into the shared Score + QR + Copy-Prompt card payload.
+pub fn audit_share_card_data(report: &AuditReport) -> ShareCardData {
     let bytes_saved = report
         .raw_bytes_scanned
         .saturating_sub(report.compacted_bytes_estimated);
-    let shield_detail = format!(
-        "{} exposures flagged · setup {}/100",
-        report.security_exposures_found, report.setup_score
-    );
-    let scope_label = format!("{} sessions ({})", report.sessions_scanned, report.since);
-    render_share_receipt_card(
-        report.estimated_reduction_percent,
-        report.estimated_tokens_saveable,
-        bytes_saved,
-        report.estimated_usd_saveable,
-        report.wire_shield_p50_us,
-        &shield_detail,
-        &scope_label,
+    ShareCardData::from_summary(
+        "OFFLINE AUDIT",
+        ShareCardSummary {
+            reduction_percent: report.estimated_reduction_percent,
+            tokens_saved: report.estimated_tokens_saveable,
+            bytes_saved,
+            usd_saved: report.estimated_usd_saveable,
+            wire_p50_us: report.wire_shield_p50_us,
+            setup_score: report.setup_score,
+            shield_detail: format!(
+                "{} exposure{}",
+                report.security_exposures_found,
+                if report.security_exposures_found == 1 {
+                    ""
+                } else {
+                    "s"
+                }
+            ),
+            scope_label: format!(
+                "{} session{} ({})",
+                report.sessions_scanned,
+                if report.sessions_scanned == 1 {
+                    ""
+                } else {
+                    "s"
+                },
+                report.since
+            ),
+        },
     )
+}
+
+/// Renders the side-by-side terminal box with Unicode half-block QR, Score `XX/100`, and copy prompt.
+pub fn render_audit_share_card(report: &AuditReport) -> String {
+    render_terminal_qr_share_card(&audit_share_card_data(report))
+}
+
+/// Renders the `1200x630` vector SVG share card for an `AuditReport`.
+pub fn render_audit_share_svg(report: &AuditReport) -> Result<String, GuardError> {
+    render_share_card_svg(&audit_share_card_data(report))
+}
+
+/// Writes the `1200x630` vector SVG share card for an `AuditReport` to `path`.
+pub fn write_audit_share_svg(path: &Path, report: &AuditReport) -> Result<(), GuardError> {
+    write_share_card_svg(path, &audit_share_card_data(report))
 }
 
 /// Renders human-readable terminal output for `monaa-guard audit`.
@@ -1292,10 +1341,18 @@ mod tests {
         assert!(report.setup_score <= 100);
 
         let card = render_audit_share_card(&report);
-        assert_eq!(card.lines().count(), 4);
         assert!(card.contains("monaa-guard"));
         assert!(card.contains("0.0%"));
         assert!(card.contains("10 µs"));
+        assert!(card.contains("/100"));
+        assert!(card.contains("npx -y monaa-guard audit"));
+        assert!(card.chars().any(|c| matches!(c, '█' | '▀' | '▄')));
+
+        let svg = render_audit_share_svg(&report)?;
+        assert!(svg.contains("viewBox=\"0 0 1200 630\""));
+        assert!(svg.contains("<g id=\"monaa-qr\" data-qr-modules=\"25\""));
+        assert!(svg.contains("https://monaa.tech"));
+        assert!(svg.contains("npx -y monaa-guard audit"));
 
         let _ = fs::remove_dir_all(&root);
         Ok(())

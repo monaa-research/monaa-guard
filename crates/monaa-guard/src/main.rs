@@ -11,7 +11,7 @@ use clap::{Parser, Subcommand};
 use monaa_guard::agents_registry::{render_agents_registry_json, render_agents_registry_table};
 use monaa_guard::audit::{
     render_audit_share_card, render_audit_terminal, render_zero_arg_tty_summary, run_audit,
-    AuditOptions,
+    write_audit_share_svg, AuditOptions,
 };
 use monaa_guard::cli::{
     render_proxy_startup_crest, run_savings_cli, stderr_colors_enabled, SavingsCliOptions,
@@ -109,9 +109,12 @@ enum Commands {
         /// Reset shards directory and write a fresh sealed zero baseline shard
         #[arg(long)]
         reset: bool,
-        /// Emit a crisp 4-line copy-pasteable terminal/Markdown share receipt card
+        /// Emit a crisp side-by-side terminal Score + scannable QR share card
         #[arg(long)]
         share: bool,
+        /// Export a 1200x630 editorial vector SVG card with Score, QR, and copy prompt
+        #[arg(long, value_name = "PATH")]
+        share_svg: Option<PathBuf>,
     },
     /// Offline retro-audit of local Claude/Codex/Cursor/Cline/Roo/Aider session logs (`0` network calls)
     Audit {
@@ -121,9 +124,12 @@ enum Commands {
         /// Emit machine-readable JSON summary
         #[arg(long)]
         json: bool,
-        /// Emit a crisp 4-line copy-pasteable terminal/Markdown share receipt card
+        /// Emit a crisp side-by-side terminal Score + scannable QR share card
         #[arg(long)]
         share: bool,
+        /// Export a 1200x630 editorial vector SVG card with Score, QR, and copy prompt
+        #[arg(long, value_name = "PATH")]
+        share_svg: Option<PathBuf>,
     },
     /// Issue & save a free 7-day cloud trial cert (7 days from first cloud hit + Day-1 MONAA Native Model priority)
     Trial {
@@ -349,6 +355,7 @@ async fn main() -> ExitCode {
             shards,
             reset,
             share,
+            share_svg,
         } => {
             let shards_dir = resolve_shards_dir(cli.shards_dir.as_deref());
             let code = run_savings_cli(
@@ -359,6 +366,7 @@ async fn main() -> ExitCode {
                     shards,
                     reset,
                     share,
+                    share_svg,
                 },
             );
             if code == ExitCode::SUCCESS && !reset {
@@ -367,13 +375,30 @@ async fn main() -> ExitCode {
             }
             code
         }
-        Commands::Audit { since, json, share } => {
+        Commands::Audit {
+            since,
+            json,
+            share,
+            share_svg,
+        } => {
             let opts = AuditOptions {
                 since,
                 ..Default::default()
             };
             match run_audit(&opts) {
                 Ok(report) => {
+                    if let Some(ref svg_path) = share_svg {
+                        if let Err(e) = write_audit_share_svg(svg_path, &report) {
+                            eprintln!("audit share SVG write failed: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                        if !json && !share {
+                            println!(
+                                "Exported custom QR share card SVG (1200x630 -> {})",
+                                svg_path.display()
+                            );
+                        }
+                    }
                     if json {
                         match serde_json::to_string_pretty(&report) {
                             Ok(s) => println!("{s}"),
@@ -384,7 +409,7 @@ async fn main() -> ExitCode {
                         }
                     } else if share {
                         println!("{}", render_audit_share_card(&report));
-                    } else {
+                    } else if share_svg.is_none() {
                         println!("{}", render_audit_terminal(&report));
                     }
                     ExitCode::SUCCESS
