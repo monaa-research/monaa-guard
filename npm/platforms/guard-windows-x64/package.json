@@ -1,6 +1,6 @@
 {
   "name": "@monaaresearch/guard-windows-x64",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Prebuilt Windows x64 binary for monaa-guard (Pure-Rust MCP firewall & local token compactor).",
   "license": "Apache-2.0",
   "author": "monaaresearch <contact@monaa.tech>",

@@ -190,6 +190,19 @@ fn claude_plugin_manifests_skills_and_unscoped_npm_workspace_conform_to_schema()
     assert_eq!(srv_pkgs[0]["registryType"], "npm");
     assert_eq!(srv_pkgs[0]["identifier"], "monaa-guard");
     assert_eq!(srv_pkgs[0]["version"], expected_ver);
+    assert!(
+        srv_pkgs[0].get("registryBaseUrl").is_none(),
+        "server.json packages[0] must omit invalid registryBaseUrl"
+    );
+    assert_eq!(
+        wrapper_pkg.get("mcpName").and_then(Value::as_str),
+        server_json.get("name").and_then(Value::as_str),
+        "npm wrapper mcpName must match server.json name for Official MCP Registry verification"
+    );
+    assert_eq!(
+        wrapper_pkg["mcpName"],
+        "io.github.monaa-research/monaa-guard"
+    );
     let glama_json = read_json(&root.join("glama.json"))?;
     assert_eq!(glama_json["version"], expected_ver);
 

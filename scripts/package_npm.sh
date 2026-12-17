@@ -74,6 +74,9 @@ def pkg_dir_name(pkg_name: str) -> str:
 wrapper_pkg_path = root / "npm" / "monaa-guard" / "package.json"
 wrapper_manifest = json.loads(wrapper_pkg_path.read_text(encoding="utf-8"))
 assert wrapper_manifest.get("name") == "monaa-guard", "wrapper name must be unscoped `monaa-guard`"
+assert wrapper_manifest.get("mcpName") == "io.github.monaa-research/monaa-guard", (
+    f"wrapper mcpName mismatch: {wrapper_manifest.get('mcpName')!r}"
+)
 assert wrapper_manifest.get("version") == cargo_ver, (
     f"wrapper version {wrapper_manifest.get('version')} != Cargo.toml {cargo_ver}"
 )

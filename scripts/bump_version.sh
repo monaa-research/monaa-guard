@@ -237,6 +237,8 @@ def check_repo(expected_ver: str) -> list[str]:
                 npm_count += 1
                 if ident != "monaa-guard":
                     fail("server.json", f"packages[{i}].identifier", ident, "monaa-guard")
+                if "registryBaseUrl" in pkg:
+                    fail("server.json", f"packages[{i}].registryBaseUrl", pkg.get("registryBaseUrl"), "omitted")
             elif reg_type == "mcpb":
                 mcpb_count += 1
                 tag_prefix = f"/releases/download/v{expected_ver}/monaa-guard-v{expected_ver}-"
@@ -257,6 +259,8 @@ def check_repo(expected_ver: str) -> list[str]:
     wrapper = json.loads(read_text("npm/monaa-guard/package.json"))
     if wrapper.get("version") != expected_ver:
         fail("npm/monaa-guard/package.json", "version", wrapper.get("version"))
+    if wrapper.get("mcpName") != srv.get("name"):
+        fail("npm/monaa-guard/package.json", "mcpName", wrapper.get("mcpName"), srv.get("name"))
     opt = wrapper.get("optionalDependencies")
     if not isinstance(opt, dict):
         fail("npm/monaa-guard/package.json", "optionalDependencies", opt, "object")

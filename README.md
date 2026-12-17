@@ -3,14 +3,14 @@
 [![CI Passing](https://github.com/monaa-research/monaa-guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/monaa-research/monaa-guard/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/monaa-guard.svg?style=flat-square)](https://crates.io/crates/monaa-guard) [![npm](https://img.shields.io/npm/v/monaa-guard.svg?style=flat-square)](https://www.npmjs.com/package/monaa-guard)
 [![docs.rs](https://img.shields.io/docsrs/monaa-guard?style=flat-square)](https://docs.rs/monaa-guard)
-[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.3.0%20%C2%B7%2011%20tools-141413?style=flat-square)](https://registry.modelcontextprotocol.io/?search=monaa-guard)
+[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.3.1%20%C2%B7%2011%20tools-141413?style=flat-square)](https://registry.modelcontextprotocol.io/?search=monaa-guard)
 [![BOTERNITY MCP Index](https://boternity.com/mcp-index/badge.svg?name=io.github.monaa-research%2Fmonaa-guard)](https://boternity.com/mcp-index/server?name=io.github.monaa-research%2Fmonaa-guard)
 [![MCP Marketplace](https://img.shields.io/badge/MCP%20Marketplace-10.0%2F10%20Security-10B981?style=flat-square)](https://mcp-marketplace.io/server/io-github-monaa-research-monaa-guard)
 [![Glama MCP Server](https://glama.ai/mcp/servers/monaa-research/monaa-guard/badges/score.svg)](https://glama.ai/mcp/servers/monaa-research/monaa-guard)
 [![M8ven Verified](https://m8ven.ai/badge/mcp/monaa-research/monaa-guard?variant=verified)](https://m8ven.ai/mcp/monaa-research/monaa-guard?s=readme)
 [![Monaa Guard MCP on mcprush](https://mcprush.com/badge/monaa-guard-mcp/score.svg)](https://mcprush.com/to/monaa-guard-mcp?ref=badge)
 [![monaa-guard — listed on Serverdex](https://serverdex.io/brand/badge-light.svg)](https://serverdex.io/server/io-github-monaa-research-monaa-guard?utm_source=badge)
-[![Release v0.3.0](https://img.shields.io/badge/release-v0.3.0-0EA5E9?style=flat-square)](https://github.com/monaa-research/monaa-guard/releases/tag/v0.3.0)
+[![Release v0.3.1](https://img.shields.io/badge/release-v0.3.1-0EA5E9?style=flat-square)](https://github.com/monaa-research/monaa-guard/releases/tag/v0.3.1)
 [![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-10B981?style=flat-square)](./LICENSE)
 [![Pure Safe Rust](https://img.shields.io/badge/Pure%20Safe%20Rust-forbid%20unsafe__code-F97316?style=flat-square)](./crates/monaa-guard/src/lib.rs)
 [![100% BYOK](https://img.shields.io/badge/100%25%20BYOK-0%20Keys%20Sent-10B981?style=flat-square)](#free-local-vs-cloud)
@@ -90,7 +90,7 @@ Install and set up https://github.com/monaa-research/monaa-guard in this project
 ```
 
 What happens in ~10 seconds:
-1. Resolves the latest release (`v0.3.0`) and downloads the **SHA-256 verified** Rust binary for macOS, Linux, or Windows (`x86_64` / `arm64`, zero Python dependencies).
+1. Resolves the latest release (`v0.3.1`) and downloads the **SHA-256 verified** Rust binary for macOS, Linux, or Windows (`x86_64` / `arm64`, zero Python dependencies).
 2. Wires `.mcp.json` and `.claude/settings.json` (`PreToolUse` / `PostToolUse` hooks) — your LLM API keys stay `100%` on your machine (`0` keys transmitted).
 3. Blocks `.env` reads, `.aws\credentials`, symlink escapes (`<= 8` hops), `rm -r -f` / shell wrapper bypasses, and reverse-engineering attempts (**`8–12 µs` p50 / `23–37 µs` p99 in-process** in persistent MCP proxy mode; **`2.21–2.78 ms`** per CLI hook subprocess spawn).
 
