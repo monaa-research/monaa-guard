@@ -27,7 +27,6 @@
   "packages": [
     {
       "registryType": "npm",
-      "registryBaseUrl": "https://npmjs.org",
       "identifier": "monaa-guard",
       "version": "0.3.0",
       "runtimeHint": "npx",
