@@ -520,6 +520,13 @@ fn verify_glama_ratchet_lock_against_tools(
         .and_then(Value::as_object)
         .ok_or_else(|| "glama_tdqs_lock.json missing `tools` object".to_string())?;
 
+    if lock_tools.len() != 11 {
+        return Err(format!(
+            "glama_tdqs_lock.json must lock all 11 tools, found {}",
+            lock_tools.len()
+        ));
+    }
+
     let mut by_name = BTreeMap::new();
     for tool in tools {
         if let Some(name) = tool.get("name").and_then(Value::as_str) {
@@ -532,6 +539,11 @@ fn verify_glama_ratchet_lock_against_tools(
             .get("locked")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        if !locked {
+            return Err(format!(
+                "Glama Ratchet LOCK VIOLATION: `{name}` must have locked=true (11/11 freeze active)"
+            ));
+        }
         let expected_sha = entry
             .get("canonical_tool_sha256")
             .and_then(Value::as_str)

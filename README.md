@@ -1,7 +1,7 @@
 # MONAA-Guard — Stop Claude Code & Cursor Burning Tokens on `node_modules`
 
 [![CI Passing](https://github.com/monaa-research/monaa-guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/monaa-research/monaa-guard/actions/workflows/ci.yml)
-[![Crates.io](https://img.shields.io/crates/v/monaa-guard.svg?style=flat-square)](https://crates.io/crates/monaa-guard)
+[![Crates.io](https://img.shields.io/crates/v/monaa-guard.svg?style=flat-square)](https://crates.io/crates/monaa-guard) [![npm](https://img.shields.io/npm/v/monaa-guard.svg?style=flat-square)](https://www.npmjs.com/package/monaa-guard)
 [![docs.rs](https://img.shields.io/docsrs/monaa-guard?style=flat-square)](https://docs.rs/monaa-guard)
 [![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.3.0%20%C2%B7%2011%20tools-141413?style=flat-square)](https://registry.modelcontextprotocol.io/?search=monaa-guard)
 [![BOTERNITY MCP Index](https://boternity.com/mcp-index/badge.svg?name=io.github.monaa-research%2Fmonaa-guard)](https://boternity.com/mcp-index/server?name=io.github.monaa-research%2Fmonaa-guard)
@@ -16,7 +16,7 @@
 [![100% BYOK](https://img.shields.io/badge/100%25%20BYOK-0%20Keys%20Sent-10B981?style=flat-square)](#free-local-vs-cloud)
 
 **Stop Claude Code, Cursor & Antigravity from flooding context with `node_modules`, leaking `.env`, or running destructive shell commands.**
-Cut local MCP payload bloat free forever (**`78.3%` / `4.60x`** clean `o200k_base` tokens, **`63.5%`** net w/ `4,698`-tok 11-tool schema on [`./bench.sh`](./bench.sh); **`81.90%` / `5.52x`** clean bytes; **`99.01%–99.3%`** on noisy build/tree logs; **`8–12 µs` p50 / `23–37 µs` p99** in-process wire checks with **`0.0%`** benign false positives) — or pair with optional cloud KV-prefix alignment (`M-PrefixLock`).
+Cut local MCP payload bloat free forever (**`78.3%` / `4.60x`** clean `o200k_base` tokens, **`62.9%`** net w/ `4,881`-tok 11-tool schema on [`./bench.sh`](./bench.sh); **`81.90%` / `5.52x`** clean bytes; **`99.01%–99.3%`** on noisy build/tree logs; **`8–12 µs` p50 / `23–37 µs` p99** in-process wire checks with **`0.0%`** benign false positives) — or pair with optional cloud KV-prefix alignment (`M-PrefixLock`).
 
 ![monaa-guard demo: blocking .env leaks, rm -rf, and cutting local payload bloat with optional cloud KV-prefix alignment](./assets/demo.gif)
 
@@ -27,7 +27,7 @@ Cut local MCP payload bloat free forever (**`78.3%` / `4.60x`** clean `o200k_bas
 All local measurements below were executed in release mode against the pinned manifest [`benchmarks/claims/manifest.json`](./benchmarks/claims/manifest.json) (`corpus_manifest_sha256: 105b97f60de7635c2b0e5f12384071798fffaff5b7a74182066b3ce750a82a39`) and recorded in [`audit/16d_bench_corpus_pinning_cycle.md`](./audit/16d_bench_corpus_pinning_cycle.md):
 
 1. **Pinned Synthetic Claims Corpus (`cargo run --release -p monaa-guard --bin monaa_bench --locked -- --manifest benchmarks/claims/manifest.json`):**
-   - **Clean code, diff & lockfile (`3` public fixtures):** **`81.90%` clean byte reduction (`5.52x`)** (`105,650 -> 19,126` B); **`78.3%` / `4.60x`** clean `o200k_base` tokens (`63.5%` net w/ `4,698`-tok 11-tool schema) via [`./bench.sh`](./bench.sh) *(smaller `<20 KiB` clean prose stays un-folded with strict `compacted <= raw` non-inflation)*.
+   - **Clean code, diff & lockfile (`3` public fixtures):** **`81.90%` clean byte reduction (`5.52x`)** (`105,650 -> 19,126` B); **`78.3%` / `4.60x`** clean `o200k_base` tokens (`62.9%` net w/ `4,881`-tok 11-tool schema) via [`./bench.sh`](./bench.sh) *(smaller `<20 KiB` clean prose stays un-folded with strict `compacted <= raw` non-inflation)*.
    - **Noisy build & tree logs (reported separately, `2` public fixtures):** **`99.01%` byte reduction** (`33,334 -> 331` B) and **`99.3%`** `o200k_base` token reduction.
    - **Wire-firewall policy enforcement (`12` checked frames):** **`100.0%` adversarial block (`7/7`)**, **`0.0%` benign false positives (`0/5`)**, in-process wire check latency **`8–12 µs` p50 / `23–37 µs` p99**.
 
@@ -46,7 +46,7 @@ All local measurements below were executed in release mode against the pinned ma
    - In-process benign wire-frame latency across Cycle 16D release runs (`1,000` iters): **`8–12 us` p50 / `23–37 us` p99**.
 
 3. **Pinned Corpus `./bench.sh` (`tiktoken` `o200k_base` over `benchmarks/claims/manifest.json`):**
-   - Cycle 16D+ deterministic runs (`monaa-guard mcp`): **`78.3%` / `4.60x` clean `o200k_base` token reduction (`63.5%` net w/ `4,698`-tok 11-tool `tools/list` schema)** (`clean_code_sample.rs` `86.0%`, `clean_git_diff_sample.patch` `66.1%`, `clean_cargo_lock_sample.lock` `82.8%`, `clean_doc_non_inflation.md` `0.0%` non-inflation); separate noisy logs `noisy_cargo_build.log` (`99.3%`) and `noisy_tree_listing.txt` (`99.3%`); **`6/6` outputs `<= 8,000` tokens (`vs 3/6 raw`)**.
+   - Cycle 16D+ deterministic runs (`monaa-guard mcp`): **`78.3%` / `4.60x` clean `o200k_base` token reduction (`62.9%` net w/ `4,881`-tok 11-tool `tools/list` schema)** (`clean_code_sample.rs` `86.0%`, `clean_git_diff_sample.patch` `66.1%`, `clean_cargo_lock_sample.lock` `82.8%`, `clean_doc_non_inflation.md` `0.0%` non-inflation); separate noisy logs `noisy_cargo_build.log` (`99.3%`) and `noisy_tree_listing.txt` (`99.3%`); **`6/6` outputs `<= 8,000` tokens (`vs 3/6 raw`)**.
    - *Historical note:* Prior `README` figures (`76.4%` / `4.24x` clean, `68.7%` net of `4,566`-tok 7-tool schema) came from an older pre-tag `./bench.sh` snapshot and are not reproduced on the current tree.
 
 4. **Latency Scope (`In-Process` vs. `CLI Subprocess Hook` — never conflated):**
@@ -108,7 +108,7 @@ monaa-guard mcp                                                               # 
 
 | What Changes | Unprotected Coding Agent | `monaa-guard` Free Local (`Apache-2.0`) | `monaa-guard` + Cloud Trial (`M-PrefixLock`) |
 | --- | --- | --- | --- |
-| **Token Bloat (`node_modules`, `target/`, loops)** | Full raw dump into context | **`78.3%` (`4.60x`) clean `o200k_base` tokens (`63.5%` net w/ 11-tool schema); `81.90%` (`5.52x`) clean bytes; `99.01%–99.3%` noisy logs** (unlimited, free forever) | Adds closed-cloud KV-prefix alignment (`M-PrefixLock`) |
+| **Token Bloat (`node_modules`, `target/`, loops)** | Full raw dump into context | **`78.3%` (`4.60x`) clean `o200k_base` tokens (`62.9%` net w/ `4,881`-tok 11-tool schema); `81.90%` (`5.52x`) clean bytes; `99.01%–99.3%` noisy logs** (unlimited, free forever) | Adds closed-cloud KV-prefix alignment (`M-PrefixLock`) |
 | **`.env` Leaks & `rm -rf` Mistakes** | Depends on prompt luck | **In-process `8–12 µs` p50 / `23–37 µs` p99 (`2.21–2.78 ms` CLI hook)**, **`0.0%` benign FP**, deterministically before run | Blocked + signed execution audit trail (`M-ReceiptWORM`) |
 | **Mid-Build Tool / Schema Drift** | Silent tool/schema changes | Shared `SPEC.md` + `monaa-guard.toml` lock | Strict post-handshake schema pinning (`-32021`) |
 | **LLM API Key Custody** | Depends on proxy | **100% local (`0` keys leave host)** | **100% BYOK (`0` keys leave host)** — hashes only |

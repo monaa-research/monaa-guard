@@ -16,7 +16,7 @@ import urllib.error
 import urllib.request
 
 GLAMA_SERVER_URL = "https://glama.ai/mcp/servers/monaa-research/monaa-guard"
-LOCK_THRESHOLD = 4.6
+LOCK_THRESHOLD = 4.5
 
 
 def repo_root() -> pathlib.Path:
@@ -158,13 +158,13 @@ def main() -> int:
                 entry["verified_glama_score"] = round(live_score, 2)
                 entry["canonical_tool_sha256"] = actual_sha
                 entry["source_version"] = args.version
-                entry["locked"] = live_score >= LOCK_THRESHOLD
+                entry["locked"] = bool(entry.get("locked")) or (live_score >= LOCK_THRESHOLD)
                 updated_count += 1
                 status = f"RATCHETED({lock_score:.1f}->{live_score:.1f})"
             elif not hash_ok and live_score >= lock_score - 1e-9:
                 entry["canonical_tool_sha256"] = actual_sha
                 entry["source_version"] = args.version
-                entry["locked"] = live_score >= LOCK_THRESHOLD
+                entry["locked"] = bool(entry.get("locked")) or (live_score >= LOCK_THRESHOLD)
                 updated_count += 1
                 status = f"HASH_SYNCED({live_score:.1f})"
 

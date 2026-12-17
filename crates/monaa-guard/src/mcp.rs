@@ -961,17 +961,6 @@ fn negotiate_protocol_version(params: Option<&Value>) -> &'static str {
 
 /// Returns complete standalone MCP 2026-07-28 tool definitions (including `inputSchema`, `outputSchema`, and non-redundant `description`) exposed by `monaa-guard mcp`.
 pub fn standalone_mcp_tools() -> Vec<Value> {
-    let mcp_ann = |title: &str, open_world: bool| {
-        json!({
-            "title": title,
-            "readOnlyHint": true,
-            "destructiveHint": false,
-            "idempotentHint": true,
-            "openWorldHint": open_world
-        })
-    };
-    let ro_ann = |title: &str| mcp_ann(title, false);
-    let open_ro_ann = |title: &str| mcp_ann(title, true);
     vec![
         json!({
             "name": "monaa_check_command_safety",
@@ -1027,7 +1016,13 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": ro_ann("Check Command Safety")
+            "annotations": {
+                "title": "Check Command Safety",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }),
         json!({
             "name": "monaa_compact_payload",
@@ -1078,7 +1073,13 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": ro_ann("Compact Payload")
+            "annotations": {
+                "title": "Compact Payload",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }),
         json!({
             "name": "monaa_savings_report",
@@ -1133,7 +1134,13 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": ro_ann("Savings Report")
+            "annotations": {
+                "title": "Savings Report",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }),
         json!({
             "name": "monaa_doctor",
@@ -1174,7 +1181,13 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": ro_ann("Wire Latency & Custody Audit")
+            "annotations": {
+                "title": "Wire Latency & Custody Audit",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }),
         json!({
             "name": "monaa_inspect_policy",
@@ -1220,7 +1233,13 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": ro_ann("Inspect Wire Policy")
+            "annotations": {
+                "title": "Inspect Wire Policy",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }),
         json!({
             "name": "monaa_route_effort",
@@ -1266,7 +1285,13 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 "required": ["tier", "suggested_model_class", "max_output_tokens", "reason"],
                 "additionalProperties": false
             },
-            "annotations": ro_ann("Route Effort Tier")
+            "annotations": {
+                "title": "Route Effort Tier",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }),
         json!({
             "name": "monaa_evict_history",
@@ -1339,7 +1364,13 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": ro_ann("Evict Session History")
+            "annotations": {
+                "title": "Evict Session History",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }),
         monaa_recover_lines_tool_def(false),
         json!({
@@ -1398,7 +1429,13 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": ro_ann("Configure Onboarding & Trial")
+            "annotations": {
+                "title": "Configure Onboarding & Trial",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }),
         json!({
             "name": "monaa_compact_github_pr",
@@ -1443,7 +1480,13 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": open_ro_ann("Compact GitHub PR")
+            "annotations": {
+                "title": "Compact GitHub PR",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            }
         }),
         json!({
             "name": "monaa_compact_url_or_gist",
@@ -1485,7 +1528,13 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
                 ],
                 "additionalProperties": false
             },
-            "annotations": open_ro_ann("Compact URL or Gist")
+            "annotations": {
+                "title": "Compact URL or Gist",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            }
         }),
     ]
 }

@@ -1,11 +1,11 @@
 {
   "schema_version": "monaa-glama-ratchet-v1",
-  "lock_rule": "Tools with verified_glama_score >= 4.6 are frozen (locked=true) and checked via canonical sorted-key SHA-256 of {annotations,description,inputSchema,name,outputSchema}.",
+  "lock_rule": "All 11 verified v0.3.0 tools (4.5..=4.8, 4.7/5 average) are frozen (locked=true) and checked via canonical sorted-key SHA-256 of {annotations,description,inputSchema,name,outputSchema}.",
   "tools": {
     "monaa_check_command_safety": {
       "source_version": "v0.3.0",
-      "verified_glama_score": 4.4,
-      "locked": false,
+      "verified_glama_score": 4.5,
+      "locked": true,
       "canonical_tool_sha256": "4770da9129956fd07b045ad2f033895b3e85a9a83f3c3753950fb01ac6a7b0c6"
     },
     "monaa_compact_payload": {

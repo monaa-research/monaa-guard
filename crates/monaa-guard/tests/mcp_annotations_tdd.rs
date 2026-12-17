@@ -641,3 +641,110 @@ fn http_health_endpoint_supports_get_and_head_with_no_store() -> DynResult<()> {
 
     Ok(())
 }
+
+#[test]
+fn mcp_rs_source_declares_11_inline_literal_boolean_annotations() -> DynResult<()> {
+    let mcp_src = include_str!("../src/mcp.rs");
+    for forbidden_helper in ["ro_ann", "open_ro_ann", "mcp_ann"] {
+        assert!(
+            !mcp_src.contains(forbidden_helper),
+            "mcp.rs must inline annotations literally without `{forbidden_helper}` indirection"
+        );
+    }
+
+    let start = mcp_src
+        .find("pub fn standalone_mcp_tools()")
+        .ok_or("missing standalone_mcp_tools in mcp.rs")?;
+    let end = mcp_src
+        .find("const COMPACT_TOOL_DESCRIPTIONS")
+        .ok_or("missing COMPACT_TOOL_DESCRIPTIONS in mcp.rs")?;
+    let tool_defs_slice = &mcp_src[start..end];
+
+    let mut found_blocks: Vec<(String, Value)> = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(name_rel) = tool_defs_slice[cursor..].find("\"name\": \"monaa_") {
+        let name_start = cursor + name_rel + "\"name\": \"".len();
+        let name_len = tool_defs_slice[name_start..]
+            .find('"')
+            .ok_or("unterminated tool name string in mcp.rs")?;
+        let tool_name = tool_defs_slice[name_start..name_start + name_len].to_string();
+
+        let next_name_start = tool_defs_slice[name_start + name_len..]
+            .find("\"name\": \"monaa_")
+            .map(|rel| name_start + name_len + rel)
+            .unwrap_or(tool_defs_slice.len());
+        let block_slice = &tool_defs_slice[name_start..next_name_start];
+
+        let ann_pos = block_slice
+            .find("\"annotations\":")
+            .ok_or_else(|| format!("missing inline \"annotations\": block for {tool_name}"))?;
+        let after_colon = &block_slice[ann_pos + "\"annotations\":".len()..];
+        let brace_open = after_colon
+            .find('{')
+            .ok_or_else(|| format!("missing opening brace for {tool_name} annotations"))?;
+        let obj_slice = &after_colon[brace_open..];
+
+        let mut depth = 0usize;
+        let mut brace_close = None;
+        for (idx, ch) in obj_slice.char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        brace_close = Some(idx);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let close_idx =
+            brace_close.ok_or_else(|| format!("unclosed annotations brace for {tool_name}"))?;
+        let raw_ann_json = &obj_slice[..=close_idx];
+        let parsed_ann: Value = serde_json::from_str(raw_ann_json).map_err(|err| {
+            format!(
+                "{tool_name} inline annotations must be literal JSON booleans/strings (static scanner safe): {err}; raw={raw_ann_json}"
+            )
+        })?;
+
+        let ann_obj = parsed_ann
+            .as_object()
+            .ok_or_else(|| format!("{tool_name} parsed annotations is not a JSON object"))?;
+        let expected_open_world = matches!(
+            tool_name.as_str(),
+            "monaa_compact_github_pr" | "monaa_compact_url_or_gist"
+        );
+        for (hint, expected_bool) in [
+            ("readOnlyHint", true),
+            ("destructiveHint", false),
+            ("idempotentHint", true),
+            ("openWorldHint", expected_open_world),
+        ] {
+            let val = ann_obj
+                .get(hint)
+                .and_then(Value::as_bool)
+                .ok_or_else(|| format!("{tool_name}.annotations.{hint} must be a literal bool"))?;
+            assert_eq!(
+                val, expected_bool,
+                "{tool_name}.annotations.{hint} mismatch"
+            );
+        }
+
+        found_blocks.push((tool_name, parsed_ann));
+        cursor = name_start + name_len;
+    }
+
+    assert_eq!(
+        found_blocks.len(),
+        EXPECTED_TOOLS.len(),
+        "expected 11 inline annotation blocks in mcp.rs, found {}",
+        found_blocks.len()
+    );
+    let found_names: BTreeSet<String> = found_blocks.into_iter().map(|(n, _)| n).collect();
+    let expected_names: BTreeSet<String> =
+        EXPECTED_TOOLS.iter().map(|s| (*s).to_string()).collect();
+    assert_eq!(found_names, expected_names);
+
+    Ok(())
+}
