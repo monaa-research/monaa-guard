@@ -1,0 +1,102 @@
+name: Verify Live Deployments
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Published release version to verify (e.g. 0.2.6)'
+        required: false
+        default: '0.2.6'
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  prepare:
+    name: Validate Target Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - id: ver
+        env:
+          RAW_VER: ${{ inputs.version || '0.2.6' }}
+        run: |
+          VER="${RAW_VER#v}"
+          if ! printf '%s' "$VER" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+            echo "Invalid version input: $RAW_VER" >&2
+            exit 1
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+  binary-release:
+    name: Verify GitHub Release Assets
+    needs: prepare
+    runs-on: ubuntu-latest
+    environment:
+      name: binary-release
+      url: https://github.com/monaa-research/monaa-guard/releases/tag/v${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Check release assets & SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="v${VER}"
+          REL_JSON="$(curl -fsSL -H "Accept: application/vnd.github+json" -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")"
+          ASSET_COUNT="$(printf '%s' "$REL_JSON" | jq '.assets | length')"
+          echo "Release $TAG assets: $ASSET_COUNT"
+          test "$ASSET_COUNT" -ge 11
+          curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/SHA256SUMS.txt" | grep -F "monaa-guard-${TAG}-"
+
+  npm:
+    name: Verify npm Registry
+    needs: prepare
+    runs-on: ubuntu-latest
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/monaa-guard
+    steps:
+      - name: Check npm package version & dist-tags
+        env:
+          VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          META="$(curl -fsSL "https://registry.npmjs.org/monaa-guard/${VER}")"
+          echo "$META" | jq -e --arg v "$VER" '.name == "monaa-guard" and .version == $v'
+
+  crates-io:
+    name: Verify crates.io
+    needs: prepare
+    runs-on: ubuntu-latest
+    environment:
+      name: crates-io
+      url: https://crates.io/crates/monaa-guard
+    steps:
+      - name: Check crates.io published version
+        env:
+          VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          META="$(curl -fsSL -A "monaa-guard-deployment-verifier (https://github.com/${GITHUB_REPOSITORY})" "https://crates.io/api/v1/crates/monaa-guard/${VER}")"
+          echo "$META" | jq -e --arg v "$VER" '.version.num == $v and .version.yanked == false'
+
+  mcp-registry:
+    name: Verify Official MCP Registry
+    needs: prepare
+    runs-on: ubuntu-latest
+    environment:
+      name: mcp-registry
+      url: https://registry.modelcontextprotocol.io/?search=monaa-guard
+    steps:
+      - name: Check Official MCP Registry v0.1 entry
+        env:
+          VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          META="$(curl -fsSL "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.monaa-research%2Fmonaa-guard/versions/${VER}")"
+          echo "$META" | jq -e --arg v "$VER" '.server.name == "io.github.monaa-research/monaa-guard" and .server.version == $v'

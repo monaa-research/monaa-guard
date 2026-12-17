@@ -8,15 +8,20 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock README.md ./
 COPY crates ./crates
 
-RUN cargo build --release --locked --bin monaa-guard \
-    && strip /src/target/release/monaa-guard
+RUN cargo build --release --locked --bin monaa-guard --bin monaa-guard-http \
+    && strip /src/target/release/monaa-guard /src/target/release/monaa-guard-http
 
 FROM alpine:3.21
+
+LABEL org.opencontainers.image.source="https://github.com/monaa-research/monaa-guard"
+LABEL org.opencontainers.image.description="Pure-Rust 78.3%/4.60x AI input token compactor & 10us fail-closed MCP wire firewall"
+LABEL org.opencontainers.image.licenses="Apache-2.0"
 
 RUN apk add --no-cache ca-certificates \
     && adduser -D -u 10001 monaa
 
 COPY --from=builder /src/target/release/monaa-guard /usr/local/bin/monaa-guard
+COPY --from=builder /src/target/release/monaa-guard-http /usr/local/bin/monaa-guard-http
 
 USER monaa
 ENTRYPOINT ["monaa-guard"]

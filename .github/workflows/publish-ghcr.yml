@@ -1,0 +1,135 @@
+name: Publish GHCR Container
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to package into GHCR (e.g. v0.2.6)'
+        required: false
+        default: 'v0.2.6'
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  publish-ghcr:
+    name: Multi-Arch GHCR Container (linux/amd64, linux/arm64)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    environment:
+      name: ghcr
+      url: https://github.com/monaa-research/monaa-guard/pkgs/container/monaa-guard
+    steps:
+      - name: Resolve release tag & version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          TAG="${INPUT_TAG:-$EVENT_TAG}"
+          TAG="${TAG:-v0.2.6}"
+          if ! printf '%s' "$TAG" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
+          VER="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Packaging GHCR image for $TAG (version $VER)"
+
+      - name: Download & SHA-256 verify musl release binaries
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VER: ${{ steps.meta.outputs.version }}
+          BASE_URL: https://github.com/${{ github.repository }}/releases/download
+        run: |
+          set -euo pipefail
+          mkdir -p dl/unpacked-amd64 dl/unpacked-arm64 ghcr_ctx/amd64 ghcr_ctx/arm64
+          AMD64_TGZ="monaa-guard-${TAG}-x86_64-unknown-linux-musl.tar.gz"
+          ARM64_TGZ="monaa-guard-${TAG}-aarch64-unknown-linux-musl.tar.gz"
+
+          curl -fsSL "${BASE_URL}/${TAG}/SHA256SUMS.txt" -o dl/SHA256SUMS.txt
+          curl -fsSL "${BASE_URL}/${TAG}/${AMD64_TGZ}" -o "dl/${AMD64_TGZ}"
+          curl -fsSL "${BASE_URL}/${TAG}/${ARM64_TGZ}" -o "dl/${ARM64_TGZ}"
+
+          (
+            cd dl
+            test "$(grep -Fc "  ${AMD64_TGZ}" SHA256SUMS.txt)" -eq 1
+            test "$(grep -Fc "  ${ARM64_TGZ}" SHA256SUMS.txt)" -eq 1
+            grep -F -e "  ${AMD64_TGZ}" -e "  ${ARM64_TGZ}" SHA256SUMS.txt > filtered.sha256
+            test "$(wc -l < filtered.sha256)" -eq 2
+            sha256sum -c filtered.sha256
+          )
+
+          tar -xzf "dl/${AMD64_TGZ}" -C dl/unpacked-amd64
+          tar -xzf "dl/${ARM64_TGZ}" -C dl/unpacked-arm64
+          install -m 0755 dl/unpacked-amd64/monaa-guard ghcr_ctx/amd64/monaa-guard
+          install -m 0755 dl/unpacked-arm64/monaa-guard ghcr_ctx/arm64/monaa-guard
+
+          ./ghcr_ctx/amd64/monaa-guard --version | grep -F "$VER"
+
+      - name: Stage multi-arch non-root Dockerfile
+        run: |
+          cat <<'DOCKERFILE' > ghcr_ctx/Dockerfile
+          # syntax=docker/dockerfile:1
+          FROM alpine:3.21
+          ARG TARGETARCH
+
+          LABEL org.opencontainers.image.source="https://github.com/monaa-research/monaa-guard"
+          LABEL org.opencontainers.image.description="Pure-Rust 78.3%/4.60x AI input token compactor & 10us fail-closed MCP wire firewall"
+          LABEL org.opencontainers.image.licenses="Apache-2.0"
+
+          RUN apk add --no-cache ca-certificates \
+              && adduser -D -u 10001 monaa
+
+          COPY --chmod=0755 ${TARGETARCH}/monaa-guard /usr/local/bin/monaa-guard
+
+          USER monaa
+          ENTRYPOINT ["monaa-guard"]
+          CMD ["mcp"]
+          DOCKERFILE
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch container image
+        uses: docker/build-push-action@v6
+        with:
+          context: ghcr_ctx
+          file: ghcr_ctx/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/monaa-research/monaa-guard:${{ steps.meta.outputs.version }}
+            ghcr.io/monaa-research/monaa-guard:latest
+
+      - name: Smoke-test pushed GHCR container image
+        env:
+          VER: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          IMG="ghcr.io/monaa-research/monaa-guard:${VER}"
+          docker pull "$IMG"
+          UID_OUT="$(docker run --rm --entrypoint id "$IMG" -u)"
+          test "$UID_OUT" = "10001"
+          docker run --rm "$IMG" --version | grep -F "$VER"
+          docker run --rm "$IMG" doctor
+          TOOLS_OUT="$(printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | docker run -i --rm "$IMG" mcp)"
+          echo "$TOOLS_OUT" | grep -F "monaa_check_command_safety"

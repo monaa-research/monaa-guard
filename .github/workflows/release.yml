@@ -306,6 +306,9 @@ jobs:
     name: Binary Introspection Parity Gate & Publish Release
     needs: build
     runs-on: ubuntu-latest
+    environment:
+      name: binary-release
+      url: https://github.com/monaa-research/monaa-guard/releases
     steps:
       - uses: actions/checkout@v4
         with:
@@ -380,6 +383,9 @@ jobs:
     name: Package & Publish npm (zero-postinstall)
     needs: publish
     runs-on: ubuntu-latest
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/monaa-guard
     permissions:
       id-token: write
       contents: read
@@ -392,6 +398,30 @@ jobs:
         with:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
+
+      - name: Configure npm auth mode (OIDC Trusted Publishing or NPM_TOKEN fallback)
+        env:
+          HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+        run: |
+          if [ "$HAS_NPM_TOKEN" != "true" ]; then
+            for rc in "${NPM_CONFIG_USERCONFIG:-}" "$HOME/.npmrc" ".npmrc"; do
+              if [ -n "$rc" ] && [ -f "$rc" ]; then
+                sed -i '/_authToken/d' "$rc"
+              fi
+            done
+            if [ -n "${GITHUB_ENV:-}" ]; then
+              echo "NODE_AUTH_TOKEN=" >> "$GITHUB_ENV"
+            fi
+            unset NODE_AUTH_TOKEN
+            echo "Using GitHub OIDC Trusted Publishing (NPM_TOKEN secret not set)."
+          else
+            echo "Using configured NPM_TOKEN secret fallback."
+          fi
+
+      - name: Upgrade npm for OIDC Trusted Publishing
+        run: |
+          npm install -g npm@latest
+          npm --version
 
       - uses: actions/download-artifact@v4
         with:
@@ -424,11 +454,11 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: true
         run: |
+          set -euo pipefail
           if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "NPM_TOKEN secret is not set; skipping live npm publish after tarball validation." >&2
-            exit 1
+            unset NODE_AUTH_TOKEN
           fi
           while IFS= read -r tgz; do
             echo "Publishing $tgz..."
-            npm publish "$tgz" --provenance --access public
+            npm publish "$tgz" --registry https://registry.npmjs.org --provenance --access public
           done < target/npm-dist/publish-tarballs.txt
