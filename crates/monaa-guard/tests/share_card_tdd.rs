@@ -80,6 +80,8 @@ fn svg_and_terminal_cards_escape_xml_and_include_score_and_prompt(
     let svg = render_share_card_svg(&data)?;
     assert!(svg.contains("<g id=\"monaa-qr\" data-qr-modules=\"25\""));
     assert!(svg.contains("data-qr-quiet=\"32\""));
+    assert!(svg.contains("clipPath id=\"logoClip\""));
+    assert!(svg.contains("href=\"data:image/png;base64,"));
     // Verify 4-module white quiet zone separates QR bottom (228+200=428) from caption baseline (480)
     assert!(svg.contains("transform=\"translate(844, 228)\""));
     assert!(svg.contains("y=\"480\""));
