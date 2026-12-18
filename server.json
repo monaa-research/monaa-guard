@@ -9,7 +9,7 @@
     "id": "1475641979"
   },
   "websiteUrl": "https://monaa.tech/guard",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "remotes": [
     {
       "type": "streamable-http",
@@ -28,7 +28,7 @@
     {
       "registryType": "npm",
       "identifier": "monaa-guard",
-      "version": "0.3.1",
+      "version": "0.3.2",
       "runtimeHint": "npx",
       "packageArguments": [
         {
@@ -42,8 +42,8 @@
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.3.1/monaa-guard-v0.3.1-aarch64-apple-darwin.mcpb",
-      "version": "0.3.1",
+      "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.3.2/monaa-guard-v0.3.2-aarch64-apple-darwin.mcpb",
+      "version": "0.3.2",
       "fileSha256": "7740f8ebfb1c5eb4261bd5b9242affe134bb2812c665d82bc9dbe4fa4656df36",
       "transport": {
         "type": "stdio"
@@ -51,8 +51,8 @@
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.3.1/monaa-guard-v0.3.1-x86_64-apple-darwin.mcpb",
-      "version": "0.3.1",
+      "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.3.2/monaa-guard-v0.3.2-x86_64-apple-darwin.mcpb",
+      "version": "0.3.2",
       "fileSha256": "5eaaec401f5fe06d966a95b824e3f3587bc085272c1b6152eb568ed00b3f236a",
       "transport": {
         "type": "stdio"
@@ -60,8 +60,8 @@
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.3.1/monaa-guard-v0.3.1-x86_64-unknown-linux-musl.mcpb",
-      "version": "0.3.1",
+      "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.3.2/monaa-guard-v0.3.2-x86_64-unknown-linux-musl.mcpb",
+      "version": "0.3.2",
       "fileSha256": "5d5787d663967f50ebd90cfb35e77f5b5a3719f6d5256b479341e222f7495c3a",
       "transport": {
         "type": "stdio"
@@ -69,8 +69,8 @@
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.3.1/monaa-guard-v0.3.1-aarch64-unknown-linux-musl.mcpb",
-      "version": "0.3.1",
+      "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.3.2/monaa-guard-v0.3.2-aarch64-unknown-linux-musl.mcpb",
+      "version": "0.3.2",
       "fileSha256": "0ce4f1d1c9bf2eb2c81c746224d757a1976e30990dc264d27538b5a3b789a029",
       "transport": {
         "type": "stdio"
@@ -78,8 +78,8 @@
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.3.1/monaa-guard-v0.3.1-x86_64-pc-windows-gnu.mcpb",
-      "version": "0.3.1",
+      "identifier": "https://github.com/monaa-research/monaa-guard/releases/download/v0.3.2/monaa-guard-v0.3.2-x86_64-pc-windows-gnu.mcpb",
+      "version": "0.3.2",
       "fileSha256": "6e5d58d619eecf23038081a055ec9fe36c3de2aea5875eb8ef040ec457a10eb5",
       "transport": {
         "type": "stdio"

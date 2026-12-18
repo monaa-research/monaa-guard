@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "monaa-guard"
-version = "0.3.1"
+version = "0.3.2"
 description = "Pure-stdlib warm stdio JSON-RPC client and prefix-cache-safe middleware for MONAA-Guard"
 readme = "../README.md"
 license = { text = "Apache-2.0" }

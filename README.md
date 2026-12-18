@@ -3,14 +3,14 @@
 [![CI Passing](https://github.com/monaa-research/monaa-guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/monaa-research/monaa-guard/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/monaa-guard.svg?style=flat-square)](https://crates.io/crates/monaa-guard) [![npm](https://img.shields.io/npm/v/monaa-guard.svg?style=flat-square)](https://www.npmjs.com/package/monaa-guard)
 [![docs.rs](https://img.shields.io/docsrs/monaa-guard?style=flat-square)](https://docs.rs/monaa-guard)
-[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.3.1%20%C2%B7%2011%20tools-141413?style=flat-square)](https://registry.modelcontextprotocol.io/?search=monaa-guard)
+[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.3.2%20%C2%B7%2011%20tools-141413?style=flat-square)](https://registry.modelcontextprotocol.io/?search=monaa-guard)
 [![BOTERNITY MCP Index](https://boternity.com/mcp-index/badge.svg?name=io.github.monaa-research%2Fmonaa-guard)](https://boternity.com/mcp-index/server?name=io.github.monaa-research%2Fmonaa-guard)
 [![MCP Marketplace](https://img.shields.io/badge/MCP%20Marketplace-10.0%2F10%20Security-10B981?style=flat-square)](https://mcp-marketplace.io/server/io-github-monaa-research-monaa-guard)
 [![Glama MCP Server](https://glama.ai/mcp/servers/monaa-research/monaa-guard/badges/score.svg)](https://glama.ai/mcp/servers/monaa-research/monaa-guard)
 [![M8ven Verified](https://m8ven.ai/badge/mcp/monaa-research/monaa-guard?variant=verified)](https://m8ven.ai/mcp/monaa-research/monaa-guard?s=readme)
 [![Monaa Guard MCP on mcprush](https://mcprush.com/badge/monaa-guard-mcp/score.svg)](https://mcprush.com/to/monaa-guard-mcp?ref=badge)
 [![monaa-guard — listed on Serverdex](https://serverdex.io/brand/badge-light.svg)](https://serverdex.io/server/io-github-monaa-research-monaa-guard?utm_source=badge)
-[![Release v0.3.1](https://img.shields.io/badge/release-v0.3.1-0EA5E9?style=flat-square)](https://github.com/monaa-research/monaa-guard/releases/tag/v0.3.1)
+[![Release v0.3.2](https://img.shields.io/badge/release-v0.3.2-0EA5E9?style=flat-square)](https://github.com/monaa-research/monaa-guard/releases/tag/v0.3.2)
 [![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-10B981?style=flat-square)](./LICENSE)
 [![Pure Safe Rust](https://img.shields.io/badge/Pure%20Safe%20Rust-forbid%20unsafe__code-F97316?style=flat-square)](./crates/monaa-guard/src/lib.rs)
 [![100% BYOK](https://img.shields.io/badge/100%25%20BYOK-0%20Keys%20Sent-10B981?style=flat-square)](#free-local-vs-cloud)
@@ -54,6 +54,29 @@ All local measurements below were executed in release mode against the pinned ma
    - **In-process payload compaction:** **`154–165 us` p50 / `250–316 us` p99** on `14.5–39 KiB` workloads *(retired `"6–9 us p50–p99"` claim was not reproduced)*.
    - **CLI subprocess hook (`monaa-guard hook pre-tool`):** **`2.21–2.78 ms` CLI hook spawn** (fresh OS process startup runs in **milliseconds**, not microseconds).
 
+5. **20-Task 100%-Verbatim Multi-Turn A/B Study ([`benchmarks/ab_20_study/REPORT.md`](./benchmarks/ab_20_study/REPORT.md)):**
+   - Verified across 20 genuine multi-turn engineering fixtures (`Cargo.lock`, `package-lock.json`, real `git show` diffs, compiler/CI outputs) replayed through live `monaa-guard mcp`: **`780,241 -> 240,482` `o200k_base` input tokens (`-69.2%`)**, **`20/20` invariant & diagnostic parity**, `$3.10 -> $0.98` cumulative `$0.30/1M` prompt-cache-aware USD across `5,300` unthrottled output tokens (`$2.42 -> $0.80` standard uncached single-pass USD).
+
+6. **15-Task Paired `mini-swe-agent` Closed-Loop Suite ([`benchmarks/closed_loop_15/REPORT.md`](./benchmarks/closed_loop_15/REPORT.md)):**
+   - Executed across 15 isolated multi-file repositories (5 Python `unittest`, 5 Node `node --test`, 5 Rust `rustc --test`; `105` linear bash turns): **`15/15` held-out unit-test `pass@1`** (`0` regressions), **`1,004,651.0 -> 114,267.8` cumulative Effective Tokens (`-88.6% ET`)**, **`2.86%` `monaa_recover_lines` fault rate** (`3/105` turns, `< 8.0%`), and **`32K` `/compact` context stalls reduced `13/15 -> 0/15`**.
+
+---
+
+## What's New in `v0.3.2`
+
+- **3-Second Offline Audit, Interactive HTML Topology & AST-Protected `--fix`:**
+  ```sh
+  npx -y monaa-guard audit --since 30d      # <300ms offline token-waste & .env exposure scan across local logs
+  monaa-guard audit --share                 # Side-by-side Score + offline scannable QR + copy-prompt card
+  monaa-guard audit --share-svg card.svg    # 1200x630 editorial vector card w/ embedded MONAA logo & offline QR
+  monaa-guard audit --html topology.html    # Zero-CDN interactive #FAF9F5 SVG/HTML wire & SKILL.md topology
+  monaa-guard audit --fix --dry-run         # AST-protected memory diet (trims filler; keeps code & NEVER rules)
+  ```
+- **36 Auto-Wired Agents, Graphify Seatbelt & Ephemeral `wrap` Proxy:** `monaa-guard setup --list-agents` (`--project`, VS Code `.vscode/mcp.json`, JSONC-preserving Zed, Goose YAML, OpenCode `"mcp"`, Kilo/Roo/Cline `"alwaysAllow"`, Continue.dev, Gemini/Qwen/Amp/Amazon Q/LM Studio), `monaa-guard setup --project --seatbelt graphify` (wraps `uvx graphifyy mcp` inside `monaa-guard proxy` + adds `graphify-out/` to `.claudeignore`), and `monaa-guard wrap <agent> -- <cmd...>` loopback proxy.
+- **Progressive `SKILL.md` DAG Compiler & Multi-Hop ToxicSkill Scanner:** `monaa-guard skill-graph compile --yes` splits monolithic `CLAUDE.md` into a `<= 90`-line root hub linked to `.claude/skills/*/SKILL.md` & `.agents/skills/*/SKILL.md`; `monaa-guard skill-graph scan --fail-on-toxic --json` detects DAG cycles and 1..3-hop script exfiltration / credential-read payloads.
+- **`<2ms` 3-Zone BM25F Pruning & Effective Token CI Action:** Optional `query` and `token_budget` on `monaa_compact_payload`, plus `monaa-guard ci` (`action.yml`) computing `ET = m * (1.0*I + 0.1*C + 4.0*O)` with `$GITHUB_STEP_SUMMARY` and `::error` annotations.
+- **TypeScript (`monaa-guard/sdk`), Safe-Rust `.wasm` & Python SDKs:** Persistent warm stdio pipe, prefix-cache-safe `createGuardedFetch`, Vercel AI SDK v2 `vercelMiddleware()`, offline `#![forbid(unsafe_code)]` `.wasm` (`npm/monaa-guard/wasm/monaa_guard_wasm.wasm`), and `python/monaa_guard`.
+
 ---
 
 ## 1-Line Install
@@ -90,7 +113,7 @@ Install and set up https://github.com/monaa-research/monaa-guard in this project
 ```
 
 What happens in ~10 seconds:
-1. Resolves the latest release (`v0.3.1`) and downloads the **SHA-256 verified** Rust binary for macOS, Linux, or Windows (`x86_64` / `arm64`, zero Python dependencies).
+1. Resolves the latest release (`v0.3.2`) and downloads the **SHA-256 verified** Rust binary for macOS, Linux, or Windows (`x86_64` / `arm64`, zero Python dependencies).
 2. Wires `.mcp.json` and `.claude/settings.json` (`PreToolUse` / `PostToolUse` hooks) — your LLM API keys stay `100%` on your machine (`0` keys transmitted).
 3. Blocks `.env` reads, `.aws\credentials`, symlink escapes (`<= 8` hops), `rm -r -f` / shell wrapper bypasses, and reverse-engineering attempts (**`8–12 µs` p50 / `23–37 µs` p99 in-process** in persistent MCP proxy mode; **`2.21–2.78 ms`** per CLI hook subprocess spawn).
 

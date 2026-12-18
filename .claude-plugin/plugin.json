@@ -1,7 +1,7 @@
 {
   "name": "monaa-guard",
   "displayName": "MONAA-Guard",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Pure-Rust MCP 2026-07-28 wire firewall, local token compactor, and 100% BYOK shield for Claude Code.",
   "author": {
     "name": "MONAA Systems & Research",

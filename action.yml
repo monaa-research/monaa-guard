@@ -1,5 +1,5 @@
 name: "MONAA-Guard Effective Token & Wire Security Gate"
-description: "Audit CLAUDE.md/AGENTS.md context bloat and MCP config secrets in <1.5s using Effective Tokens (ET = m * (I + 0.1*C + 4*O))."
+description: "Audit CLAUDE.md/AGENTS.md context bloat, SKILL.md DAG threats, and MCP config secrets in <1.5s using Effective Tokens (ET = m * (I + 0.1*C + 4*O), monaa-guard v0.3.2+)."
 branding:
   icon: "shield"
   color: "red"
