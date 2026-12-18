@@ -27,6 +27,7 @@ use crate::policy::{
     extract_sanitized_financial_metadata, is_financial_mcp_tool, GuardPolicy, LocalWireGuard,
     PolicySource,
 };
+use crate::query_prune::prune_payload_with_query;
 use crate::recovery::{EphemeralRecoveryVault, DEFAULT_RECOVERY_LIMIT, MAX_RECOVERY_LIMIT};
 use crate::router::classify_effort;
 use crate::schema_pin::{scan_tools_list_poisoning, SchemaPinGuard};
@@ -1877,12 +1878,75 @@ fn call_compact_payload(
             );
         }
     };
-    let (final_text, metrics) = compact_text_with_metrics(raw);
+    let query_opt = match args.get("query") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        Some(_) => {
+            return jsonrpc_err_val(id, -32602, "monaa_compact_payload `query` must be a string");
+        }
+    };
+    let budget_opt = match args.get("token_budget").or_else(|| args.get("max_tokens")) {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(v) if v > 0 => Some(usize::try_from(v).unwrap_or(usize::MAX)),
+            _ => {
+                return jsonrpc_err_val(
+                    id,
+                    -32602,
+                    "monaa_compact_payload `token_budget` must be a positive integer",
+                );
+            }
+        },
+        Some(_) => {
+            return jsonrpc_err_val(
+                id,
+                -32602,
+                "monaa_compact_payload `token_budget` must be a positive integer",
+            );
+        }
+    };
 
-    let spooled_id = if metrics.bytes_saved > 0 {
-        vault.and_then(|v| v.spool(raw).ok()).map(|r| r.recovery_id)
+    let (final_text, metrics, spooled_id, query_pruned_used) = if let Some(ref q) = query_opt {
+        let budget = budget_opt.unwrap_or(1_200);
+        let pre_spool = vault.and_then(|v| v.spool(raw).ok()).map(|r| r.recovery_id);
+        let pruned = prune_payload_with_query(raw, q, budget, pre_spool.as_deref());
+        let raw_bytes = u64::try_from(raw.len()).unwrap_or(u64::MAX);
+        let pruned_bytes = u64::try_from(pruned.compacted_text.len()).unwrap_or(u64::MAX);
+        if pruned_bytes < raw_bytes {
+            let bytes_saved = raw_bytes.saturating_sub(pruned_bytes);
+            let m = crate::compactor::CompactionMetrics {
+                raw_bytes,
+                compacted_bytes: pruned_bytes,
+                bytes_saved,
+                tokens_saved: bytes_saved.div_ceil(4),
+                preserved_anchors_count: u64::try_from(pruned.blocks_kept).unwrap_or(1),
+                bloat_lines_stripped: u64::try_from(
+                    pruned.raw_lines.saturating_sub(pruned.kept_lines),
+                )
+                .unwrap_or(0),
+                loop_echoes_collapsed: 0,
+            };
+            (pruned.compacted_text, m, pre_spool, true)
+        } else {
+            let (t, m) = compact_text_with_metrics(raw);
+            let sid = if m.bytes_saved > 0 { pre_spool } else { None };
+            (t, m, sid, false)
+        }
     } else {
-        None
+        let (t, m) = compact_text_with_metrics(raw);
+        let sid = if m.bytes_saved > 0 {
+            vault.and_then(|v| v.spool(raw).ok()).map(|r| r.recovery_id)
+        } else {
+            None
+        };
+        (t, m, sid, false)
     };
 
     if record_savings && metrics.raw_bytes > 0 {
@@ -1909,8 +1973,14 @@ fn call_compact_payload(
         "loop_echoes_collapsed": metrics.loop_echoes_collapsed
     });
     let mut response_meta = structured_meta.clone();
-    if let (Some(rid), Some(meta_obj)) = (spooled_id, response_meta.as_object_mut()) {
-        meta_obj.insert("recovery_id".to_string(), Value::String(rid));
+    if let Some(meta_obj) = response_meta.as_object_mut() {
+        if let Some(rid) = spooled_id {
+            meta_obj.insert("recovery_id".to_string(), Value::String(rid.clone()));
+            meta_obj.insert("recovery_handle".to_string(), Value::String(rid));
+        }
+        if query_pruned_used {
+            meta_obj.insert("query_pruned".to_string(), Value::Bool(true));
+        }
     }
     let result = json!({
         "content": [{

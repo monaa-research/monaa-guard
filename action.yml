@@ -1,0 +1,51 @@
+name: "MONAA-Guard Effective Token & Wire Security Gate"
+description: "Audit CLAUDE.md/AGENTS.md context bloat and MCP config secrets in <1.5s using Effective Tokens (ET = m * (I + 0.1*C + 4*O))."
+branding:
+  icon: "shield"
+  color: "red"
+
+inputs:
+  max-effective-tokens:
+    description: "Maximum allowed Effective Tokens across project memory & MCP configs"
+    required: false
+    default: "25000"
+  model-tier:
+    description: "Model multiplier tier (haiku, sonnet, or opus)"
+    required: false
+    default: "sonnet"
+  fail-on-exposure:
+    description: "Fail workflow when plaintext credentials or unsafe .env wire rules are found"
+    required: false
+    default: "true"
+  version:
+    description: "monaa-guard release tag to install when not already present on PATH"
+    required: false
+    default: "latest"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run monaa-guard CI governance gate
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v monaa-guard >/dev/null 2>&1; then
+          if command -v npx >/dev/null 2>&1; then
+            EXEC_BIN=(npx -y monaa-guard)
+          else
+            curl -fsSL https://raw.githubusercontent.com/monaa-research/monaa-guard/main/install.sh | sh
+            export PATH="$HOME/.local/bin:$PATH"
+            EXEC_BIN=(monaa-guard)
+          fi
+        else
+          EXEC_BIN=(monaa-guard)
+        fi
+        FLAGS=(
+          ci
+          --max-effective-tokens "${{ inputs.max-effective-tokens }}"
+          --model-tier "${{ inputs.model-tier }}"
+        )
+        if [[ "${{ inputs.fail-on-exposure }}" == "true" ]]; then
+          FLAGS+=(--fail-on-exposure)
+        fi
+        "${EXEC_BIN[@]}" "${FLAGS[@]}"

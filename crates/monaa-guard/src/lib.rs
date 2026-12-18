@@ -4,6 +4,7 @@
 
 pub mod agents_registry;
 pub mod audit;
+pub mod ci_gate;
 pub mod cli;
 pub mod cloud_shim;
 pub mod compactor;
@@ -14,7 +15,9 @@ pub mod hook;
 pub mod init;
 pub mod license;
 pub mod mcp;
+pub mod memory_diet;
 pub mod policy;
+pub mod query_prune;
 pub mod recovery;
 pub mod router;
 pub mod scaffold;

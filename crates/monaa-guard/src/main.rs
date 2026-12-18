@@ -13,6 +13,7 @@ use monaa_guard::audit::{
     render_audit_share_card, render_audit_terminal, render_zero_arg_tty_summary, run_audit,
     write_audit_share_svg, AuditOptions,
 };
+use monaa_guard::ci_gate::{render_ci_terminal, run_ci_gate, CiGateOptions};
 use monaa_guard::cli::{
     render_proxy_startup_crest, run_savings_cli, stderr_colors_enabled, SavingsCliOptions,
 };
@@ -27,6 +28,7 @@ use monaa_guard::mcp::{
     run_standalone_mcp_server_with_options, run_stdio_proxy_configured, ClientShimState,
     ProxyOptions,
 };
+use monaa_guard::memory_diet::{render_audit_fix_summary, run_audit_fix, AuditFixOptions};
 use monaa_guard::now_epoch_ms;
 use monaa_guard::policy::{GuardPolicy, LocalWireGuard};
 use monaa_guard::setup::{resolve_antigravity_mcp_configs, run_setup, SetupOptions};
@@ -130,6 +132,15 @@ enum Commands {
         /// Export a 1200x630 editorial vector SVG card with Score, QR, and copy prompt
         #[arg(long, value_name = "PATH")]
         share_svg: Option<PathBuf>,
+        /// AST-protected memory-file diet trimming filler while protecting code & negations
+        #[arg(long)]
+        fix: bool,
+        /// Preview proposed memory-file diet without touching disk
+        #[arg(long)]
+        dry_run: bool,
+        /// Confirm atomic rewrite and .bak backup creation for `audit --fix`
+        #[arg(long)]
+        yes: bool,
     },
     /// Issue & save a free 7-day cloud trial cert (7 days from first cloud hit + Day-1 MONAA Native Model priority)
     Trial {
@@ -193,6 +204,21 @@ enum Commands {
         /// Explicit command & arguments to run after `--` (defaults to `<agent>`)
         #[arg(last = true, value_name = "CMD_ARGV")]
         cmd_argv: Vec<String>,
+    },
+    /// Audit project memory bloat & MCP secret exposures for CI Effective Token governance
+    Ci {
+        /// Maximum Effective Tokens (`ET = m * (1.0*I + 0.1*C + 4.0*O)`) allowed
+        #[arg(long, default_value_t = 25_000)]
+        max_effective_tokens: u64,
+        /// Model billing multiplier tier (`haiku`, `sonnet`, `opus`)
+        #[arg(long, default_value = "sonnet")]
+        model_tier: String,
+        /// Fail non-zero on detected secret or unsafe wire exposures
+        #[arg(long)]
+        fail_on_exposure: bool,
+        /// Emit machine-readable JSON summary
+        #[arg(long)]
+        json: bool,
     },
     /// Manage anonymous integer-only CLI savings telemetry (strict default: OFF)
     Telemetry {
@@ -380,7 +406,26 @@ async fn main() -> ExitCode {
             json,
             share,
             share_svg,
+            fix,
+            dry_run,
+            yes,
         } => {
+            if fix {
+                match run_audit_fix(&AuditFixOptions {
+                    dry_run,
+                    yes,
+                    project_dir: None,
+                }) {
+                    Ok(results) => {
+                        println!("{}", render_audit_fix_summary(&results, dry_run));
+                        return ExitCode::SUCCESS;
+                    }
+                    Err(e) => {
+                        eprintln!("audit --fix failed: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             let opts = AuditOptions {
                 since,
                 ..Default::default()
@@ -551,6 +596,48 @@ async fn main() -> ExitCode {
                 openai_upstream,
             })
             .await
+        }
+        Commands::Ci {
+            max_effective_tokens,
+            model_tier,
+            fail_on_exposure,
+            json,
+        } => {
+            match run_ci_gate(&CiGateOptions {
+                max_effective_tokens,
+                model_tier,
+                fail_on_exposure,
+                project_dir: None,
+            }) {
+                Ok(report) => {
+                    if json {
+                        for ann in &report.annotations {
+                            eprintln!(
+                                "::{} file={},line={}::{}",
+                                ann.level, ann.file, ann.line, ann.message
+                            );
+                        }
+                        match serde_json::to_string_pretty(&report) {
+                            Ok(out) => println!("{out}"),
+                            Err(e) => {
+                                eprintln!("ci JSON serialization failed: {e}");
+                                return ExitCode::FAILURE;
+                            }
+                        }
+                    } else {
+                        println!("{}", render_ci_terminal(&report));
+                    }
+                    if report.pass {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::FAILURE
+                    }
+                }
+                Err(e) => {
+                    eprintln!("ci failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Commands::Telemetry {
             opt_in,

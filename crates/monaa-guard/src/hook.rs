@@ -11,6 +11,7 @@ use crate::error::GuardError;
 use crate::mcp::{is_terse_mode_str, is_terse_output_mode_enabled, TERSE_OUTPUT_HINT};
 use crate::now_epoch_ms;
 use crate::policy::{GuardPolicy, LocalWireGuard};
+use crate::query_prune::prune_payload_with_query;
 
 /// Resolves `monaa-guard.toml` from `--config`, hook `cwd`, or current directory, defaulting cleanly when absent.
 pub fn resolve_hook_policy(
@@ -122,6 +123,49 @@ fn extract_tool_response_text(input: &Value) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+fn extract_latest_user_prompt(input: &Value) -> Option<String> {
+    for key in [
+        "user_prompt",
+        "prompt",
+        "query",
+        "last_user_message",
+        "user_message",
+    ] {
+        if let Some(s) = input.get(key).and_then(Value::as_str) {
+            let t = s.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+    }
+    for arr_key in ["messages", "conversation", "turns"] {
+        if let Some(arr) = input.get(arr_key).and_then(Value::as_array) {
+            for msg in arr.iter().rev() {
+                if msg.get("role").and_then(Value::as_str) == Some("user") {
+                    if let Some(s) = msg.get("content").and_then(Value::as_str) {
+                        let t = s.trim();
+                        if !t.is_empty() {
+                            return Some(t.to_string());
+                        }
+                    }
+                    if let Some(blocks) = msg.get("content").and_then(Value::as_array) {
+                        let parts: Vec<&str> = blocks
+                            .iter()
+                            .filter_map(|b| b.get("text").and_then(Value::as_str))
+                            .collect();
+                        let joined = parts.join(" ");
+                        let t = joined.trim();
+                        if !t.is_empty() {
+                            return Some(t.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Compacts `PostToolUse` `tool_response` and formats hook stdout JSON when bytes are saved or `terse|ultra` is active.
 pub fn evaluate_post_tool_json(
     input: &Value,
@@ -129,7 +173,39 @@ pub fn evaluate_post_tool_json(
 ) -> Option<(Value, CompactionMetrics)> {
     let terse_enabled = mode_override.map_or_else(is_terse_output_mode_enabled, is_terse_mode_str);
     let raw_text = extract_tool_response_text(input).unwrap_or_default();
-    let (compacted_text, metrics) = compact_text_with_metrics(&raw_text);
+    let user_query = extract_latest_user_prompt(input);
+
+    let (mut compacted_text, mut metrics) = compact_text_with_metrics(&raw_text);
+    let mut query_applied = false;
+    if let Some(ref q) = user_query {
+        if raw_text.len() >= 1_200 {
+            let budget = std::env::var("MONAA_HOOK_TOKEN_BUDGET")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| (raw_text.len() / 6).clamp(300, 1_200));
+            let pruned = prune_payload_with_query(&raw_text, q, budget, Some("hook"));
+            if pruned.compacted_text.len() < compacted_text.len() {
+                let raw_bytes = u64::try_from(raw_text.len()).unwrap_or(u64::MAX);
+                let comp_bytes = u64::try_from(pruned.compacted_text.len()).unwrap_or(u64::MAX);
+                let saved = raw_bytes.saturating_sub(comp_bytes);
+                compacted_text = pruned.compacted_text;
+                metrics = CompactionMetrics {
+                    raw_bytes,
+                    compacted_bytes: comp_bytes,
+                    bytes_saved: saved,
+                    tokens_saved: saved.div_ceil(4),
+                    preserved_anchors_count: u64::try_from(pruned.blocks_kept).unwrap_or(1),
+                    bloat_lines_stripped: u64::try_from(
+                        pruned.raw_lines.saturating_sub(pruned.kept_lines),
+                    )
+                    .unwrap_or(0),
+                    loop_echoes_collapsed: 0,
+                };
+                query_applied = true;
+            }
+        }
+    }
 
     if metrics.bytes_saved == 0 && !terse_enabled {
         return None;
@@ -143,6 +219,12 @@ pub fn evaluate_post_tool_json(
         "bloat_lines_stripped": metrics.bloat_lines_stripped,
         "loop_echoes_collapsed": metrics.loop_echoes_collapsed
     });
+    if query_applied {
+        if let (Some(q), Some(meta_obj)) = (user_query.as_ref(), meta.as_object_mut()) {
+            meta_obj.insert("query_pruned".to_string(), Value::Bool(true));
+            meta_obj.insert("query_used".to_string(), Value::String(q.clone()));
+        }
+    }
     if terse_enabled {
         if let Some(meta_obj) = meta.as_object_mut() {
             meta_obj.insert(
