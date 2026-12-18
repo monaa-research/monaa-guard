@@ -124,7 +124,7 @@ def render_report(results: dict[str, Any]) -> str:
         "",
         "## Executive Summary",
         "",
-        f"- **Corpus:** {summary['tasks_total']} distinct multi-turn OSS engineering & frontier-research tasks across {summary['categories_count']} categories ({summary['total_turns']} total turns; real `Cargo.lock` graphs, `git log -p` unified diffs, `rustc`/CI logs, npm/pnpm lockfiles, and HTML/OpenAPI/K8s payloads)",
+        f"- **Corpus:** {summary['tasks_total']} distinct multi-turn OSS engineering & research tasks across {summary['categories_count']} categories ({summary['total_turns']} total turns of 100%-verbatim disk & CLI artifacts: `monaa-guard/Cargo.lock`, `monaa-mayo-cinema/package-lock.json` & `.package-lock.json` SHA-512 graphs, `git show` diffs, Cargo/tsc compiler & test logs, and production HTML/JSON-RPC payloads)",
         f"- **Tokenizer:** `{summary['tokenizer']}`",
         f"- **Diagnostic Invariant Parity:** {summary['tasks_passed_raw']}/{summary['tasks_total']} raw -> {summary['tasks_passed_guarded']}/{summary['tasks_total']} guarded (`100%` survival of compiler error codes, `file:line` anchors, CVEs, and JSON keys; `0` turn inflations)",
         f"- **Total Direct Input Tokens:** `{summary['total_raw_input_tokens']:,}` raw -> `{summary['total_guarded_input_tokens']:,}` guarded (**-{summary['input_reduction_pct']:.1f}%**, `{summary['total_input_tokens_saved']:,}` tokens saved)",

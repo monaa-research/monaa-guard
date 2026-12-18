@@ -755,13 +755,23 @@ pub fn render_share_card_svg(data: &ShareCardData) -> Result<String, GuardError>
         "#CB171E"
     };
 
-    let cell = 9usize;
+    let cell = if qr.size <= 25 { 8usize } else { 7usize };
+    let quiet_px = cell * 4;
     let qr_px = qr.size * cell;
     let qr_box_x = 768usize;
-    let qr_box_y = 220usize;
+    let qr_box_y = 194usize;
     let qr_box_w = 352usize;
+    let qr_box_h = 376usize;
     let qr_offset_x = qr_box_x + (qr_box_w.saturating_sub(qr_px)) / 2;
-    let qr_offset_y = qr_box_y + 24;
+    let qr_offset_y = qr_box_y + quiet_px + 2;
+    let qr_bottom = qr_offset_y + qr_px;
+    let qz_x = qr_offset_x.saturating_sub(quiet_px);
+    let qz_y = qr_offset_y.saturating_sub(quiet_px);
+    let qz_w = qr_px + quiet_px * 2;
+    let qz_h = qr_px + quiet_px * 2;
+    let url_y = qr_bottom + quiet_px + 20;
+    let caption_y = url_y + 24;
+    let meta_y = url_y + 46;
 
     let mut rects = String::with_capacity(qr.size * qr.size * 52);
     for r in 0..qr.size {
@@ -830,19 +840,20 @@ pub fn render_share_card_svg(data: &ShareCardData) -> Result<String, GuardError>
   <text x="102" y="546" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="11" fill="#4A4945">Apache-2.0 · Zero API Keys · GitHub monaa-research/monaa-guard</text>
 
   <!-- Right Column: Dynamic Setup Score + Scannable Offline QR -->
-  <rect x="768" y="84" width="352" height="120" rx="10" fill="#FAF9F5" stroke="#DEDCD4" stroke-width="1.2"/>
-  <text x="790" y="114" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="11" font-weight="600" letter-spacing="1.2" fill="#4A4945">SETUP &amp; GUARD COVERAGE SCORE</text>
-  <text x="790" y="160" font-family="Bookman Old Style, Lora, Georgia, serif" font-size="40" font-weight="700" fill="#141413">{score_val}/100</text>
-  <rect x="790" y="176" width="308" height="10" rx="5" fill="#E8E5DC"/>
-  <rect x="790" y="176" width="{score_width}" height="10" rx="5" fill="{score_color}"/>
+  <rect x="768" y="66" width="352" height="114" rx="10" fill="#FAF9F5" stroke="#DEDCD4" stroke-width="1.2"/>
+  <text x="790" y="92" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="11" font-weight="600" letter-spacing="1.2" fill="#4A4945">SETUP &amp; GUARD COVERAGE SCORE</text>
+  <text x="790" y="136" font-family="Bookman Old Style, Lora, Georgia, serif" font-size="38" font-weight="700" fill="#141413">{score_val}/100</text>
+  <rect x="790" y="154" width="308" height="10" rx="5" fill="#E8E5DC"/>
+  <rect x="790" y="154" width="{score_width}" height="10" rx="5" fill="{score_color}"/>
 
-  <!-- White Quiet-Zone QR Box -->
-  <rect x="{qr_box_x}" y="{qr_box_y}" width="{qr_box_w}" height="336" rx="10" fill="#FFFFFF" stroke="#DEDCD4" stroke-width="1.2"/>
-  <g id="monaa-qr" data-qr-modules="{qr_n}" transform="translate({qr_offset_x}, {qr_offset_y})">{rects}
+  <!-- White Quiet-Zone QR Box (full >=4-module quiet zone on all 4 sides) -->
+  <rect x="{qr_box_x}" y="{qr_box_y}" width="{qr_box_w}" height="{qr_box_h}" rx="10" fill="#FFFFFF" stroke="#DEDCD4" stroke-width="1.2"/>
+  <rect x="{qz_x}" y="{qz_y}" width="{qz_w}" height="{qz_h}" fill="#FFFFFF"/>
+  <g id="monaa-qr" data-qr-modules="{qr_n}" data-qr-cell="{cell}" data-qr-quiet="{quiet_px}" transform="translate({qr_offset_x}, {qr_offset_y})">{rects}
   </g>
-  <text x="944" y="494" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="14" font-weight="600" fill="#141413">{url_esc}</text>
-  <text x="944" y="518" text-anchor="middle" font-family="Lora, Georgia, serif" font-size="13" fill="#4A4945">Scan for free local CLI &amp; MCP Workbench</text>
-  <text x="944" y="540" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="10.5" fill="#4A4945">ISO/IEC 18004 V{qr_v} ECC · 100% Offline Rust</text>
+  <text x="944" y="{url_y}" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="14" font-weight="600" fill="#141413">{url_esc}</text>
+  <text x="944" y="{caption_y}" text-anchor="middle" font-family="Lora, Georgia, serif" font-size="13" fill="#4A4945">Scan for free local CLI &amp; MCP Workbench</text>
+  <text x="944" y="{meta_y}" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="10.5" fill="#4A4945">ISO/IEC 18004 V{qr_v} ECC · 100% Offline Rust</text>
 </svg>
 "##,
         score_val = data.setup_score,
