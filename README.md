@@ -181,7 +181,7 @@ Or claim your pass visually at **[monaa.tech/guard](https://monaa.tech/guard)**!
 ## Connect Any IDE or Terminal Agent
 
 - **Try Live in Browser (`0` Install, `0` Keys):** [https://monaa.tech/workbench/](https://monaa.tech/workbench/)
-- **Hosted Streamable HTTP MCP (`0` install):** `https://monaa.dev/mcp` (`11` tools; `60 req/min` Free IP · `300 req/min*` Pro hosted URL burst lane) · `https://monaa.tech/mcp` · `https://mcp.monaa.dev/mcp`
+- **Hosted Streamable HTTP MCP (`0` install):** `https://monaa.tech/mcp` (`11` tools; `60 req/min` Free IP · `300 req/min*` Pro hosted URL burst lane) · `https://monaa.dev/mcp` · `https://mcp.monaa.dev/mcp`
   - *\*`300 req/min` hosted URL fetch burst applies to verified `Trial7dPro` / `Pro` Ed25519 certificates via `Authorization: Bearer` or `?key=`; Free local CLI (`11` tools, telemetry strictly default-OFF via `monaa-guard telemetry`) and local wire checks remain unlimited offline.*
 - **Claude Code:**
   ```sh

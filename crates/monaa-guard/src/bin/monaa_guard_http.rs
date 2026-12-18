@@ -990,6 +990,9 @@ async fn handle_post_mcp(
             }
         }
 
+        if method == "tools/list" {
+            advertise_http_bm25f_schema(&mut resp);
+        }
         if matches!(method.as_str(), "tools/list" | "tools/call") {
             if let Some(res) = resp.get_mut("result").and_then(Value::as_object_mut) {
                 res.entry("resultType").or_insert_with(|| json!("complete"));
@@ -1014,6 +1017,39 @@ async fn handle_post_mcp(
             &jsonrpc_err(id, -32601, "Method not found"),
         )
         .await;
+    }
+}
+
+/// Advertises BM25F `query` and `token_budget` properties on `monaa_compact_payload` over HTTP `/mcp`.
+fn advertise_http_bm25f_schema(resp: &mut Value) {
+    let Some(tools) = resp
+        .pointer_mut("/result/tools")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for tool in tools {
+        if tool.get("name").and_then(Value::as_str) == Some("monaa_compact_payload") {
+            if let Some(props) = tool
+                .pointer_mut("/inputSchema/properties")
+                .and_then(Value::as_object_mut)
+            {
+                props.entry("query").or_insert_with(|| {
+                    json!({
+                        "type": "string",
+                        "description": "Optional BM25F focus query."
+                    })
+                });
+                props.entry("token_budget").or_insert_with(|| {
+                    json!({
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional compressed token budget."
+                    })
+                });
+            }
+            break;
+        }
     }
 }
 
@@ -2543,5 +2579,28 @@ mod tests {
 
         let _ = timeout(Duration::from_secs(5), server).await?;
         Ok(())
+    }
+
+    #[test]
+    fn http_tools_list_advertises_query_and_token_budget() {
+        let mut resp = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "tools": monaa_guard::mcp::standalone_mcp_tools()
+            }
+        });
+        super::advertise_http_bm25f_schema(&mut resp);
+        let tools = resp["result"]["tools"].as_array();
+        assert_eq!(tools.map(Vec::len), Some(11));
+        let compact = tools
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|t| t["name"].as_str() == Some("monaa_compact_payload"))
+            })
+            .cloned()
+            .unwrap_or_default();
+        let props = compact["inputSchema"]["properties"].as_object();
+        assert!(props.is_some_and(|p| p.contains_key("query") && p.contains_key("token_budget")));
     }
 }
