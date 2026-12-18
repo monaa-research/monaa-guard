@@ -1,0 +1,37 @@
+--- a/src/dlist.py
++++ b/src/dlist.py
+@@ -34,8 +34,7 @@
+             self.head = node.next
+         if node.next is not None:
+             node.next.prev = node.prev
+-        elif self.head is not None:
+-            # BUG: leaves stale tail when node was both head and tail (single-item list)
++        else:
+             self.tail = node.prev
+         node.prev = None
+         node.next = None
+
+--- a/src/lru.py
++++ b/src/lru.py
+@@ -21,17 +21,16 @@
+         return node.val
+ 
+     def put(self, key: str, val: object) -> None:
+-        # BUG: evicts tail BEFORE checking if key already exists in self._map
+-        if len(self._map) >= self.capacity:
+-            victim = self._list.pop_back()
+-            if victim is not None:
+-                self._map.pop(victim.key, None)
+         node = self._map.get(key)
+         if node is not None:
+             node.val = val
+             self._list.unlink(node)
+             self._list.push_front(node)
+             return
++        if len(self._map) >= self.capacity:
++            victim = self._list.pop_back()
++            if victim is not None:
++                self._map.pop(victim.key, None)
+         fresh = Node(key, val)
+         self._map[key] = fresh
+         self._list.push_front(fresh)

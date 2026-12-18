@@ -1,0 +1,29 @@
+--- a/src/cron.py
++++ b/src/cron.py
+@@ -20,7 +20,9 @@
+             return False
+         if dt.month not in self.months:
+             return False
+-        # Convert Python weekday (Mon=0..Sun=6) to POSIX dow (Sun=0..Sat=6)
+         posix_dow = (dt.weekday() + 1) % 7
+-        # BUG 2: requires BOTH dom AND dow when neither is wildcard instead of POSIX OR
+-        return (dt.day in self.doms) and (posix_dow in self.dows)
++        dom_hit = dt.day in self.doms
++        dow_hit = posix_dow in self.dows
++        if not self.dom_wild and not self.dow_wild:
++            return dom_hit or dow_hit
++        return dom_hit and dow_hit
+
+--- a/src/fields.py
++++ b/src/fields.py
+@@ -26,8 +26,6 @@
+             continue
+         if a < lo or b > hi or a > b:
+             raise ValueError(f"range out of bounds: {base}")
+-        # BUG 1: filters `v % step == 0` instead of stepping `(v - a) % step == 0`
+-        for v in range(a, b + 1):
+-            if v % step == 0:
+-                values.add(v)
++        for v in range(a, b + 1, step):
++            values.add(v)
+     return False, values

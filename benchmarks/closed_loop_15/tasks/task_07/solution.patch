@@ -1,0 +1,55 @@
+--- a/src/chunked.mjs
++++ b/src/chunked.mjs
+@@ -12,7 +12,7 @@
+   push(data) {
+     if (this.done) return;
+     this.buf = Buffer.concat([this.buf, Buffer.from(data)]);
+-    while (true) {
++    while (!this.done) {
+       if (this.expecting === "size") {
+         const crlf = this.buf.indexOf("\r\n");
+         if (crlf === -1) break;
+@@ -26,16 +26,23 @@
+           this.expecting = "data";
+         }
+       } else if (this.expecting === "data") {
+-        if (this.buf.length < this.remaining) break;
++        if (this.buf.length < this.remaining + 2) break;
++        if (this.buf[this.remaining] !== 13 || this.buf[this.remaining + 1] !== 10) {
++          throw new Error("Expected CRLF after chunk payload");
++        }
+         this.chunks.push(this.buf.subarray(0, this.remaining));
+-        // BUG 2: assumes CRLF is already present in buf and blindly drops 2 bytes
+         this.buf = this.buf.subarray(this.remaining + 2);
+         this.remaining = 0;
+         this.expecting = "size";
+       } else if (this.expecting === "trailers") {
+-        // BUG 3: ignores trailer lines and only checks buffer start for `\r\n`
+-        this.done = true;
+-        break;
++        const crlf = this.buf.indexOf("\r\n");
++        if (crlf === -1) break;
++        const trailerLine = this.buf.subarray(0, crlf);
++        this.buf = this.buf.subarray(crlf + 2);
++        if (trailerLine.length === 0) {
++          this.done = true;
++          break;
++        }
+       }
+     }
+   }
+
+--- a/src/hex.mjs
++++ b/src/hex.mjs
+@@ -1,7 +1,8 @@
+ export function parseChunkSizeLine(line) {
+-  // BUG 1: rejects chunk extensions such as `5;ext=1` and invalid empty prefix
+-  if (!/^[0-9a-fA-F]+$/.test(line.trim())) {
++  const semi = line.indexOf(";");
++  const sizePart = (semi === -1 ? line : line.slice(0, semi)).trim();
++  if (!/^[0-9a-fA-F]+$/.test(sizePart)) {
+     throw new Error(`Invalid chunk size: ${line}`);
+   }
+-  return Number.parseInt(line.trim(), 16);
++  return Number.parseInt(sizePart, 16);
+ }

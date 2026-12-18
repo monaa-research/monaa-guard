@@ -1,0 +1,28 @@
+--- a/src/clean.mjs
++++ b/src/clean.mjs
+@@ -1,7 +1,12 @@
+ import { stripAnsiSequences } from "./esc.mjs";
+ 
+ export function cleanTerminalLog(raw) {
+-  const noEsc = stripAnsiSequences(raw);
+-  // BUG 2: deletes `\r` blindly instead of discarding overwritten prefix before final `\r` on each line
+-  return noEsc.replace(/\r/g, "");
++  const noEsc = stripAnsiSequences(raw).replace(/\r\n/g, "\n");
++  return noEsc
++    .split("\n")
++    .map((line) => {
++      const lastCr = line.lastIndexOf("\r");
++      return lastCr === -1 ? line : line.slice(lastCr + 1);
++    })
++    .join("\n");
+ }
+
+--- a/src/esc.mjs
++++ b/src/esc.mjs
+@@ -1,4 +1,4 @@
+ export function stripAnsiSequences(text) {
+-  // BUG 1: strips CSI (`\x1b[...`) only; leaks OSC (`\x1b]...BEL/ST`)
+-  return text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
++  const noOsc = text.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
++  return noOsc.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+ }

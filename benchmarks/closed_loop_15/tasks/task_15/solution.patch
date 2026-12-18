@@ -1,0 +1,34 @@
+--- a/src/lex.rs
++++ b/src/lex.rs
+@@ -6,8 +6,16 @@
+         match comp {
+             Component::CurDir => {}
+             Component::ParentDir => {
+-                // BUG 1: skips popping previous component cleanly on absolute paths and pushes raw `..`
+-                out.push("..");
++                if !matches!(
++                    out.components().next_back(),
++                    None | Some(Component::RootDir) | Some(Component::Prefix(_))
++                ) {
++                    if matches!(out.components().next_back(), Some(Component::ParentDir)) {
++                        out.push("..");
++                    } else {
++                        out.pop();
++                    }
++                }
+             }
+             other => out.push(other.as_os_str()),
+         }
+@@ -16,8 +24,10 @@
+ }
+ 
+ pub fn is_within_root(root: &Path, candidate: &Path) -> bool {
++    if candidate.to_string_lossy().contains('\0') {
++        return false;
++    }
+     let norm_root = normalize_lexical(root);
+     let norm_cand = normalize_lexical(candidate);
+-    // BUG 2: string prefix check allows `/workspace-evil/secret` inside `/workspace` and ignores `\0`
+-    norm_cand.to_string_lossy().starts_with(&*norm_root.to_string_lossy())
++    norm_cand.starts_with(&norm_root)
+ }

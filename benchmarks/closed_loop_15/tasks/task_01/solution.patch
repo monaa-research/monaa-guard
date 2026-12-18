@@ -1,0 +1,24 @@
+--- a/src/gf256.py
++++ b/src/gf256.py
+@@ -1,7 +1,6 @@
+ """Galois Field GF(2^8) arithmetic helpers."""
+ 
+-# BUG: uses AES polynomial 0x11B instead of QR ISO/IEC 18004 0x11D
+-PRIMITIVE_POLY = 0x11B
++PRIMITIVE_POLY = 0x11D
+ 
+ EXP = [0] * 512
+ LOG = [0] * 256
+
+--- a/src/rs.py
++++ b/src/rs.py
+@@ -24,8 +24,7 @@
+ 
+ def rs_encode_msg(msg_in: list[int], nsym: int) -> list[int]:
+     gen = rs_generator_poly(nsym)
+-    # BUG: omits zero-padding when msg_in + [0]*nsym is shorter than divisor edge case
+-    rem = gf_poly_div_rem(msg_in, gen) if len(msg_in) >= len(gen) else gf_poly_div_rem(msg_in + [0] * nsym, gen)
++    rem = gf_poly_div_rem(list(msg_in) + [0] * nsym, gen)
+     return list(msg_in) + rem
+ 
+ 

@@ -1,0 +1,36 @@
+--- a/src/clock.rs
++++ b/src/clock.rs
+@@ -3,6 +3,7 @@
+     tokens_milli: u64,
+     rate_per_sec: u64,
+     last_ns: u64,
++    rem_ns: u128,
+ }
+ 
+ impl TokenBucket {
+@@ -13,16 +14,19 @@
+             tokens_milli: cap_milli,
+             rate_per_sec,
+             last_ns: now_ns,
++            rem_ns: 0,
+         }
+     }
+ 
+     pub fn try_acquire(&mut self, permits: u64, now_ns: u64) -> bool {
+-        // BUG 1: panics if now_ns < self.last_ns
+-        let elapsed_ns = now_ns - self.last_ns;
+-        // BUG 2: integer seconds division truncates <1s ticks to 0 forever
+-        let added_milli = (elapsed_ns / 1_000_000_000) * self.rate_per_sec * 1_000;
+-        self.tokens_milli = self.tokens_milli.saturating_add(added_milli).min(self.capacity_milli);
+-        self.last_ns = now_ns;
++        if now_ns > self.last_ns {
++            let elapsed = (now_ns - self.last_ns) as u128;
++            let num = elapsed.saturating_mul(self.rate_per_sec as u128).saturating_mul(1_000) + self.rem_ns;
++            let added = (num / 1_000_000_000) as u64;
++            self.rem_ns = num % 1_000_000_000;
++            self.tokens_milli = self.tokens_milli.saturating_add(added).min(self.capacity_milli);
++            self.last_ns = now_ns;
++        }
+ 
+         let need_milli = permits.saturating_mul(1_000);
+         if self.tokens_milli >= need_milli {

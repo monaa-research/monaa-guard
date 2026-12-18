@@ -1,0 +1,49 @@
+--- a/src/parse.mjs
++++ b/src/parse.mjs
+@@ -7,16 +7,27 @@
+   return { major: maj, minor: min, patch: pat, pre };
+ }
+ 
++function cmpPreId(x, y) {
++  const xNum = /^\d+$/.test(x);
++  const yNum = /^\d+$/.test(y);
++  if (xNum && yNum) return Number(x) - Number(y);
++  if (xNum !== yNum) return xNum ? -1 : 1;
++  return x === y ? 0 : x < y ? -1 : 1;
++}
++
+ export function compareSemver(aStr, bStr) {
+   const a = typeof aStr === "string" ? parseSemver(aStr) : aStr;
+   const b = typeof bStr === "string" ? parseSemver(bStr) : bStr;
+   if (a.major !== b.major) return a.major - b.major;
+   if (a.minor !== b.minor) return a.minor - b.minor;
+   if (a.patch !== b.patch) return a.patch - b.patch;
+-  // BUG 1: sorts empty pre (normal release) BEFORE pre-release, and uses lexicographic sort on digits
+-  if (a.pre.length !== b.pre.length) return a.pre.length - b.pre.length;
+-  for (let i = 0; i < a.pre.length; i += 1) {
+-    if (a.pre[i] !== b.pre[i]) return a.pre[i] < b.pre[i] ? -1 : 1;
++  if (a.pre.length === 0 && b.pre.length === 0) return 0;
++  if (a.pre.length === 0) return 1;
++  if (b.pre.length === 0) return -1;
++  const n = Math.min(a.pre.length, b.pre.length);
++  for (let i = 0; i < n; i += 1) {
++    const c = cmpPreId(a.pre[i], b.pre[i]);
++    if (c !== 0) return c;
+   }
+-  return 0;
++  return a.pre.length - b.pre.length;
+ }
+
+--- a/src/range.mjs
++++ b/src/range.mjs
+@@ -2,8 +2,8 @@
+ 
+ export function caretUpperBound(base) {
+   if (base.major > 0) return { major: base.major + 1, minor: 0, patch: 0, pre: [] };
+-  // BUG 2: forgets major===0 && minor===0 pins exact patch upper bound
+-  return { major: 0, minor: base.minor + 1, patch: 0, pre: [] };
++  if (base.minor > 0) return { major: 0, minor: base.minor + 1, patch: 0, pre: [] };
++  return { major: 0, minor: 0, patch: base.patch + 1, pre: [] };
+ }
+ 
+ export function satisfiesCaret(version, rangeExpr) {

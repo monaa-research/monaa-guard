@@ -1,0 +1,39 @@
+--- a/src/ipv6.rs
++++ b/src/ipv6.rs
+@@ -7,14 +7,6 @@
+         || ip.is_link_local()
+         || ip.is_unspecified()
+         || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+-}
+-
+-pub fn is_restricted_ip(ip: IpAddr) -> bool {
+-    match ip {
+-        IpAddr::V4(v4) => is_restricted_v4(v4),
+-        // BUG: misses ::ffff:0:0/96 IPv4-mapped, 64:ff9b::/96 NAT64, fc00::/7 ULA, fe80::/10 link-local
+-        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
+-    }
+ }
+ 
+ pub fn extract_nat64_v4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
+@@ -28,3 +20,21 @@
+     }
+     None
+ }
++
++pub fn is_restricted_ip(ip: IpAddr) -> bool {
++    match ip {
++        IpAddr::V4(v4) => is_restricted_v4(v4),
++        IpAddr::V6(v6) => {
++            if let Some(mapped) = v6.to_ipv4_mapped() {
++                return is_restricted_v4(mapped);
++            }
++            if let Some(nat64_v4) = extract_nat64_v4(v6) {
++                return is_restricted_v4(nat64_v4);
++            }
++            let seg0 = v6.segments()[0];
++            let is_ula = (seg0 & 0xfe00) == 0xfc00;
++            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
++            v6.is_loopback() || v6.is_unspecified() || is_ula || is_link_local
++        }
++    }
++}

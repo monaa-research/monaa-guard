@@ -1,0 +1,89 @@
+--- a/src/jsonc.mjs
++++ b/src/jsonc.mjs
+@@ -1,7 +1,7 @@
+ import { isStringTerminator } from "./lexer.mjs";
+ 
+ export function stripJsoncCommentsAndCommas(input) {
+-  let out = "";
++  let noComments = "";
+   let inString = false;
+   let inLine = false;
+   let inBlock = false;
+@@ -11,7 +11,7 @@
+     if (inLine) {
+       if (ch === "\n") {
+         inLine = false;
+-        out += ch;
++        noComments += ch;
+       }
+       continue;
+     }
+@@ -23,7 +23,7 @@
+       continue;
+     }
+     if (inString) {
+-      out += ch;
++      noComments += ch;
+       if (ch === '"' && isStringTerminator(input, i)) {
+         inString = false;
+       }
+@@ -31,7 +31,7 @@
+     }
+     if (ch === '"') {
+       inString = true;
+-      out += ch;
++      noComments += ch;
+       continue;
+     }
+     if (ch === "/" && next === "/") {
+@@ -44,10 +44,37 @@
+       i += 1;
+       continue;
+     }
++    noComments += ch;
++  }
++
++  let out = "";
++  inString = false;
++  for (let i = 0; i < noComments.length; i += 1) {
++    const ch = noComments[i];
++    if (inString) {
++      out += ch;
++      if (ch === '"' && isStringTerminator(noComments, i)) {
++        inString = false;
++      }
++      continue;
++    }
++    if (ch === '"') {
++      inString = true;
++      out += ch;
++      continue;
++    }
++    if (ch === ",") {
++      let j = i + 1;
++      while (j < noComments.length && /\s/.test(noComments[j])) {
++        j += 1;
++      }
++      if (noComments[j] === "}" || noComments[j] === "]") {
++        continue;
++      }
++    }
+     out += ch;
+   }
+-  // BUG 2: fails to strip trailing comma when a comment or multiline gap sits before `}` or `]`
+-  return out.replace(/,\s*([}\]])/g, "$1");
++  return out;
+ }
+ 
+ export function parseJsonc(input) {
+
+--- a/src/lexer.mjs
++++ b/src/lexer.mjs
+@@ -9,6 +9,5 @@
+ }
+ 
+ export function isStringTerminator(src, quoteIdx) {
+-  // BUG 1: checks only immediate predecessor instead of even backslash parity
+-  return src[quoteIdx - 1] !== "\\";
++  return countPrecedingBackslashes(src, quoteIdx) % 2 === 0;
+ }
