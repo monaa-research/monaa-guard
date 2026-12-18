@@ -20,8 +20,26 @@
   "bin": {
     "monaa-guard": "./bin/monaa-guard.js"
   },
+  "exports": {
+    ".": {
+      "types": "./sdk/index.d.ts",
+      "import": "./sdk/index.mjs",
+      "require": "./sdk/index.cjs",
+      "default": "./sdk/index.mjs"
+    },
+    "./sdk": {
+      "types": "./sdk/index.d.ts",
+      "import": "./sdk/index.mjs",
+      "require": "./sdk/index.cjs",
+      "default": "./sdk/index.mjs"
+    },
+    "./wasm/*": "./wasm/*",
+    "./package.json": "./package.json"
+  },
   "files": [
     "bin/",
+    "sdk/",
+    "wasm/",
     "LICENSE",
     "README.md"
   ],

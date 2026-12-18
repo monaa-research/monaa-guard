@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/monaa-guard"]
+members = ["crates/monaa-guard", "crates/monaa-guard-wasm"]
 resolver = "2"
 
 [workspace.package]

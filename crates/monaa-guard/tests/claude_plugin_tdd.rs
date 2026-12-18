@@ -298,6 +298,18 @@ fn bump_version_check_passes_and_dry_run_roundtrip_is_atomic() -> DynResult<()> 
         &root.join("crates/monaa-guard/src"),
         &fixture_root.join("crates/monaa-guard/src"),
     )?;
+    if root.join("crates/monaa-guard-wasm/Cargo.toml").is_file() {
+        let wasm_dst = fixture_root.join("crates/monaa-guard-wasm");
+        fs::create_dir_all(&wasm_dst)?;
+        fs::copy(
+            root.join("crates/monaa-guard-wasm/Cargo.toml"),
+            wasm_dst.join("Cargo.toml"),
+        )?;
+        copy_dir_recursive(
+            &root.join("crates/monaa-guard-wasm/src"),
+            &wasm_dst.join("src"),
+        )?;
+    }
     copy_dir_recursive(&root.join("skills"), &fixture_root.join("skills"))?;
 
     let orig_ver = env!("CARGO_PKG_VERSION");

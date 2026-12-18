@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "monaa-guard"
+version = "0.3.1"
+description = "Pure-stdlib warm stdio JSON-RPC client and prefix-cache-safe middleware for MONAA-Guard"
+readme = "../README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.9"
+authors = [{ name = "MONAA Systems & Research", email = "contact@monaa.tech" }]
+keywords = ["mcp", "ai-agents", "firewall", "anthropic", "openai", "token-compaction"]
+dependencies = []
+
+[project.optional-dependencies]
+httpx = ["httpx>=0.25"]
+
+[project.urls]
+Homepage = "https://monaa.tech/guard"
+Repository = "https://github.com/monaa-research/monaa-guard"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["monaa_guard*"]

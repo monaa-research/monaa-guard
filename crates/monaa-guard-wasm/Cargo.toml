@@ -1,0 +1,16 @@
+[package]
+name = "monaa-guard-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Zero-unsafe WASM edge core for MONAA-Guard local compaction and fail-closed -32022 wire checks"
+repository = "https://github.com/monaa-research/monaa-guard"
+homepage = "https://monaa.tech/guard"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "monaa_guard_wasm_bin"
+path = "src/main.rs"

@@ -160,7 +160,7 @@ def parse_cargo_lock_version(cargo_lock: str) -> str:
 def replace_cargo_lock_version(cargo_lock: str, new_ver: str) -> str:
     in_pkg = False
     is_target = False
-    replaced = False
+    targets_updated = 0
     out = []
     for line in cargo_lock.splitlines(keepends=True):
         s = line.strip()
@@ -175,17 +175,17 @@ def replace_cargo_lock_version(cargo_lock: str, new_ver: str) -> str:
             out.append(line)
             continue
         if in_pkg:
-            if s == 'name = "monaa-guard"':
+            if s in ('name = "monaa-guard"', 'name = "monaa-guard-wasm"'):
                 is_target = True
                 out.append(line)
                 continue
             if is_target and re.match(r'^version\s*=\s*"[^"]+"\s*$', s):
                 out.append(re.sub(r'"[^"]+"', f'"{new_ver}"', line, count=1))
-                replaced = True
+                targets_updated += 1
                 is_target = False
                 continue
         out.append(line)
-    if not replaced:
+    if targets_updated == 0:
         raise ValueError('Cargo.lock: failed updating name = "monaa-guard" version')
     return "".join(out)
 
@@ -581,6 +581,9 @@ if [[ "$MODE" == "bump" ]]; then
     (
       cd "$ROOT_DIR"
       cargo update -p monaa-guard --offline >/dev/null 2>&1 || true
+      if [[ -f "$ROOT_DIR/crates/monaa-guard-wasm/Cargo.toml" ]]; then
+        cargo update -p monaa-guard-wasm --offline >/dev/null 2>&1 || true
+      fi
       cargo metadata --format-version=1 --locked --offline --no-deps >/dev/null
     )
     echo "bump_version.sh: Cargo.lock verified (--locked --offline)"
