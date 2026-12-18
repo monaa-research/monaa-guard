@@ -82,6 +82,7 @@ fn svg_and_terminal_cards_escape_xml_and_include_score_and_prompt(
     assert!(svg.contains("data-qr-quiet=\"32\""));
     assert!(svg.contains("clipPath id=\"logoClip\""));
     assert!(svg.contains("href=\"data:image/png;base64,"));
+    assert!(svg.contains("#![forbid(unsafe_code)] · 100% Offline Rust"));
     // Verify 4-module white quiet zone separates QR bottom (228+200=428) from caption baseline (480)
     assert!(svg.contains("transform=\"translate(844, 228)\""));
     assert!(svg.contains("y=\"480\""));

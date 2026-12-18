@@ -862,12 +862,11 @@ pub fn render_share_card_svg(data: &ShareCardData) -> Result<String, GuardError>
   </g>
   <text x="944" y="{url_y}" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="14" font-weight="600" fill="#141413">{url_esc}</text>
   <text x="944" y="{caption_y}" text-anchor="middle" font-family="Lora, Georgia, serif" font-size="13" fill="#4A4945">Scan for free local CLI &amp; MCP Workbench</text>
-  <text x="944" y="{meta_y}" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="10.5" fill="#4A4945">ISO/IEC 18004 V{qr_v} ECC · 100% Offline Rust</text>
+  <text x="944" y="{meta_y}" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="10.5" fill="#4A4945">#![forbid(unsafe_code)] · 100% Offline Rust</text>
 </svg>
 "##,
         score_val = data.setup_score,
         qr_n = qr.size,
-        qr_v = qr.version,
     ))
 }
 
