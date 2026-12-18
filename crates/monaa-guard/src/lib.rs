@@ -4,6 +4,7 @@
 
 pub mod agents_registry;
 pub mod audit;
+pub mod audit_html;
 pub mod ci_gate;
 pub mod cli;
 pub mod cloud_shim;
@@ -24,6 +25,7 @@ pub mod scaffold;
 pub mod schema_pin;
 pub mod setup;
 pub mod share_card;
+pub mod skill_graph;
 pub mod stats;
 pub mod telemetry;
 pub mod url_fetch;

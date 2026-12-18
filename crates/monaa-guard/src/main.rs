@@ -13,6 +13,7 @@ use monaa_guard::audit::{
     render_audit_share_card, render_audit_terminal, render_zero_arg_tty_summary, run_audit,
     write_audit_share_svg, AuditOptions,
 };
+use monaa_guard::audit_html::{render_audit_topology_html, write_audit_topology_html};
 use monaa_guard::ci_gate::{render_ci_terminal, run_ci_gate, CiGateOptions};
 use monaa_guard::cli::{
     render_proxy_startup_crest, run_savings_cli, stderr_colors_enabled, SavingsCliOptions,
@@ -31,7 +32,13 @@ use monaa_guard::mcp::{
 use monaa_guard::memory_diet::{render_audit_fix_summary, run_audit_fix, AuditFixOptions};
 use monaa_guard::now_epoch_ms;
 use monaa_guard::policy::{GuardPolicy, LocalWireGuard};
-use monaa_guard::setup::{resolve_antigravity_mcp_configs, run_setup, SetupOptions};
+use monaa_guard::setup::{
+    inspect_setup_coverage, resolve_antigravity_mcp_configs, run_setup, SetupOptions,
+};
+use monaa_guard::skill_graph::{
+    compile_skill_graph, render_compile_terminal, render_scan_terminal, scan_skill_graph,
+    SkillGraphCompileOptions,
+};
 use monaa_guard::stats::resolve_shards_dir;
 use monaa_guard::telemetry::{
     load_telemetry_state, maybe_sync_opt_in_telemetry, resolve_telemetry_state_path,
@@ -66,6 +73,28 @@ enum HookAction {
     /// Compact PostToolUse tool_response and attach _monaa_hint when enabled
     #[command(name = "post-tool")]
     PostTool,
+}
+
+#[derive(Subcommand)]
+enum SkillGraphAction {
+    /// Split monolithic CLAUDE.md/AGENTS.md (>120 lines) into a compact hub + .claude/.agents SKILL.md nodes
+    Compile {
+        /// Preview compiled SKILL.md DAG and compact hub without modifying files
+        #[arg(long)]
+        dry_run: bool,
+        /// Confirm saving .bak backup and replacing monolithic memory file with progressive hub
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Scan 1..3-hop SKILL.md DAG edges and linked scripts for cycles and ToxicSkill payloads
+    Scan {
+        /// Exit non-zero when cycles or multi-hop ToxicSkill findings are detected
+        #[arg(long)]
+        fail_on_toxic: bool,
+        /// Emit machine-readable JSON scan report
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -132,6 +161,9 @@ enum Commands {
         /// Export a 1200x630 editorial vector SVG card with Score, QR, and copy prompt
         #[arg(long, value_name = "PATH")]
         share_svg: Option<PathBuf>,
+        /// Export a self-contained offline interactive HTML & SVG topology report (`0` CDNs)
+        #[arg(long, value_name = "PATH")]
+        html: Option<PathBuf>,
         /// AST-protected memory-file diet trimming filler while protecting code & negations
         #[arg(long)]
         fix: bool,
@@ -187,9 +219,18 @@ enum Commands {
         /// Also inspect project-local ./.mcp.json and project IDE configs alongside user home configs
         #[arg(long)]
         project: bool,
+        /// Proxy-wrap matching 3rd-party MCP server(s) (`<name>` or `all`) & protect `.claudeignore`
+        #[arg(long, value_name = "SERVER_OR_ALL")]
+        seatbelt: Option<String>,
         /// Override home directory (used for isolated testing; defaults to $HOME)
         #[arg(long, hide = true)]
         home_dir: Option<PathBuf>,
+    },
+    /// Compile monolithic CLAUDE.md into progressive SKILL.md DAGs and scan for cycles / ToxicSkill hops
+    #[command(name = "skill-graph")]
+    SkillGraph {
+        #[command(subcommand)]
+        action: SkillGraphAction,
     },
     /// Wrap any non-MCP CLI agent with an ephemeral loopback HTTP wire shield & compactor
     Wrap {
@@ -406,6 +447,7 @@ async fn main() -> ExitCode {
             json,
             share,
             share_svg,
+            html,
             fix,
             dry_run,
             yes,
@@ -444,6 +486,32 @@ async fn main() -> ExitCode {
                             );
                         }
                     }
+                    if let Some(ref html_path) = html {
+                        let proj_dir = std::env::current_dir().ok();
+                        let scan = match scan_skill_graph(proj_dir.as_deref()) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                eprintln!("audit --html skill-graph scan failed: {e}");
+                                return ExitCode::FAILURE;
+                            }
+                        };
+                        let home_dir = std::env::var_os("HOME")
+                            .or_else(|| std::env::var_os("USERPROFILE"))
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| PathBuf::from("."));
+                        let cov = inspect_setup_coverage(&home_dir, proj_dir.as_deref());
+                        let rendered = render_audit_topology_html(&report, &scan, &cov);
+                        if let Err(e) = write_audit_topology_html(html_path, &rendered) {
+                            eprintln!("audit --html write failed: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                        if !json && !share {
+                            println!(
+                                "Exported offline wire & SKILL.md topology HTML -> {}",
+                                html_path.display()
+                            );
+                        }
+                    }
                     if json {
                         match serde_json::to_string_pretty(&report) {
                             Ok(s) => println!("{s}"),
@@ -454,7 +522,7 @@ async fn main() -> ExitCode {
                         }
                     } else if share {
                         println!("{}", render_audit_share_card(&report));
-                    } else if share_svg.is_none() {
+                    } else if share_svg.is_none() && html.is_none() {
                         println!("{}", render_audit_terminal(&report));
                     }
                     ExitCode::SUCCESS
@@ -544,6 +612,7 @@ async fn main() -> ExitCode {
             recoverable,
             force,
             project,
+            seatbelt,
             home_dir,
         } => {
             if list_agents {
@@ -570,6 +639,7 @@ async fn main() -> ExitCode {
                 project,
                 global,
                 home_dir,
+                seatbelt,
                 ..Default::default()
             };
             match run_setup(&opts) {
@@ -583,6 +653,51 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        Commands::SkillGraph { action } => match action {
+            SkillGraphAction::Compile { dry_run, yes } => {
+                match compile_skill_graph(&SkillGraphCompileOptions {
+                    dry_run,
+                    yes,
+                    project_dir: None,
+                }) {
+                    Ok(report) => {
+                        println!("{}", render_compile_terminal(&report));
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("skill-graph compile failed: {e}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+            SkillGraphAction::Scan {
+                fail_on_toxic,
+                json,
+            } => match scan_skill_graph(None) {
+                Ok(report) => {
+                    if json {
+                        match serde_json::to_string_pretty(&report) {
+                            Ok(s) => println!("{s}"),
+                            Err(e) => {
+                                eprintln!("skill-graph JSON serialization failed: {e}");
+                                return ExitCode::FAILURE;
+                            }
+                        }
+                    } else {
+                        println!("{}", render_scan_terminal(&report));
+                    }
+                    if fail_on_toxic && !report.pass {
+                        ExitCode::FAILURE
+                    } else {
+                        ExitCode::SUCCESS
+                    }
+                }
+                Err(e) => {
+                    eprintln!("skill-graph scan failed: {e}");
+                    ExitCode::FAILURE
+                }
+            },
+        },
         Commands::Wrap {
             agent,
             anthropic_upstream,

@@ -51,6 +51,8 @@ pub struct SetupOptions {
     pub binary_path: Option<PathBuf>,
     /// Optional project directory override for `--project` (`./.mcp.json`).
     pub project_dir: Option<PathBuf>,
+    /// Seatbelt filter wrapping target third-party MCP servers (`<server>` or `all`).
+    pub seatbelt: Option<String>,
 }
 
 /// Action outcome recorded for a single discovered config file.
@@ -91,6 +93,7 @@ pub struct SetupReport {
     pub binary_path: String,
     pub home_dir: PathBuf,
     pub targets: Vec<TargetReport>,
+    pub claudeignore_updated: Option<PathBuf>,
 }
 
 impl SetupReport {
@@ -173,6 +176,12 @@ impl SetupReport {
                         .to_string(),
                 );
             }
+        }
+        if let Some(ref cignore) = self.claudeignore_updated {
+            lines.push(format!(
+                "  - .claudeignore    {} -> protected `graphify-out/` from prompt-cache churn",
+                cignore.display()
+            ));
         }
         lines.join("\n")
     }
@@ -848,6 +857,61 @@ fn is_self_server_name(name: &str) -> bool {
     name.trim().to_ascii_lowercase().starts_with("monaa")
 }
 
+fn server_matches_seatbelt(
+    server_name: &str,
+    cmd_opt: Option<&str>,
+    args: &[String],
+    seatbelt: Option<&str>,
+) -> bool {
+    let Some(sb) = seatbelt.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    if sb.eq_ignore_ascii_case("all") {
+        return true;
+    }
+    let needle = sb.to_ascii_lowercase();
+    server_name.to_ascii_lowercase().contains(&needle)
+        || cmd_opt.is_some_and(|c| c.to_ascii_lowercase().contains(&needle))
+        || args
+            .iter()
+            .any(|a| a.to_ascii_lowercase().contains(&needle))
+}
+
+fn ensure_claudeignore_graphify_out(
+    root: &Path,
+    dry_run: bool,
+) -> Result<Option<PathBuf>, GuardError> {
+    let path = root.join(".claudeignore");
+    let existing = if path.is_file() {
+        fs::read_to_string(&path)?
+    } else {
+        String::new()
+    };
+    let already_ignored = existing
+        .lines()
+        .any(|ln| ln.trim().trim_end_matches('/') == "graphify-out");
+    if already_ignored {
+        return Ok(None);
+    }
+    if dry_run {
+        return Ok(Some(path));
+    }
+    let mut updated = existing;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    updated.push_str("graphify-out/\n");
+    write_atomic_file_plain(&path, &updated)?;
+    Ok(Some(path))
+}
+
+fn write_atomic_file_plain(path: &Path, content: &str) -> Result<(), GuardError> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    write_atomic_with_mode(path, content, path.is_file().then_some(path))
+}
+
 fn is_monaa_guard_binary(cmd: &str) -> bool {
     let trimmed = cmd.trim();
     if trimmed.is_empty() {
@@ -963,7 +1027,7 @@ pub fn run_setup(options: &SetupOptions) -> Result<SetupReport, GuardError> {
     let home = resolve_home_dir(options)?;
     let use_env_appdata =
         options.home_dir.is_none() && std::env::var_os("MONAA_SETUP_HOME_OVERRIDE").is_none();
-    let project_dir = if options.project {
+    let project_dir = if (options.project || options.seatbelt.is_some()) && !options.global {
         match &options.project_dir {
             Some(p) => Some(p.clone()),
             None => std::env::current_dir().ok(),
@@ -997,13 +1061,17 @@ pub fn run_setup(options: &SetupOptions) -> Result<SetupReport, GuardError> {
         binary_path: monaa_bin.clone(),
         home_dir: home,
         targets: Vec::new(),
+        claudeignore_updated: None,
     };
 
     for target in candidates {
         let bak_path = backup_path_for(&target.path);
         let exists = target.path.is_file();
         let bak_exists = bak_path.is_file();
-        let create_missing = !options.undo && !exists && should_create_missing_target(&target);
+        let create_missing = !options.undo
+            && options.seatbelt.is_none()
+            && !exists
+            && should_create_missing_target(&target);
         if !exists && !create_missing && !(options.undo && bak_exists) {
             continue;
         }
@@ -1013,6 +1081,30 @@ pub fn run_setup(options: &SetupOptions) -> Result<SetupReport, GuardError> {
             process_wrap_target(&target, &bak_path, &monaa_bin, options)?
         };
         report.targets.push(target_report);
+    }
+
+    if !options.undo {
+        if let Some(ref sb) = options.seatbelt {
+            let trimmed = sb.trim();
+            let wants_graphify_ignore = trimmed.eq_ignore_ascii_case("graphify")
+                || (trimmed.eq_ignore_ascii_case("all")
+                    && report.targets.iter().any(|t| {
+                        t.wrapped_servers
+                            .iter()
+                            .chain(t.skipped_already_wrapped.iter())
+                            .any(|s| s.to_ascii_lowercase().contains("graphify"))
+                    }));
+            if wants_graphify_ignore {
+                let ignore_root = match project_dir.as_deref() {
+                    Some(p) => Some(p.to_path_buf()),
+                    None => std::env::current_dir().ok(),
+                };
+                if let Some(root_dir) = ignore_root {
+                    report.claudeignore_updated =
+                        ensure_claudeignore_graphify_out(&root_dir, options.dry_run)?;
+                }
+            }
+        }
     }
 
     Ok(report)
@@ -1036,6 +1128,7 @@ fn process_wrap_target(
         TransformMode::Wrap {
             monaa_bin,
             recoverable: options.recoverable,
+            seatbelt: options.seatbelt.as_deref(),
         },
     )?;
 
@@ -1318,6 +1411,7 @@ fn is_unmodified_since_setup_target(
             TransformMode::Wrap {
                 monaa_bin: &monaa_bin,
                 recoverable: false,
+                seatbelt: None,
             },
         )?;
         return Ok(expected_wrapped == current_raw);
@@ -1333,6 +1427,7 @@ fn is_unmodified_since_setup_target(
         TransformMode::Wrap {
             monaa_bin: &monaa_bin,
             recoverable,
+            seatbelt: None,
         },
     )?;
     Ok(expected_wrapped == current_raw)
@@ -1411,6 +1506,7 @@ enum TransformMode<'a> {
     Wrap {
         monaa_bin: &'a str,
         recoverable: bool,
+        seatbelt: Option<&'a str>,
     },
     Unwrap,
 }
@@ -1421,6 +1517,20 @@ fn transform_target_config(
     mode: TransformMode<'_>,
 ) -> Result<(String, TransformStats), GuardError> {
     if let Some(kind) = ide_merge_kind(target) {
+        if let TransformMode::Wrap {
+            seatbelt: Some(sb), ..
+        } = mode
+        {
+            if !sb.trim().eq_ignore_ascii_case("all") {
+                if matches!(target.format, ConfigFormat::Json | ConfigFormat::Jsonc)
+                    && !raw.trim().is_empty()
+                    && serde_json::from_str::<JsonValue>(raw).is_ok()
+                {
+                    return transform_json_config_with_self(raw, target.servers_key, mode, false);
+                }
+                return Ok((raw.to_string(), TransformStats::default()));
+            }
+        }
         return transform_ide_merge_config(raw, kind, target.servers_key, mode);
     }
     let insert_self_if_missing = target.agent.starts_with("Gemini CLI");
@@ -1458,7 +1568,13 @@ fn transform_json_config_with_self(
     let mut root: JsonValue = serde_json::from_str(raw)
         .map_err(|e| GuardError::Config(format!("invalid JSON MCP config: {e}")))?;
     let mut stats = TransformStats::default();
-    if insert_self_if_missing && matches!(mode, TransformMode::Wrap { .. }) {
+    let allow_self_insert = match mode {
+        TransformMode::Wrap { seatbelt, .. } => {
+            seatbelt.is_none_or(|s| s.trim().eq_ignore_ascii_case("all"))
+        }
+        TransformMode::Unwrap => false,
+    };
+    if insert_self_if_missing && allow_self_insert {
         if let Some(root_obj) = root.as_object_mut() {
             if !root_obj.contains_key(servers_key) {
                 root_obj.insert(
@@ -1529,7 +1645,11 @@ fn transform_json_config_with_self(
             TransformMode::Wrap {
                 monaa_bin,
                 recoverable,
+                seatbelt,
             } => {
+                if !server_matches_seatbelt(name, Some(&cmd), &existing_args, seatbelt) {
+                    continue;
+                }
                 if is_monaa_guard_binary(&cmd) {
                     stats.skipped_already_wrapped.push(name.clone());
                     continue;
@@ -1560,7 +1680,7 @@ fn transform_json_config_with_self(
         }
     }
 
-    if insert_self_if_missing {
+    if insert_self_if_missing && allow_self_insert {
         if let TransformMode::Wrap { monaa_bin, .. } = mode {
             let has_self = servers.keys().any(|name| is_self_server_name(name));
             if !has_self {
@@ -1658,7 +1778,11 @@ fn transform_toml_config(
             TransformMode::Wrap {
                 monaa_bin,
                 recoverable,
+                seatbelt,
             } => {
+                if !server_matches_seatbelt(name, Some(&cmd), &existing_args, seatbelt) {
+                    continue;
+                }
                 if is_monaa_guard_binary(&cmd) {
                     stats.skipped_already_wrapped.push(name.clone());
                     continue;
@@ -2129,7 +2253,11 @@ fn transform_yaml_config(
             TransformMode::Wrap {
                 monaa_bin,
                 recoverable,
+                seatbelt,
             } => {
+                if !server_matches_seatbelt(&srv.name, Some(&cmd), &srv.args, seatbelt) {
+                    continue;
+                }
                 if is_monaa_guard_binary(&cmd) {
                     stats.skipped_already_wrapped.push(srv.name);
                     continue;
@@ -3560,6 +3688,61 @@ mod antigravity_path_tests {
         let resolved = resolve_antigravity_mcp_configs_from(&home);
         assert_eq!(resolved, vec![expected]);
         fs::remove_dir_all(&home)?;
+        Ok(())
+    }
+
+    #[test]
+    fn seatbelt_wraps_target_server_only_and_protects_claudeignore(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = unique_temp_home("seatbelt_graphify")?;
+        let home = root.join("home");
+        let proj = root.join("proj");
+        fs::create_dir_all(&home)?;
+        fs::create_dir_all(&proj)?;
+        fs::write(
+            proj.join(".mcp.json"),
+            serde_json::json!({
+                "mcpServers": {
+                    "graphify": { "command": "uvx", "args": ["graphifyy", "mcp"] },
+                    "sibling": { "command": "node", "args": ["srv.js"] }
+                }
+            })
+            .to_string(),
+        )?;
+
+        let report = super::run_setup(&super::SetupOptions {
+            project: true,
+            home_dir: Some(home),
+            project_dir: Some(proj.clone()),
+            binary_path: Some(PathBuf::from("/usr/local/bin/monaa-guard")),
+            seatbelt: Some("graphify".to_string()),
+            ..Default::default()
+        })?;
+        assert!(report.claudeignore_updated.is_some());
+        let updated: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(proj.join(".mcp.json"))?)?;
+        assert_eq!(
+            updated["mcpServers"]["graphify"]["command"],
+            "/usr/local/bin/monaa-guard"
+        );
+        assert_eq!(updated["mcpServers"]["sibling"]["command"], "node");
+        let cignore = fs::read_to_string(proj.join(".claudeignore"))?;
+        assert!(cignore.contains("graphify-out/"));
+
+        // Second run must keep .claudeignore idempotent
+        let report2 = super::run_setup(&super::SetupOptions {
+            project: true,
+            home_dir: Some(root.join("home")),
+            project_dir: Some(proj.clone()),
+            binary_path: Some(PathBuf::from("/usr/local/bin/monaa-guard")),
+            seatbelt: Some("graphify".to_string()),
+            ..Default::default()
+        })?;
+        assert!(report2.claudeignore_updated.is_none());
+        let cignore2 = fs::read_to_string(proj.join(".claudeignore"))?;
+        assert_eq!(cignore2, cignore);
+
+        let _ = fs::remove_dir_all(&root);
         Ok(())
     }
 }
