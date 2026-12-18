@@ -64,6 +64,14 @@ All local measurements below were executed in release mode against the pinned ma
 
 ## What's New in `v0.3.2`
 
+### 3-Step Cold-Start Quickstart (`<300ms`, 0 Config Guesswork)
+
+```sh
+npx -y monaa-guard doctor                               # 1. Verify ~10 µs Wire-Shield & 0 outbound LLM keys (0 writes)
+npx -y monaa-guard setup --project --seatbelt graphify  # 2. Auto-wire 36 agents + Graphify .claudeignore seatbelt
+npx -y monaa-guard audit --share                        # 3. Audit 30d waste & export Score + QR card (fresh hosts hit 95+/100 after Step 2)
+```
+
 - **3-Second Offline Audit, Interactive HTML Topology & AST-Protected `--fix`:**
   ```sh
   npx -y monaa-guard audit --since 30d      # <300ms offline token-waste & .env exposure scan across local logs
@@ -93,7 +101,7 @@ irm https://raw.githubusercontent.com/monaa-research/monaa-guard/main/install.ps
 
 **Zero-Postinstall `npx`:**
 ```sh
-npx -y monaa-guard doctor
+npx -y monaa-guard doctor && npx -y monaa-guard setup --project --seatbelt graphify && npx -y monaa-guard audit --share
 ```
 
 **Claude Code Plugin (`/plugin`):**
