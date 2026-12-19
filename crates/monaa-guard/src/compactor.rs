@@ -1316,9 +1316,9 @@ fn fold_git_diff_skeleton(raw: &str) -> (String, u64) {
                         file_used = file_used.saturating_add(marker.len() + 1);
                         collapsed = collapsed.saturating_add(u64::try_from(count).unwrap_or(0));
                     } else {
-                        for li in span_start..=span_end {
-                            out.push(diff.lines[li].to_string());
-                            file_used = file_used.saturating_add(diff.lines[li].len() + 1);
+                        for line in diff.lines.iter().skip(span_start).take(count) {
+                            out.push((*line).to_string());
+                            file_used = file_used.saturating_add(line.len() + 1);
                         }
                     }
                 }
@@ -1513,8 +1513,12 @@ fn fold_git_diff_skeleton(raw: &str) -> (String, u64) {
                                     DiffBodyEntry::SyntheticMarker {
                                         start_idx, end_idx, ..
                                     } => {
-                                        for raw_li in *start_idx..=*end_idx {
-                                            let t = diff.lines[raw_li].to_string();
+                                        let span_len =
+                                            end_idx.saturating_sub(*start_idx).saturating_add(1);
+                                        for line in
+                                            diff.lines.iter().skip(*start_idx).take(span_len)
+                                        {
+                                            let t = (*line).to_string();
                                             remaining_body_budget =
                                                 remaining_body_budget.saturating_sub(t.len() + 1);
                                             out.push(t);

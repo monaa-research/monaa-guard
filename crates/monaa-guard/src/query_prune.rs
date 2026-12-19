@@ -1244,9 +1244,9 @@ fn prune_unified_diff_with_query(
                 "[folded {omitted_len}L (L{omit_start_1}..L{omit_end_1}) — monaa_recover_lines(\"{handle}\", {omit_start_1}, {omitted_len})]"
             );
             if omitted_bytes <= marker.len() {
-                for li in omit_start_0..i {
-                    if !diff.lines[li].starts_with("index ") {
-                        out_lines.push(diff.lines[li].to_string());
+                for line in diff.lines.iter().skip(omit_start_0).take(omitted_len) {
+                    if !line.starts_with("index ") {
+                        out_lines.push((*line).to_string());
                         kept_cnt += 1;
                     }
                 }
@@ -1368,8 +1368,8 @@ fn retain_diff_hunk_windows(
             let hi = (pos + radius).min(hunk.body_indices.len() - 1);
             // Prioritize + / - lines first, then context lines
             for &pass_changed in &[true, false] {
-                for p in lo..=hi {
-                    let li = hunk.body_indices[p];
+                let span_len = hi.saturating_sub(lo).saturating_add(1);
+                for &li in hunk.body_indices.iter().skip(lo).take(span_len) {
                     if ctx.kept_flags[li] {
                         continue;
                     }
