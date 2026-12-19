@@ -71,7 +71,7 @@ for url in endpoints:
                 assert resp.status == 200, f"[GATE22-FAIL] {url} ({ua}) HTTP {resp.status}"
                 d = json.loads(raw)
                 ver = d.get("result", {}).get("serverInfo", {}).get("version")
-                assert ver == "0.3.2", f"[GATE22-FAIL] {url} version={ver} != 0.3.2"
+                assert ver == "0.3.3", f"[GATE22-FAIL] {url} version={ver} != 0.3.3"
         except Exception as exc:
             raise SystemExit(f"[GATE22-FAIL] Live MCP handshake failed on {url} with UA={ua!r}: {exc}")
 
