@@ -15,6 +15,15 @@ pub const DEFAULT_RECOVERY_LIMIT: usize = 60;
 /// Maximum lines `monaa_recover_lines` will return in a single invocation.
 pub const MAX_RECOVERY_LIMIT: usize = 120;
 
+/// Default context lines included before/after each `pattern` match.
+pub const DEFAULT_PATTERN_CONTEXT: usize = 3;
+
+/// Maximum context lines allowed around a `pattern` match.
+pub const MAX_PATTERN_CONTEXT: usize = 5;
+
+/// Default maximum formatted lines returned by `pattern` recovery.
+pub const DEFAULT_PATTERN_MAX_LINES: usize = 40;
+
 /// Deterministic replacement marker inserted during pre-spool secret scrubbing.
 pub const REDACTED_MARKER: &str = "[REDACTED_BY_MONAA_GUARD]";
 
@@ -35,6 +44,10 @@ pub struct RecoveryResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_start_line: Option<usize>,
     pub scrubbed_secrets_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_lines: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
     pub content: String,
 }
 
@@ -160,7 +173,128 @@ impl EphemeralRecoveryVault {
             has_more,
             next_start_line,
             scrubbed_secrets_count: slot.scrubbed_secrets_count,
+            matched_lines: None,
+            truncated: None,
             content: page.join("\n"),
+        })
+    }
+
+    /// Searches scrubbed lines using case-insensitive `|`-OR `pattern` terms, merging `±context_lines` windows up to `max_lines`.
+    pub fn recover_pattern(
+        &self,
+        recovery_id: &str,
+        pattern: &str,
+        context_lines: usize,
+        max_lines: usize,
+    ) -> Result<RecoveryResponse, String> {
+        let terms: Vec<String> = pattern
+            .split('|')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect();
+        if terms.is_empty() {
+            return self.recover_lines(
+                recovery_id,
+                1,
+                if max_lines == 0 {
+                    DEFAULT_PATTERN_MAX_LINES
+                } else {
+                    max_lines
+                },
+                None,
+            );
+        }
+
+        let Some(slot) = self.entries.iter().find(|s| s.recovery_id == recovery_id) else {
+            return Err(format!(
+                "unknown or FIFO-evicted recovery_id `{recovery_id}`"
+            ));
+        };
+
+        let ctx = context_lines.min(MAX_PATTERN_CONTEXT);
+        let cap = if max_lines == 0 {
+            DEFAULT_PATTERN_MAX_LINES
+        } else {
+            max_lines.min(MAX_RECOVERY_LIMIT)
+        };
+
+        let lines: Vec<&str> = slot.scrubbed_payload.lines().collect();
+        let total_lines = lines.len();
+        if lines.is_empty() {
+            return Ok(RecoveryResponse {
+                recovery_id: slot.recovery_id.clone(),
+                total_lines: 0,
+                returned_lines: 0,
+                has_more: false,
+                next_start_line: None,
+                scrubbed_secrets_count: slot.scrubbed_secrets_count,
+                matched_lines: Some(0),
+                truncated: Some(false),
+                content: "[pattern matches=0 returned=0 truncated=false]".to_string(),
+            });
+        }
+
+        let mut match_indices = Vec::new();
+        for (idx, &line) in lines.iter().enumerate() {
+            let lower = line.to_ascii_lowercase();
+            if terms.iter().any(|t| lower.contains(t.as_str())) {
+                match_indices.push(idx);
+            }
+        }
+        let matched_count = match_indices.len();
+
+        let mut merged: Vec<(usize, usize)> = Vec::new();
+        for m in match_indices {
+            let lo = m.saturating_sub(ctx);
+            let hi = (m + ctx).min(total_lines - 1);
+            if let Some(last) = merged.last_mut() {
+                if lo <= last.1.saturating_add(1) {
+                    if hi > last.1 {
+                        last.1 = hi;
+                    }
+                    continue;
+                }
+            }
+            merged.push((lo, hi));
+        }
+
+        let total_window_lines: usize = merged.iter().map(|(lo, hi)| hi - lo + 1).sum();
+        let mut out_lines = Vec::with_capacity(total_window_lines.min(cap));
+        let mut next_unemitted: Option<usize> = None;
+
+        'windows: for (lo, hi) in merged {
+            for (offset, &raw_line) in lines[lo..=hi].iter().enumerate() {
+                let li = lo + offset;
+                if out_lines.len() >= cap {
+                    next_unemitted = Some(li + 1);
+                    break 'windows;
+                }
+                out_lines.push(format!("L{}: {raw_line}", li + 1));
+            }
+        }
+
+        let returned_lines = out_lines.len();
+        let was_truncated = total_window_lines > returned_lines;
+        let header = format!(
+            "[pattern matches={matched_count} returned={returned_lines} truncated={was_truncated}]"
+        );
+        let content = if out_lines.is_empty() {
+            header
+        } else {
+            format!("{header}\n{}", out_lines.join("\n"))
+        };
+
+        Ok(RecoveryResponse {
+            recovery_id: slot.recovery_id.clone(),
+            total_lines,
+            returned_lines,
+            has_more: was_truncated,
+            next_start_line: if was_truncated { next_unemitted } else { None },
+            scrubbed_secrets_count: slot.scrubbed_secrets_count,
+            matched_lines: Some(matched_count),
+            truncated: Some(was_truncated),
+            content,
         })
     }
 }
@@ -556,6 +690,8 @@ mod tests {
                 has_more: false,
                 next_start_line: None,
                 scrubbed_secrets_count: 0,
+                matched_lines: None,
+                truncated: None,
                 content: String::new(),
             });
         for forbidden in [
@@ -640,6 +776,8 @@ mod tests {
                 has_more: false,
                 next_start_line: None,
                 scrubbed_secrets_count: 0,
+                matched_lines: None,
+                truncated: None,
                 content: String::new(),
             });
         assert_eq!(page1.total_lines, 150);
@@ -647,20 +785,57 @@ mod tests {
         assert!(page1.has_more);
         assert_eq!(page1.next_start_line, Some(121));
 
-        let page2 = vault
-            .recover_lines(&rec_r.recovery_id, 121, 60, Some("err_match"))
-            .unwrap_or(RecoveryResponse {
-                recovery_id: String::new(),
-                total_lines: 0,
-                returned_lines: 0,
-                has_more: false,
-                next_start_line: None,
-                scrubbed_secrets_count: 0,
-                content: String::new(),
-            });
-        assert_eq!(page2.returned_lines, 30);
-        assert!(!page2.has_more);
-        assert_eq!(page2.next_start_line, None);
+        let rec_p2 = vault.recover_lines(&rec_r.recovery_id, 121, 60, Some("err_match"));
+        assert!(rec_p2.is_ok());
+        if let Ok(page2) = rec_p2 {
+            assert_eq!(page2.returned_lines, 30);
+            assert!(!page2.has_more);
+            assert_eq!(page2.next_start_line, None);
+        }
+    }
+
+    #[test]
+    fn pattern_recovery_or_matches_dedups_windows_and_reports_total_matches() {
+        let mut lines = Vec::new();
+        for i in 1..=220 {
+            match i {
+                40 => lines.push("const retry_limit_alpha = 12;".to_string()),
+                110 => lines.push("const strict_cipher_beta = \"AES256\";".to_string()),
+                112 => lines.push("const overlapping_gamma = true;".to_string()),
+                _ => lines.push(format!("// filler line {i}")),
+            }
+        }
+        let raw = lines.join("\n");
+        let mut vault = EphemeralRecoveryVault::new();
+        let receipt = vault.spool(&raw).ok();
+        assert!(receipt.is_some());
+        let rid = receipt.map(|r| r.recovery_id).unwrap_or_default();
+
+        let res =
+            vault.recover_pattern(&rid, "RETRY_LIMIT_ALPHA | overlapping_gamma | beta", 3, 40);
+        assert!(res.is_ok());
+        if let Ok(r) = res {
+            assert_eq!(r.matched_lines, Some(3));
+            assert_eq!(r.truncated, Some(false));
+            // L40 +-3 = 7 lines (37..43); L110 +-3 (107..113) + L112 +-3 (109..115) merge cleanly into 107..115 = 9 lines -> 16 total lines!
+            assert_eq!(r.returned_lines, 16);
+            assert!(r.content.contains("matches=3"));
+            assert!(r.content.contains("L40: const retry_limit_alpha = 12;"));
+            assert!(r
+                .content
+                .contains("L110: const strict_cipher_beta = \"AES256\";"));
+            assert!(r.content.contains("L112: const overlapping_gamma = true;"));
+            assert_eq!(r.content.matches("L111: ").count(), 1);
+        }
+
+        let capped = vault.recover_pattern(&rid, "filler line", 0, 5);
+        assert!(capped.is_ok());
+        if let Ok(r) = capped {
+            assert_eq!(r.matched_lines, Some(217));
+            assert_eq!(r.returned_lines, 5);
+            assert_eq!(r.truncated, Some(true));
+            assert!(r.content.contains("matches=217"));
+        }
     }
 
     #[test]

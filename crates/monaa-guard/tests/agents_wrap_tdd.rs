@@ -191,7 +191,7 @@ fn setup_merges_opencode_gemini_kilo_continue_qwen_amp_amazonq_lmstudio_and_othe
     assert_eq!(oc_json["mcp"]["monaa-guard"]["type"], "local");
     assert_eq!(
         oc_json["mcp"]["monaa-guard"]["command"],
-        json!(["/opt/monaa/bin/monaa-guard", "mcp"])
+        json!(["/opt/monaa/bin/monaa-guard", "mcp", "--compact-schema"])
     );
     assert!(backup_path_for(&oc_proj).is_file());
 

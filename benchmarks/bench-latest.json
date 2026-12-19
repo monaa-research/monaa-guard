@@ -6,12 +6,12 @@
   "corpus_sha256": "699033ea968a4876e0873b2d5a2b8de59e4bd0b72d3584c4c1e05af128c9306e",
   "effective_quota_x": 4.04,
   "iterations": 1000,
-  "p50_latency_us": 12,
-  "p95_latency_us": 23,
-  "p99_latency_us": 39,
+  "p50_latency_us": 8,
+  "p95_latency_us": 10,
+  "p99_latency_us": 19,
   "raw_bytes": 4257,
   "schema_version": "monaa-bench-v1",
   "target_arch": "aarch64",
-  "version": "0.2.0",
+  "version": "0.3.3",
   "warmup_iterations": 100
 }

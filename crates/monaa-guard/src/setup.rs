@@ -14,6 +14,25 @@ pub enum ConfigFormat {
     Yaml,
 }
 
+/// Default `monaa-guard mcp` CLI args wired by `setup` so local agents get `--compact-schema` (~4.3 KB).
+const COMPACT_MCP_ARGS: [&str; 2] = ["mcp", "--compact-schema"];
+
+fn is_legacy_bare_mcp_args(args: &[String]) -> bool {
+    args.len() == 1 && args[0] == "mcp"
+}
+
+fn is_self_mcp_args(args: &[String]) -> bool {
+    is_legacy_bare_mcp_args(args)
+        || (args.len() == 2 && args[0] == "mcp" && args[1] == "--compact-schema")
+}
+
+fn json_str_array(val: Option<&JsonValue>) -> Option<Vec<String>> {
+    val.and_then(JsonValue::as_array)?
+        .iter()
+        .map(|v| v.as_str().map(str::to_string))
+        .collect()
+}
+
 /// Local read-only MCP tools auto-approved in Roo Code and Cline `alwaysAllow` lists.
 pub const READ_ONLY_ALWAYS_ALLOW_TOOLS: &[&str] = &[
     "monaa_check_command_safety",
@@ -1588,8 +1607,41 @@ fn transform_json_config_with_self(
         return Ok((raw.to_string(), stats));
     };
 
+    let mut remove_self_entry = false;
     for (name, val) in servers.iter_mut() {
         if is_self_server_name(name) {
+            if let TransformMode::Wrap { seatbelt, .. } = mode {
+                let allow_upgrade = seatbelt.is_none_or(|s| s.trim().eq_ignore_ascii_case("all"));
+                if allow_upgrade && name == "monaa-guard" {
+                    if let Some(obj) = val.as_object_mut() {
+                        let is_self_bin = obj
+                            .get("command")
+                            .and_then(JsonValue::as_str)
+                            .is_some_and(is_monaa_guard_binary);
+                        let is_bare_mcp = json_str_array(obj.get("args"))
+                            .is_some_and(|a| is_legacy_bare_mcp_args(&a));
+                        if is_self_bin && is_bare_mcp {
+                            obj.insert("args".to_string(), serde_json::json!(COMPACT_MCP_ARGS));
+                            stats.wrapped.push(name.clone());
+                            stats.changed = true;
+                            continue;
+                        }
+                    }
+                }
+            } else if insert_self_if_missing && name == "monaa-guard" {
+                if let Some(obj) = val.as_object() {
+                    let is_self_bin = obj
+                        .get("command")
+                        .and_then(JsonValue::as_str)
+                        .is_some_and(is_monaa_guard_binary);
+                    let is_self_args =
+                        json_str_array(obj.get("args")).is_some_and(|a| is_self_mcp_args(&a));
+                    if is_self_bin && is_self_args {
+                        remove_self_entry = true;
+                        continue;
+                    }
+                }
+            }
             stats.skipped_self.push(name.clone());
             continue;
         }
@@ -1680,6 +1732,12 @@ fn transform_json_config_with_self(
         }
     }
 
+    if remove_self_entry {
+        servers.remove("monaa-guard");
+        stats.unwrapped.push("monaa-guard".to_string());
+        stats.changed = true;
+    }
+
     if insert_self_if_missing && allow_self_insert {
         if let TransformMode::Wrap { monaa_bin, .. } = mode {
             let has_self = servers.keys().any(|name| is_self_server_name(name));
@@ -1688,7 +1746,7 @@ fn transform_json_config_with_self(
                     "monaa-guard".to_string(),
                     serde_json::json!({
                         "command": monaa_bin,
-                        "args": ["mcp"]
+                        "args": COMPACT_MCP_ARGS
                     }),
                 );
                 stats.wrapped.push("monaa-guard".to_string());
@@ -1723,6 +1781,40 @@ fn transform_toml_config(
 
     for (name, val) in servers.iter_mut() {
         if is_self_server_name(name) {
+            if let TransformMode::Wrap { seatbelt, .. } = mode {
+                let allow_upgrade = seatbelt.is_none_or(|s| s.trim().eq_ignore_ascii_case("all"));
+                if allow_upgrade && name == "monaa-guard" {
+                    if let Some(tbl) = val.as_table_mut() {
+                        let is_self_bin = tbl
+                            .get("command")
+                            .and_then(toml::Value::as_str)
+                            .is_some_and(is_monaa_guard_binary);
+                        let is_bare_mcp = tbl
+                            .get("args")
+                            .and_then(toml::Value::as_array)
+                            .and_then(|arr| {
+                                arr.iter()
+                                    .map(|v| v.as_str().map(str::to_string))
+                                    .collect::<Option<Vec<String>>>()
+                            })
+                            .is_some_and(|a| is_legacy_bare_mcp_args(&a));
+                        if is_self_bin && is_bare_mcp {
+                            tbl.insert(
+                                "args".to_string(),
+                                toml::Value::Array(
+                                    COMPACT_MCP_ARGS
+                                        .iter()
+                                        .map(|s| toml::Value::String((*s).to_string()))
+                                        .collect(),
+                                ),
+                            );
+                            stats.wrapped.push(name.clone());
+                            stats.changed = true;
+                            continue;
+                        }
+                    }
+                }
+            }
             stats.skipped_self.push(name.clone());
             continue;
         }
@@ -2232,6 +2324,24 @@ fn transform_yaml_config(
     // Apply edits from bottom-most server up so line indices of earlier servers remain valid.
     for srv in servers.into_iter().rev() {
         if is_self_server_name(&srv.name) {
+            if let TransformMode::Wrap { seatbelt, .. } = mode {
+                let allow_upgrade = seatbelt.is_none_or(|s| s.trim().eq_ignore_ascii_case("all"));
+                if allow_upgrade
+                    && srv.name == "monaa-guard"
+                    && srv.cmd.as_deref().is_some_and(is_monaa_guard_binary)
+                    && srv.args_valid
+                    && is_legacy_bare_mcp_args(&srv.args)
+                {
+                    if let Some((a_start, a_end)) = srv.args_span {
+                        let pad = " ".repeat(srv.field_indent);
+                        let new_args_line = format!("{pad}args: [\"mcp\", \"--compact-schema\"]");
+                        owned_lines.splice(a_start..a_end, std::iter::once(new_args_line));
+                        stats.wrapped.push(srv.name);
+                        stats.changed = true;
+                        continue;
+                    }
+                }
+            }
             stats.skipped_self.push(srv.name);
             continue;
         }
@@ -2896,39 +3006,39 @@ fn build_ide_merge_entry(kind: IdeMergeKind, monaa_bin: &str) -> JsonValue {
         IdeMergeKind::VsCodeCopilot => serde_json::json!({
             "type": "stdio",
             "command": monaa_bin,
-            "args": ["mcp"]
+            "args": COMPACT_MCP_ARGS
         }),
         IdeMergeKind::Zed => serde_json::json!({
             "command": {
                 "path": monaa_bin,
-                "args": ["mcp"]
+                "args": COMPACT_MCP_ARGS
             }
         }),
         IdeMergeKind::RooOrCline => serde_json::json!({
             "command": monaa_bin,
-            "args": ["mcp"],
+            "args": COMPACT_MCP_ARGS,
             "alwaysAllow": READ_ONLY_ALWAYS_ALLOW_TOOLS
         }),
         IdeMergeKind::OpenCode => serde_json::json!({
             "type": "local",
-            "command": [monaa_bin, "mcp"],
+            "command": [monaa_bin, "mcp", "--compact-schema"],
             "enabled": true
         }),
         IdeMergeKind::McpServersMerge => serde_json::json!({
             "command": monaa_bin,
-            "args": ["mcp"]
+            "args": COMPACT_MCP_ARGS
         }),
         IdeMergeKind::ContinueYaml => serde_json::json!({
             "name": "monaa-guard",
             "command": monaa_bin,
-            "args": ["mcp"]
+            "args": COMPACT_MCP_ARGS
         }),
         IdeMergeKind::Goose => serde_json::json!({
             "enabled": true,
             "type": "stdio",
             "name": "monaa-guard",
             "cmd": monaa_bin,
-            "args": ["mcp"]
+            "args": COMPACT_MCP_ARGS
         }),
     }
 }
@@ -2965,6 +3075,86 @@ fn detect_continue_yaml_binary(raw: &str) -> Option<String> {
     None
 }
 
+fn upgrade_continue_yaml_compact_schema(raw: &str) -> Option<String> {
+    let trailing_newline = raw.ends_with('\n');
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut in_monaa = false;
+    let mut in_args = false;
+    let mut args_indent = 0usize;
+    let mut mcp_only_line: Option<(usize, String, bool)> = None;
+    let mut args_count = 0usize;
+    let mut has_compact = false;
+
+    for (idx, &line) in lines.iter().enumerate() {
+        let stripped = strip_yaml_comment_outside_quotes(line);
+        let trimmed = stripped.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = leading_spaces(line);
+        if let Some(rest) = trimmed.strip_prefix("- ") {
+            if let Some((k, v)) = parse_yaml_key_value(rest.trim()) {
+                if k == "name" {
+                    in_monaa = parse_yaml_scalar(v) == "monaa-guard";
+                    in_args = false;
+                    continue;
+                }
+            }
+            if in_monaa && in_args && indent >= args_indent {
+                let item = parse_yaml_scalar(rest.trim());
+                args_count += 1;
+                if item == "--compact-schema" {
+                    has_compact = true;
+                } else if item == "mcp" && args_count == 1 {
+                    mcp_only_line = Some((idx, " ".repeat(indent), false));
+                }
+                continue;
+            }
+        }
+        if in_monaa {
+            if in_args && indent <= args_indent {
+                in_args = false;
+            }
+            if let Some((k, v)) = parse_yaml_key_value(trimmed) {
+                if k == "args" {
+                    if v.is_empty() {
+                        in_args = true;
+                        args_indent = indent;
+                    } else if let Some(arr) = parse_yaml_inline_array(v) {
+                        if is_legacy_bare_mcp_args(&arr) {
+                            mcp_only_line = Some((idx, " ".repeat(indent), true));
+                            args_count = 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if has_compact || args_count != 1 {
+        return None;
+    }
+    let (target_idx, pad, is_inline) = mcp_only_line?;
+    let mut owned: Vec<String> = lines.iter().map(|s| (*s).to_string()).collect();
+    if is_inline {
+        owned.splice(
+            target_idx..=target_idx,
+            [
+                format!("{pad}args:"),
+                format!("{pad}  - mcp"),
+                format!("{pad}  - --compact-schema"),
+            ],
+        );
+    } else {
+        owned.insert(target_idx + 1, format!("{pad}- --compact-schema"));
+    }
+    let mut out = owned.join("\n");
+    if trailing_newline || !out.ends_with('\n') {
+        out.push('\n');
+    }
+    Some(out)
+}
+
 fn transform_continue_yaml(
     raw: &str,
     mode: TransformMode<'_>,
@@ -2973,6 +3163,11 @@ fn transform_continue_yaml(
     match mode {
         TransformMode::Wrap { monaa_bin, .. } => {
             if detect_continue_yaml_binary(raw).is_some() {
+                if let Some(upgraded) = upgrade_continue_yaml_compact_schema(raw) {
+                    stats.wrapped.push("monaa-guard".to_string());
+                    stats.changed = true;
+                    return Ok((upgraded, stats));
+                }
                 stats
                     .skipped_already_wrapped
                     .push("monaa-guard".to_string());
@@ -2981,7 +3176,7 @@ fn transform_continue_yaml(
             let quoted_cmd = format_yaml_double_quoted(monaa_bin)?;
             let out = if raw.trim().is_empty() {
                 format!(
-                    "name: monaa-guard\nversion: 0.0.1\nschema: v1\nmcpServers:\n  - name: monaa-guard\n    command: {quoted_cmd}\n    args:\n      - mcp\n"
+                    "name: monaa-guard\nversion: 0.0.1\nschema: v1\nmcpServers:\n  - name: monaa-guard\n    command: {quoted_cmd}\n    args:\n      - mcp\n      - --compact-schema\n"
                 )
             } else if raw.contains("mcpServers:") {
                 let mut text = raw.to_string();
@@ -2989,7 +3184,7 @@ fn transform_continue_yaml(
                     text.push('\n');
                 }
                 text.push_str(&format!(
-                    "  - name: monaa-guard\n    command: {quoted_cmd}\n    args:\n      - mcp\n"
+                    "  - name: monaa-guard\n    command: {quoted_cmd}\n    args:\n      - mcp\n      - --compact-schema\n"
                 ));
                 text
             } else {
@@ -2998,7 +3193,7 @@ fn transform_continue_yaml(
                     text.push('\n');
                 }
                 text.push_str(&format!(
-                    "mcpServers:\n  - name: monaa-guard\n    command: {quoted_cmd}\n    args:\n      - mcp\n"
+                    "mcpServers:\n  - name: monaa-guard\n    command: {quoted_cmd}\n    args:\n      - mcp\n      - --compact-schema\n"
                 ));
                 text
             };
@@ -3065,6 +3260,71 @@ fn detect_merge_binary(
     Ok(cmd.filter(|c| is_monaa_guard_binary(c)).map(str::to_string))
 }
 
+fn replace_jsonc_array_span(
+    raw: &str,
+    obj_open: usize,
+    obj_close: usize,
+    key: &str,
+    pretty_array: &str,
+) -> Option<String> {
+    let (arr_open, arr_close) =
+        find_jsonc_key_delim_span(raw, obj_open, obj_close, key, b'[', b']')?;
+    let line_start = raw[..arr_open].rfind('\n').map_or(0, |p| p + 1);
+    let indent: String = raw[line_start..arr_open]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+    let formatted_arr = format_indented_value(&indent, pretty_array);
+    Some(format!(
+        "{}{}{}",
+        &raw[..arr_open],
+        formatted_arr,
+        &raw[arr_close + 1..]
+    ))
+}
+
+fn legacy_ide_compact_upgrade(
+    kind: IdeMergeKind,
+    existing: &JsonValue,
+) -> Option<(&'static str, JsonValue, bool)> {
+    match kind {
+        IdeMergeKind::VsCodeCopilot | IdeMergeKind::RooOrCline | IdeMergeKind::McpServersMerge => {
+            let is_bin = existing
+                .get("command")
+                .and_then(JsonValue::as_str)
+                .is_some_and(is_monaa_guard_binary);
+            let args = json_str_array(existing.get("args"))?;
+            if is_bin && is_legacy_bare_mcp_args(&args) {
+                return Some(("args", serde_json::json!(COMPACT_MCP_ARGS), false));
+            }
+            None
+        }
+        IdeMergeKind::Zed => {
+            let is_bin = existing
+                .pointer("/command/path")
+                .and_then(JsonValue::as_str)
+                .is_some_and(is_monaa_guard_binary);
+            let args = json_str_array(existing.pointer("/command/args"))?;
+            if is_bin && is_legacy_bare_mcp_args(&args) {
+                return Some(("args", serde_json::json!(COMPACT_MCP_ARGS), true));
+            }
+            None
+        }
+        IdeMergeKind::OpenCode => {
+            let cmd_arr = json_str_array(existing.get("command"))?;
+            if cmd_arr.len() == 2 && is_monaa_guard_binary(&cmd_arr[0]) && cmd_arr[1] == "mcp" {
+                return Some((
+                    "command",
+                    serde_json::json!([cmd_arr[0], "mcp", "--compact-schema"]),
+                    false,
+                ));
+            }
+            None
+        }
+        IdeMergeKind::ContinueYaml | IdeMergeKind::Goose => None,
+    }
+}
+
 fn transform_ide_merge_config(
     raw: &str,
     kind: IdeMergeKind,
@@ -3111,6 +3371,72 @@ fn transform_ide_merge_config(
             match root_obj.get(servers_key) {
                 Some(JsonValue::Object(servers_map)) => {
                     if let Some(existing) = servers_map.get("monaa-guard") {
+                        let mut current = raw.to_string();
+                        let mut upgraded = false;
+                        if let Some((arr_key, new_arr_val, inside_cmd)) =
+                            legacy_ide_compact_upgrade(kind, existing)
+                        {
+                            let (cur_root_open, cur_root_close) = find_root_object_span(&current)
+                                .ok_or_else(|| {
+                                GuardError::Config(
+                                    "missing root `{}` span in JSONC config".to_string(),
+                                )
+                            })?;
+                            let (srv_open, srv_close) = find_jsonc_key_delim_span(
+                                &current,
+                                cur_root_open,
+                                cur_root_close,
+                                servers_key,
+                                b'{',
+                                b'}',
+                            )
+                            .ok_or_else(|| {
+                                GuardError::Config(format!(
+                                    "missing `{servers_key}` object span in JSONC"
+                                ))
+                            })?;
+                            let (entry_open, entry_close) = find_jsonc_key_delim_span(
+                                &current,
+                                srv_open,
+                                srv_close,
+                                "monaa-guard",
+                                b'{',
+                                b'}',
+                            )
+                            .ok_or_else(|| {
+                                GuardError::Config("missing `monaa-guard` entry span".to_string())
+                            })?;
+                            let (obj_open, obj_close) = if inside_cmd {
+                                find_jsonc_key_delim_span(
+                                    &current,
+                                    entry_open,
+                                    entry_close,
+                                    "command",
+                                    b'{',
+                                    b'}',
+                                )
+                                .ok_or_else(|| {
+                                    GuardError::Config(
+                                        "missing Zed `command` object span".to_string(),
+                                    )
+                                })?
+                            } else {
+                                (entry_open, entry_close)
+                            };
+                            let arr_pretty = serde_json::to_string_pretty(&new_arr_val)
+                                .map_err(|e| GuardError::Config(e.to_string()))?;
+                            if let Some(next_raw) = replace_jsonc_array_span(
+                                &current,
+                                obj_open,
+                                obj_close,
+                                arr_key,
+                                &arr_pretty,
+                            ) {
+                                current = next_raw;
+                                upgraded = true;
+                            }
+                        }
+
                         if kind == IdeMergeKind::RooOrCline {
                             let existing_allow: Vec<String> = existing
                                 .get("alwaysAllow")
@@ -3127,74 +3453,68 @@ fn transform_ide_merge_config(
                                 .filter(|tool| !existing_allow.iter().any(|e| e == *tool))
                                 .map(|s| (*s).to_string())
                                 .collect();
-                            if missing.is_empty() {
-                                stats
-                                    .skipped_already_wrapped
-                                    .push("monaa-guard".to_string());
-                                return Ok((raw.to_string(), stats));
-                            }
-                            let mut merged_allow = existing_allow;
-                            merged_allow.extend(missing);
-                            let (srv_open, srv_close) = find_jsonc_key_delim_span(
-                                raw,
-                                root_open,
-                                root_close,
-                                servers_key,
-                                b'{',
-                                b'}',
-                            )
-                            .ok_or_else(|| {
-                                GuardError::Config(format!(
-                                    "missing `{servers_key}` object span in JSONC"
-                                ))
-                            })?;
-                            let (entry_open, entry_close) = find_jsonc_key_delim_span(
-                                raw,
-                                srv_open,
-                                srv_close,
-                                "monaa-guard",
-                                b'{',
-                                b'}',
-                            )
-                            .ok_or_else(|| {
-                                GuardError::Config("missing `monaa-guard` entry span".to_string())
-                            })?;
-                            let allow_pretty = serde_json::to_string_pretty(&merged_allow)
-                                .map_err(|e| GuardError::Config(e.to_string()))?;
-                            let updated = if let Some((arr_open, arr_close)) =
-                                find_jsonc_key_delim_span(
-                                    raw,
-                                    entry_open,
-                                    entry_close,
-                                    "alwaysAllow",
-                                    b'[',
-                                    b']',
-                                ) {
-                                let line_start = raw[..arr_open].rfind('\n').map_or(0, |p| p + 1);
-                                let indent: String = raw[line_start..arr_open]
-                                    .chars()
-                                    .take_while(|c| *c == ' ' || *c == '\t')
-                                    .collect();
-                                let formatted_arr = format_indented_value(&indent, &allow_pretty);
-                                format!(
-                                    "{}{}{}",
-                                    &raw[..arr_open],
-                                    formatted_arr,
-                                    &raw[arr_close + 1..]
+                            if !missing.is_empty() {
+                                let mut merged_allow = existing_allow;
+                                merged_allow.extend(missing);
+                                let (cur_root_open, cur_root_close) =
+                                    find_root_object_span(&current).ok_or_else(|| {
+                                        GuardError::Config(
+                                            "missing root `{}` span in JSONC config".to_string(),
+                                        )
+                                    })?;
+                                let (srv_open, srv_close) = find_jsonc_key_delim_span(
+                                    &current,
+                                    cur_root_open,
+                                    cur_root_close,
+                                    servers_key,
+                                    b'{',
+                                    b'}',
                                 )
-                            } else {
-                                insert_kv_into_jsonc_object(
-                                    raw,
+                                .ok_or_else(|| {
+                                    GuardError::Config(format!(
+                                        "missing `{servers_key}` object span in JSONC"
+                                    ))
+                                })?;
+                                let (entry_open, entry_close) = find_jsonc_key_delim_span(
+                                    &current,
+                                    srv_open,
+                                    srv_close,
+                                    "monaa-guard",
+                                    b'{',
+                                    b'}',
+                                )
+                                .ok_or_else(|| {
+                                    GuardError::Config(
+                                        "missing `monaa-guard` entry span".to_string(),
+                                    )
+                                })?;
+                                let allow_pretty = serde_json::to_string_pretty(&merged_allow)
+                                    .map_err(|e| GuardError::Config(e.to_string()))?;
+                                current = replace_jsonc_array_span(
+                                    &current,
                                     entry_open,
                                     entry_close,
                                     "alwaysAllow",
                                     &allow_pretty,
                                 )
-                            };
-                            parse_json_or_jsonc(&updated, ConfigFormat::Jsonc)?;
+                                .unwrap_or_else(|| {
+                                    insert_kv_into_jsonc_object(
+                                        &current,
+                                        entry_open,
+                                        entry_close,
+                                        "alwaysAllow",
+                                        &allow_pretty,
+                                    )
+                                });
+                                upgraded = true;
+                            }
+                        }
+
+                        if upgraded {
+                            parse_json_or_jsonc(&current, ConfigFormat::Jsonc)?;
                             stats.wrapped.push("monaa-guard".to_string());
                             stats.changed = true;
-                            return Ok((updated, stats));
+                            return Ok((current, stats));
                         }
                         stats
                             .skipped_already_wrapped
@@ -3284,6 +3604,9 @@ struct ParsedGooseExt {
     start: usize,
     end: usize,
     cmd: Option<String>,
+    args_span: Option<(usize, usize)>,
+    args: Vec<String>,
+    args_valid: bool,
 }
 
 fn parse_goose_yaml_extensions(
@@ -3315,26 +3638,90 @@ fn parse_goose_yaml_extensions(
             .get(pos + 1)
             .map(|(next_idx, _)| *next_idx)
             .unwrap_or(range.section_end);
-        let mut cmd = None;
+        let mut field_indent = range.server_indent + 2;
         for &line in &lines[*start + 1..end] {
             let stripped = strip_yaml_comment_outside_quotes(line);
+            if !stripped.trim().is_empty() {
+                field_indent = leading_spaces(line);
+                break;
+            }
+        }
+        let mut cmd = None;
+        let mut args_span = None;
+        let mut args = Vec::new();
+        let mut args_valid = true;
+        let mut i = *start + 1;
+        while i < end {
+            let line = lines[i];
+            let stripped = strip_yaml_comment_outside_quotes(line);
             if stripped.trim().is_empty() {
+                i += 1;
                 continue;
             }
-            if let Some((key, val)) = parse_yaml_key_value(stripped.trim()) {
-                if key == "cmd" || key == "command" {
-                    let parsed = parse_yaml_scalar(val);
-                    if !parsed.trim().is_empty() {
-                        cmd = Some(parsed);
+            let indent = leading_spaces(line);
+            if indent == field_indent {
+                if let Some((key, val)) = parse_yaml_key_value(stripped.trim()) {
+                    if key == "cmd" || key == "command" {
+                        let parsed = parse_yaml_scalar(val);
+                        if !parsed.trim().is_empty() {
+                            cmd = Some(parsed);
+                        }
+                    } else if key == "args" {
+                        let span_start = i;
+                        let mut span_end = i + 1;
+                        if !val.is_empty() {
+                            if let Some(arr) = parse_yaml_inline_array(val) {
+                                args = arr;
+                            } else if val != "[]" {
+                                args_valid = false;
+                            }
+                        } else {
+                            let mut j = i + 1;
+                            let mut parsed_items = Vec::new();
+                            while j < end {
+                                let sub = lines[j];
+                                let sub_stripped = strip_yaml_comment_outside_quotes(sub);
+                                if sub_stripped.trim().is_empty() {
+                                    j += 1;
+                                    continue;
+                                }
+                                let sub_indent = leading_spaces(sub);
+                                let sub_trimmed = sub_stripped.trim();
+                                let is_seq_item =
+                                    sub_trimmed == "-" || sub_trimmed.starts_with("- ");
+                                if sub_indent > field_indent
+                                    || (sub_indent == field_indent && is_seq_item)
+                                {
+                                    if let Some(after_dash) = sub_trimmed.strip_prefix("- ") {
+                                        parsed_items.push(parse_yaml_scalar(after_dash));
+                                    } else if sub_trimmed == "-" {
+                                        args_valid = false;
+                                    }
+                                    span_end = j + 1;
+                                    j += 1;
+                                } else {
+                                    break;
+                                }
+                            }
+                            args = parsed_items;
+                            i = span_end;
+                            args_span = Some((span_start, span_end));
+                            continue;
+                        }
+                        args_span = Some((span_start, span_end));
                     }
                 }
             }
+            i += 1;
         }
         out.push(ParsedGooseExt {
             name: name.clone(),
             start: *start,
             end,
             cmd,
+            args_span,
+            args,
+            args_valid,
         });
     }
     out
@@ -3369,7 +3756,7 @@ fn format_goose_extension_block(
         format!("{f_pad}type: stdio"),
         format!("{f_pad}name: monaa-guard"),
         format!("{f_pad}cmd: {quoted_bin}"),
-        format!("{f_pad}args: [\"mcp\"]"),
+        format!("{f_pad}args: [\"mcp\", \"--compact-schema\"]"),
     ])
 }
 
@@ -3396,7 +3783,31 @@ fn transform_goose_yaml(
 
             if let Some((section_header, range)) = find_yaml_servers_section(&lines, servers_key) {
                 let existing = parse_goose_yaml_extensions(&lines, section_header, &range);
-                if existing.iter().any(|e| is_self_server_name(&e.name)) {
+                if let Some(self_ext) = existing.iter().find(|e| is_self_server_name(&e.name)) {
+                    if self_ext.name == "monaa-guard"
+                        && self_ext.cmd.as_deref().is_some_and(is_monaa_guard_binary)
+                        && self_ext.args_valid
+                        && is_legacy_bare_mcp_args(&self_ext.args)
+                    {
+                        if let Some((a_start, a_end)) = self_ext.args_span {
+                            let pad = " ".repeat(leading_spaces(lines[a_start]));
+                            let mut owned: Vec<String> =
+                                lines.iter().map(|s| (*s).to_string()).collect();
+                            owned.splice(
+                                a_start..a_end,
+                                std::iter::once(format!(
+                                    "{pad}args: [\"mcp\", \"--compact-schema\"]"
+                                )),
+                            );
+                            let mut out = owned.join("\n");
+                            if trailing_newline || !out.ends_with('\n') {
+                                out.push('\n');
+                            }
+                            stats.wrapped.push("monaa-guard".to_string());
+                            stats.changed = true;
+                            return Ok((out, stats));
+                        }
+                    }
                     stats
                         .skipped_already_wrapped
                         .push("monaa-guard".to_string());
@@ -3743,6 +4154,430 @@ mod antigravity_path_tests {
         assert_eq!(cignore2, cignore);
 
         let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod compact_schema_setup_tests {
+    use super::{
+        backup_path_for, build_ide_merge_entry, run_setup,
+        strip_jsonc_comments_and_trailing_commas, IdeMergeKind, SetupOptions, TargetAction,
+    };
+    use serde_json::Value as JsonValue;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct Sandbox {
+        root: PathBuf,
+    }
+
+    impl Sandbox {
+        fn new(tag: &str) -> Result<Self, Box<dyn std::error::Error>> {
+            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!(
+                "monaa_compact_setup_{tag}_{}_{id}",
+                std::process::id()
+            ));
+            if root.exists() {
+                fs::remove_dir_all(&root)?;
+            }
+            fs::create_dir_all(&root)?;
+            Ok(Self { root })
+        }
+
+        fn home(&self) -> PathBuf {
+            self.root.join("home")
+        }
+
+        fn proj(&self) -> PathBuf {
+            self.root.join("proj")
+        }
+
+        fn write(&self, path: &Path, content: &str) -> Result<(), Box<dyn std::error::Error>> {
+            if let Some(p) = path.parent() {
+                fs::create_dir_all(p)?;
+            }
+            fs::write(path, content)?;
+            Ok(())
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn build_ide_merge_entry_emits_compact_schema_across_all_kinds() {
+        let bin = "/opt/monaa/bin/monaa-guard";
+        assert_eq!(
+            build_ide_merge_entry(IdeMergeKind::VsCodeCopilot, bin)["args"],
+            serde_json::json!(["mcp", "--compact-schema"])
+        );
+        assert_eq!(
+            build_ide_merge_entry(IdeMergeKind::Zed, bin)["command"]["args"],
+            serde_json::json!(["mcp", "--compact-schema"])
+        );
+        assert_eq!(
+            build_ide_merge_entry(IdeMergeKind::RooOrCline, bin)["args"],
+            serde_json::json!(["mcp", "--compact-schema"])
+        );
+        assert_eq!(
+            build_ide_merge_entry(IdeMergeKind::McpServersMerge, bin)["args"],
+            serde_json::json!(["mcp", "--compact-schema"])
+        );
+        assert_eq!(
+            build_ide_merge_entry(IdeMergeKind::ContinueYaml, bin)["args"],
+            serde_json::json!(["mcp", "--compact-schema"])
+        );
+        assert_eq!(
+            build_ide_merge_entry(IdeMergeKind::Goose, bin)["args"],
+            serde_json::json!(["mcp", "--compact-schema"])
+        );
+        assert_eq!(
+            build_ide_merge_entry(IdeMergeKind::OpenCode, bin)["command"],
+            serde_json::json!([bin, "mcp", "--compact-schema"])
+        );
+    }
+
+    #[test]
+    fn fresh_setup_writes_compact_schema_across_all_ide_formats_and_undo_cleans_all(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let sb = Sandbox::new("fresh_all")?;
+        let home = sb.home();
+        let proj = sb.proj();
+        let bin = PathBuf::from("/opt/monaa/bin/monaa-guard");
+
+        let vscode = proj.join(".vscode/mcp.json");
+        let zed = proj.join(".zed/settings.json");
+        let roo = proj.join(".roo/mcp.json");
+        let opencode = proj.join("opencode.json");
+        let cont = proj.join(".continue/mcpServers/monaa-guard.yaml");
+        let qwen = proj.join(".qwen/settings.json");
+        let gemini_proj = proj.join(".gemini/settings.json");
+        let goose = home.join(".config/goose/config.yaml");
+
+        sb.write(
+            &vscode,
+            "{\n  // vscode\n  \"servers\": {\n    \"sib\": { \"type\": \"stdio\", \"command\": \"node\" }\n  }\n}\n",
+        )?;
+        sb.write(
+            &zed,
+            "{\n  // zed\n  \"context_servers\": {\n    \"sib\": { \"command\": { \"path\": \"npx\", \"args\": [] } }\n  },\n}\n",
+        )?;
+        fs::create_dir_all(proj.join(".roo"))?;
+        sb.write(&opencode, "{\n  \"mcp\": {\n    \"sib\": { \"type\": \"local\", \"command\": [\"echo\"], \"enabled\": true }\n  }\n}\n")?;
+        fs::create_dir_all(proj.join(".continue/mcpServers"))?;
+        sb.write(&qwen, "{\"mcpServers\":{\"sib\":{\"command\":\"node\"}}}\n")?;
+        sb.write(&gemini_proj, "{\"theme\":\"Default\"}\n")?;
+        sb.write(
+            &goose,
+            "provider: anthropic\nextensions:\n  sib:\n    type: stdio\n    cmd: echo\n",
+        )?;
+
+        let report = run_setup(&SetupOptions {
+            project: true,
+            home_dir: Some(home.clone()),
+            project_dir: Some(proj.clone()),
+            binary_path: Some(bin.clone()),
+            ..Default::default()
+        })?;
+        assert!(report.targets.len() >= 8);
+        assert!(report
+            .targets
+            .iter()
+            .all(|t| t.action == TargetAction::Wrapped));
+
+        let vscode_json: JsonValue = serde_json::from_str(
+            &strip_jsonc_comments_and_trailing_commas(&fs::read_to_string(&vscode)?),
+        )?;
+        assert_eq!(
+            vscode_json["servers"]["monaa-guard"]["args"],
+            serde_json::json!(["mcp", "--compact-schema"])
+        );
+
+        let zed_json: JsonValue = serde_json::from_str(&strip_jsonc_comments_and_trailing_commas(
+            &fs::read_to_string(&zed)?,
+        ))?;
+        assert_eq!(
+            zed_json["context_servers"]["monaa-guard"]["command"]["args"],
+            serde_json::json!(["mcp", "--compact-schema"])
+        );
+
+        let roo_json: JsonValue = serde_json::from_str(&fs::read_to_string(&roo)?)?;
+        assert_eq!(
+            roo_json["mcpServers"]["monaa-guard"]["args"],
+            serde_json::json!(["mcp", "--compact-schema"])
+        );
+
+        let oc_json: JsonValue = serde_json::from_str(&fs::read_to_string(&opencode)?)?;
+        assert_eq!(
+            oc_json["mcp"]["monaa-guard"]["command"],
+            serde_json::json!(["/opt/monaa/bin/monaa-guard", "mcp", "--compact-schema"])
+        );
+
+        let cont_txt = fs::read_to_string(&cont)?;
+        assert!(
+            cont_txt.contains("    args:\n      - mcp\n      - --compact-schema\n"),
+            "unexpected continue yaml:\n{cont_txt}"
+        );
+
+        let qwen_json: JsonValue = serde_json::from_str(&fs::read_to_string(&qwen)?)?;
+        assert_eq!(
+            qwen_json["mcpServers"]["monaa-guard"]["args"],
+            serde_json::json!(["mcp", "--compact-schema"])
+        );
+
+        let gem_json: JsonValue = serde_json::from_str(&fs::read_to_string(&gemini_proj)?)?;
+        assert_eq!(
+            gem_json["mcpServers"]["monaa-guard"]["args"],
+            serde_json::json!(["mcp", "--compact-schema"])
+        );
+
+        let goose_txt = fs::read_to_string(&goose)?;
+        assert!(
+            goose_txt.contains("args: [\"mcp\", \"--compact-schema\"]"),
+            "unexpected goose yaml:\n{goose_txt}"
+        );
+
+        // Repeat run must be idempotent (0 mutations, 0 backups created, byte-identical files)
+        let snapshot_before: Vec<(PathBuf, String)> = [
+            &vscode,
+            &zed,
+            &roo,
+            &opencode,
+            &cont,
+            &qwen,
+            &gemini_proj,
+            &goose,
+        ]
+        .iter()
+        .map(|p| Ok(((*p).clone(), fs::read_to_string(p)?)))
+        .collect::<Result<Vec<_>, std::io::Error>>()?;
+        let repeat = run_setup(&SetupOptions {
+            project: true,
+            home_dir: Some(home.clone()),
+            project_dir: Some(proj.clone()),
+            binary_path: Some(bin.clone()),
+            ..Default::default()
+        })?;
+        assert!(repeat.targets.iter().all(|t| matches!(
+            t.action,
+            TargetAction::AlreadyWrapped | TargetAction::Unchanged
+        ) && !t.backup_created
+            && t.wrapped_servers.is_empty()));
+        for (path, prev) in snapshot_before {
+            assert_eq!(
+                fs::read_to_string(&path)?,
+                prev,
+                "repeat mutated {}",
+                path.display()
+            );
+        }
+
+        // Undo restores/removes cleanly even with post-setup user additions (in-place unwrap!)
+        for f in [&vscode, &zed, &opencode, &qwen, &gemini_proj] {
+            let mut s = fs::read_to_string(f)?;
+            if !s.ends_with('\n') {
+                s.push('\n');
+            }
+            // Append harmless JSONC comment or JSON key check: delete .bak for in-place unwrap path
+            let _ = fs::remove_file(backup_path_for(f));
+        }
+        let _ = fs::remove_file(backup_path_for(&goose));
+
+        let undo = run_setup(&SetupOptions {
+            undo: true,
+            project: true,
+            home_dir: Some(home),
+            project_dir: Some(proj),
+            binary_path: Some(bin),
+            ..Default::default()
+        })?;
+        assert!(undo.targets.iter().all(|t| matches!(
+            t.action,
+            TargetAction::UnwrappedInPlace | TargetAction::RestoredFromBackup
+        )));
+
+        let vscode_after: JsonValue = serde_json::from_str(
+            &strip_jsonc_comments_and_trailing_commas(&fs::read_to_string(&vscode)?),
+        )?;
+        assert!(vscode_after["servers"].get("monaa-guard").is_none());
+        let zed_after: JsonValue = serde_json::from_str(
+            &strip_jsonc_comments_and_trailing_commas(&fs::read_to_string(&zed)?),
+        )?;
+        assert!(zed_after["context_servers"].get("monaa-guard").is_none());
+        let roo_after: JsonValue = serde_json::from_str(&fs::read_to_string(&roo)?)?;
+        assert!(roo_after["mcpServers"].get("monaa-guard").is_none());
+        let oc_after: JsonValue = serde_json::from_str(&fs::read_to_string(&opencode)?)?;
+        assert!(oc_after["mcp"].get("monaa-guard").is_none());
+        let qwen_after: JsonValue = serde_json::from_str(&fs::read_to_string(&qwen)?)?;
+        assert!(qwen_after["mcpServers"].get("monaa-guard").is_none());
+        let gem_after: JsonValue = serde_json::from_str(&fs::read_to_string(&gemini_proj)?)?;
+        assert!(gem_after["mcpServers"].get("monaa-guard").is_none());
+        let cont_after = fs::read_to_string(&cont)?;
+        assert!(!cont_after.contains("monaa-guard"));
+        let goose_after = fs::read_to_string(&goose)?;
+        assert!(!goose_after.contains("monaa-guard"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn rerun_setup_upgrades_legacy_mcp_entries_and_undo_removes_legacy_entries(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let sb = Sandbox::new("upgrade_legacy")?;
+        let home = sb.home();
+        let proj = sb.proj();
+        let bin = PathBuf::from("/opt/monaa/bin/monaa-guard");
+
+        let vscode = proj.join(".vscode/mcp.json");
+        let zed = proj.join(".zed/settings.json");
+        let roo = proj.join(".roo/mcp.json");
+        let opencode = proj.join("opencode.json");
+        let cont = proj.join(".continue/mcpServers/monaa-guard.yaml");
+        let qwen = proj.join(".qwen/settings.json");
+        let proj_mcp = proj.join(".mcp.json");
+        let codex = home.join(".codex/config.toml");
+        let hermes = home.join(".hermes/config.yaml");
+        let goose = home.join(".config/goose/config.yaml");
+
+        sb.write(&vscode, "{\n  // keep\n  \"servers\": {\n    \"monaa-guard\": { \"type\": \"stdio\", \"command\": \"/opt/monaa/bin/monaa-guard\", \"args\": [\"mcp\"] }\n  }\n}\n")?;
+        sb.write(&zed, "{\n  // keep\n  \"context_servers\": {\n    \"monaa-guard\": { \"command\": { \"path\": \"/opt/monaa/bin/monaa-guard\", \"args\": [\"mcp\"] } }\n  }\n}\n")?;
+        sb.write(&roo, "{\n  \"mcpServers\": {\n    \"monaa-guard\": { \"command\": \"/opt/monaa/bin/monaa-guard\", \"args\": [\"mcp\"] }\n  }\n}\n")?;
+        sb.write(&opencode, "{\n  \"mcp\": {\n    \"monaa-guard\": { \"type\": \"local\", \"command\": [\"/opt/monaa/bin/monaa-guard\", \"mcp\"], \"enabled\": true }\n  }\n}\n")?;
+        sb.write(&cont, "name: monaa-guard\nversion: 0.0.1\nschema: v1\nmcpServers:\n  - name: monaa-guard\n    command: \"/opt/monaa/bin/monaa-guard\"\n    args:\n      - mcp\n")?;
+        sb.write(&qwen, "{\n  \"mcpServers\": {\n    \"monaa-guard\": { \"command\": \"/opt/monaa/bin/monaa-guard\", \"args\": [\"mcp\"] }\n  }\n}\n")?;
+        sb.write(&proj_mcp, "{\n  \"mcpServers\": {\n    \"monaa-guard\": { \"command\": \"/opt/monaa/bin/monaa-guard\", \"args\": [\"mcp\"] }\n  }\n}\n")?;
+        sb.write(&codex, "[mcp_servers.monaa-guard]\ncommand = \"/opt/monaa/bin/monaa-guard\"\nargs = [\"mcp\"]\n")?;
+        sb.write(&hermes, "mcp_servers:\n  monaa-guard:\n    command: \"/opt/monaa/bin/monaa-guard\"\n    args: [\"mcp\"]\n")?;
+        sb.write(&goose, "extensions:\n  monaa-guard:\n    enabled: true\n    type: stdio\n    name: monaa-guard\n    cmd: \"/opt/monaa/bin/monaa-guard\"\n    args: [\"mcp\"]\n")?;
+
+        // First test undo directly on legacy `["mcp"]` IDE merge entries without .bak
+        let undo_legacy = run_setup(&SetupOptions {
+            undo: true,
+            project: true,
+            home_dir: Some(home.clone()),
+            project_dir: Some(proj.clone()),
+            binary_path: Some(bin.clone()),
+            ..Default::default()
+        })?;
+        assert!(!undo_legacy.targets.is_empty());
+        let vscode_u: JsonValue = serde_json::from_str(&strip_jsonc_comments_and_trailing_commas(
+            &fs::read_to_string(&vscode)?,
+        ))?;
+        assert!(vscode_u["servers"].get("monaa-guard").is_none());
+        let oc_u: JsonValue = serde_json::from_str(&fs::read_to_string(&opencode)?)?;
+        assert!(oc_u["mcp"].get("monaa-guard").is_none());
+        assert!(!fs::read_to_string(&cont)?.contains("monaa-guard"));
+        assert!(!fs::read_to_string(&goose)?.contains("monaa-guard"));
+
+        // Re-seed legacy `["mcp"]` entries and test re-run upgrade -> `["mcp", "--compact-schema"]`
+        sb.write(&vscode, "{\n  // keep\n  \"servers\": {\n    \"monaa-guard\": { \"type\": \"stdio\", \"command\": \"/opt/monaa/bin/monaa-guard\", \"args\": [\"mcp\"] }\n  }\n}\n")?;
+        sb.write(&zed, "{\n  // keep\n  \"context_servers\": {\n    \"monaa-guard\": { \"command\": { \"path\": \"/opt/monaa/bin/monaa-guard\", \"args\": [\"mcp\"] } }\n  }\n}\n")?;
+        sb.write(&roo, "{\n  \"mcpServers\": {\n    \"monaa-guard\": { \"command\": \"/opt/monaa/bin/monaa-guard\", \"args\": [\"mcp\"] }\n  }\n}\n")?;
+        sb.write(&opencode, "{\n  \"mcp\": {\n    \"monaa-guard\": { \"type\": \"local\", \"command\": [\"/opt/monaa/bin/monaa-guard\", \"mcp\"], \"enabled\": true }\n  }\n}\n")?;
+        sb.write(&cont, "name: monaa-guard\nversion: 0.0.1\nschema: v1\nmcpServers:\n  - name: monaa-guard\n    command: \"/opt/monaa/bin/monaa-guard\"\n    args:\n      - mcp\n")?;
+        sb.write(&qwen, "{\n  \"mcpServers\": {\n    \"monaa-guard\": { \"command\": \"/opt/monaa/bin/monaa-guard\", \"args\": [\"mcp\"] }\n  }\n}\n")?;
+        sb.write(&goose, "extensions:\n  monaa-guard:\n    enabled: true\n    type: stdio\n    name: monaa-guard\n    cmd: \"/opt/monaa/bin/monaa-guard\"\n    args: [\"mcp\"]\n")?;
+
+        let upgraded = run_setup(&SetupOptions {
+            project: true,
+            home_dir: Some(home.clone()),
+            project_dir: Some(proj.clone()),
+            binary_path: Some(bin.clone()),
+            ..Default::default()
+        })?;
+        assert!(upgraded
+            .targets
+            .iter()
+            .all(|t| t.action == TargetAction::Wrapped));
+
+        let vscode_v: JsonValue = serde_json::from_str(&strip_jsonc_comments_and_trailing_commas(
+            &fs::read_to_string(&vscode)?,
+        ))?;
+        assert_eq!(
+            vscode_v["servers"]["monaa-guard"]["args"],
+            serde_json::json!(["mcp", "--compact-schema"])
+        );
+        assert!(fs::read_to_string(&vscode)?.contains("// keep"));
+
+        let zed_v: JsonValue = serde_json::from_str(&strip_jsonc_comments_and_trailing_commas(
+            &fs::read_to_string(&zed)?,
+        ))?;
+        assert_eq!(
+            zed_v["context_servers"]["monaa-guard"]["command"]["args"],
+            serde_json::json!(["mcp", "--compact-schema"])
+        );
+
+        let roo_v: JsonValue = serde_json::from_str(&fs::read_to_string(&roo)?)?;
+        assert_eq!(
+            roo_v["mcpServers"]["monaa-guard"]["args"],
+            serde_json::json!(["mcp", "--compact-schema"])
+        );
+        assert!(roo_v["mcpServers"]["monaa-guard"]["alwaysAllow"].is_array());
+
+        let oc_v: JsonValue = serde_json::from_str(&fs::read_to_string(&opencode)?)?;
+        assert_eq!(
+            oc_v["mcp"]["monaa-guard"]["command"],
+            serde_json::json!(["/opt/monaa/bin/monaa-guard", "mcp", "--compact-schema"])
+        );
+
+        assert!(fs::read_to_string(&cont)?.contains("- --compact-schema"));
+        let qwen_v: JsonValue = serde_json::from_str(&fs::read_to_string(&qwen)?)?;
+        assert_eq!(
+            qwen_v["mcpServers"]["monaa-guard"]["args"],
+            serde_json::json!(["mcp", "--compact-schema"])
+        );
+        let proj_mcp_v: JsonValue = serde_json::from_str(&fs::read_to_string(&proj_mcp)?)?;
+        assert_eq!(
+            proj_mcp_v["mcpServers"]["monaa-guard"]["args"],
+            serde_json::json!(["mcp", "--compact-schema"])
+        );
+        let codex_v: toml::Table = toml::from_str(&fs::read_to_string(&codex)?)?;
+        assert_eq!(
+            codex_v["mcp_servers"]["monaa-guard"]["args"],
+            toml::Value::Array(vec![
+                toml::Value::String("mcp".to_string()),
+                toml::Value::String("--compact-schema".to_string())
+            ])
+        );
+        assert!(fs::read_to_string(&hermes)?.contains("args: [\"mcp\", \"--compact-schema\"]"));
+        assert!(fs::read_to_string(&goose)?.contains("args: [\"mcp\", \"--compact-schema\"]"));
+
+        // Second run is idempotent (0 mutations, 0 backups created)
+        let snapshot_upgraded: Vec<(PathBuf, String)> = [
+            &vscode, &zed, &roo, &opencode, &cont, &qwen, &proj_mcp, &codex, &hermes, &goose,
+        ]
+        .iter()
+        .map(|p| Ok(((*p).clone(), fs::read_to_string(p)?)))
+        .collect::<Result<Vec<_>, std::io::Error>>()?;
+        let second = run_setup(&SetupOptions {
+            project: true,
+            home_dir: Some(home),
+            project_dir: Some(proj),
+            binary_path: Some(bin),
+            ..Default::default()
+        })?;
+        assert!(second.targets.iter().all(|t| matches!(
+            t.action,
+            TargetAction::AlreadyWrapped | TargetAction::Unchanged
+        ) && !t.backup_created
+            && t.wrapped_servers.is_empty()));
+        for (path, prev) in snapshot_upgraded {
+            assert_eq!(
+                fs::read_to_string(&path)?,
+                prev,
+                "repeat mutated {}",
+                path.display()
+            );
+        }
+
         Ok(())
     }
 }

@@ -1020,7 +1020,7 @@ async fn handle_post_mcp(
     }
 }
 
-/// Advertises BM25F `query` and `token_budget` properties on `monaa_compact_payload` over HTTP `/mcp`.
+/// Advertises BM25F `query`/`token_budget` on `monaa_compact_payload` and OR `pattern`/`context_lines`/`max_lines` on `monaa_recover_lines` over HTTP `/mcp`.
 fn advertise_http_bm25f_schema(resp: &mut Value) {
     let Some(tools) = resp
         .pointer_mut("/result/tools")
@@ -1029,26 +1029,57 @@ fn advertise_http_bm25f_schema(resp: &mut Value) {
         return;
     };
     for tool in tools {
-        if tool.get("name").and_then(Value::as_str) == Some("monaa_compact_payload") {
-            if let Some(props) = tool
-                .pointer_mut("/inputSchema/properties")
-                .and_then(Value::as_object_mut)
-            {
-                props.entry("query").or_insert_with(|| {
-                    json!({
-                        "type": "string",
-                        "description": "Optional BM25F focus query."
-                    })
-                });
-                props.entry("token_budget").or_insert_with(|| {
-                    json!({
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "Optional compressed token budget."
-                    })
-                });
+        match tool.get("name").and_then(Value::as_str) {
+            Some("monaa_compact_payload") => {
+                if let Some(props) = tool
+                    .pointer_mut("/inputSchema/properties")
+                    .and_then(Value::as_object_mut)
+                {
+                    props.entry("query").or_insert_with(|| {
+                        json!({
+                            "type": "string",
+                            "description": "Optional BM25F focus query."
+                        })
+                    });
+                    props.entry("token_budget").or_insert_with(|| {
+                        json!({
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Optional compressed token budget."
+                        })
+                    });
+                }
             }
-            break;
+            Some("monaa_recover_lines") => {
+                if let Some(props) = tool
+                    .pointer_mut("/inputSchema/properties")
+                    .and_then(Value::as_object_mut)
+                {
+                    props.entry("pattern").or_insert_with(|| {
+                        json!({
+                            "type": "string",
+                            "description": "Pipe-separated OR grep terms."
+                        })
+                    });
+                    props.entry("context_lines").or_insert_with(|| {
+                        json!({
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 5,
+                            "description": "Context lines around match hit."
+                        })
+                    });
+                    props.entry("max_lines").or_insert_with(|| {
+                        json!({
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 120,
+                            "description": "Maximum lines returned on match."
+                        })
+                    });
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -2602,5 +2633,18 @@ mod tests {
             .unwrap_or_default();
         let props = compact["inputSchema"]["properties"].as_object();
         assert!(props.is_some_and(|p| p.contains_key("query") && p.contains_key("token_budget")));
+        let recover = tools
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|t| t["name"].as_str() == Some("monaa_recover_lines"))
+            })
+            .cloned()
+            .unwrap_or_default();
+        let rprops = recover["inputSchema"]["properties"].as_object();
+        assert!(rprops.is_some_and(|p| {
+            p.contains_key("pattern")
+                && p.contains_key("context_lines")
+                && p.contains_key("max_lines")
+        }));
     }
 }

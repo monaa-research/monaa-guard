@@ -30,6 +30,7 @@ const BLOAT_PATH_MARKERS: &[&str] = &[
 
 const BYTES_PER_TOKEN: u64 = 4;
 const SKELETON_THRESHOLD_BYTES: usize = 20_000;
+const DIFF_SKELETON_MIN_BYTES: usize = 512;
 const STRUCTURED_BLOB_THRESHOLD_BYTES: usize = 8_000;
 const MINIFIED_LINE_THRESHOLD_BYTES: usize = 2_000;
 const JSON_ARRAY_FOLD_THRESHOLD: usize = 10;
@@ -395,12 +396,522 @@ fn is_diff_file_or_hunk_header(line: &str) -> bool {
         || line.starts_with("+++ ")
         || line.starts_with("new file mode")
         || line.starts_with("deleted file mode")
+        || line.starts_with("old mode ")
+        || line.starts_with("new mode ")
+        || line.starts_with("similarity index ")
+        || line.starts_with("dissimilarity index ")
         || line.starts_with("rename from ")
         || line.starts_with("rename to ")
+        || line.starts_with("copy from ")
+        || line.starts_with("copy to ")
+        || line.starts_with("Binary files ")
         || line.starts_with("@@ ")
 }
 
-fn fold_git_diff_skeleton(raw: &str) -> (String, u64) {
+/// Returns `true` for mandatory unified-diff file header lines that must never be evicted.
+pub(crate) fn is_diff_mandatory_header(line: &str) -> bool {
+    line.starts_with("diff --git ")
+        || line.starts_with("--- a/")
+        || line == "--- /dev/null"
+        || line.starts_with("+++ b/")
+        || line == "+++ /dev/null"
+        || line.starts_with("rename from ")
+        || line.starts_with("rename to ")
+        || line.starts_with("copy from ")
+        || line.starts_with("copy to ")
+        || line.starts_with("new file mode")
+        || line.starts_with("deleted file mode")
+        || line.starts_with("old mode ")
+        || line.starts_with("new mode ")
+        || line.starts_with("similarity index ")
+        || line.starts_with("dissimilarity index ")
+        || line.starts_with("Binary files ")
+}
+
+/// Detects whether `raw` is a unified diff (`git diff`, `git log -p`, or `diff -u`).
+pub(crate) fn is_unified_diff(raw: &str) -> bool {
+    if raw.starts_with("diff --git ") || raw.contains("\ndiff --git ") {
+        return true;
+    }
+    let has_old = raw.starts_with("--- ") || raw.contains("\n--- ");
+    let has_new = raw.starts_with("+++ ") || raw.contains("\n+++ ");
+    let has_hunk = raw.starts_with("@@ ") || raw.contains("\n@@ ");
+    if has_old && has_new && has_hunk {
+        return true;
+    }
+    (raw.starts_with("commit ") || raw.contains("\ncommit ")) && has_hunk
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DiffHunk {
+    pub header_idx: usize,
+    pub body_indices: Vec<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DiffFileSection {
+    pub header_indices: Vec<usize>,
+    pub path: String,
+    pub is_lockfile: bool,
+    pub hunks: Vec<DiffHunk>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ParsedDiff<'a> {
+    pub lines: Vec<&'a str>,
+    pub preamble_indices: Vec<usize>,
+    pub files: Vec<DiffFileSection>,
+    pub manifest_paths: Vec<String>,
+}
+
+fn unquote_diff_path(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(trimmed)
+}
+
+fn parse_diff_git_b_path(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("diff --git ")?.trim();
+    if rest.starts_with('"') {
+        // Quoted paths: `"a/foo bar" "b/foo bar"`
+        let (_, rhs) = rest.rsplit_once("\" \"")?;
+        let cleaned = unquote_diff_path(rhs.trim_start_matches('"'));
+        return Some(cleaned.strip_prefix("b/").unwrap_or(cleaned).to_string());
+    }
+    if let Some(after_a) = rest.strip_prefix("a/") {
+        if after_a.len() >= 3 && (after_a.len() - 3).is_multiple_of(2) {
+            let mid = (after_a.len() - 3) / 2;
+            if after_a.get(mid..mid + 3) == Some(" b/") && after_a[..mid] == after_a[mid + 3..] {
+                return Some(after_a[mid + 3..].to_string());
+            }
+        }
+        if let Some((_, rhs)) = after_a.rsplit_once(" b/") {
+            return Some(rhs.to_string());
+        }
+    }
+    rest.rsplit_once(" b/").map(|(_, rhs)| rhs.to_string())
+}
+
+fn extract_diff_file_path(lines: &[&str], header_indices: &[usize]) -> Option<String> {
+    for &idx in header_indices {
+        let l = lines[idx];
+        if let Some(p) = l
+            .strip_prefix("rename to ")
+            .or_else(|| l.strip_prefix("copy to "))
+        {
+            let clean = unquote_diff_path(p);
+            if !clean.is_empty() {
+                return Some(clean.to_string());
+            }
+        }
+    }
+    for &idx in header_indices {
+        let l = lines[idx];
+        if let Some(rest) = l.strip_prefix("+++ ") {
+            let clean = unquote_diff_path(rest.split('\t').next().unwrap_or(rest));
+            if clean != "/dev/null" && !clean.is_empty() {
+                return Some(clean.strip_prefix("b/").unwrap_or(clean).to_string());
+            }
+        }
+    }
+    for &idx in header_indices {
+        let l = lines[idx];
+        if let Some(rest) = l.strip_prefix("--- ") {
+            let clean = unquote_diff_path(rest.split('\t').next().unwrap_or(rest));
+            if clean != "/dev/null" && !clean.is_empty() {
+                return Some(clean.strip_prefix("a/").unwrap_or(clean).to_string());
+            }
+        }
+    }
+    for &idx in header_indices {
+        let l = lines[idx];
+        if l.starts_with("diff --git ") {
+            if let Some(p) = parse_diff_git_b_path(l) {
+                return Some(p);
+            }
+        }
+        if let Some(rest) = l.strip_prefix("Binary files ") {
+            if let Some((_, rhs)) = rest.rsplit_once(" and ") {
+                let target = rhs.strip_suffix(" differ").unwrap_or(rhs).trim();
+                let clean = unquote_diff_path(target);
+                if clean != "/dev/null" && !clean.is_empty() {
+                    return Some(clean.strip_prefix("b/").unwrap_or(clean).to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_lockfile_path(path: &str) -> bool {
+    path.ends_with("Cargo.lock")
+        || path.ends_with("package-lock.json")
+        || path.ends_with("yarn.lock")
+        || path.ends_with("pnpm-lock.yaml")
+}
+
+/// Parses unified diff text into preamble, per-file header sections, and `@@` hunks while retaining exact 0-based line indices.
+pub(crate) fn parse_unified_diff(raw: &str) -> ParsedDiff<'_> {
+    let lines: Vec<&str> = raw.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let has_diff_git = lines.iter().any(|l| l.starts_with("diff --git "));
+    let mut preamble_indices = Vec::new();
+    let mut files: Vec<DiffFileSection> = Vec::new();
+
+    let mut cur_headers: Vec<usize> = Vec::new();
+    let mut cur_hunks: Vec<DiffHunk> = Vec::new();
+    let mut cur_hunk: Option<DiffHunk> = None;
+    let mut in_file = false;
+    let mut in_hunk = false;
+
+    let flush_file = |cur_headers: &mut Vec<usize>,
+                      cur_hunks: &mut Vec<DiffHunk>,
+                      cur_hunk: &mut Option<DiffHunk>,
+                      files: &mut Vec<DiffFileSection>,
+                      lines: &[&str]| {
+        if let Some(h) = cur_hunk.take() {
+            cur_hunks.push(h);
+        }
+        if cur_headers.is_empty() && cur_hunks.is_empty() {
+            return;
+        }
+        let path = extract_diff_file_path(lines, cur_headers).unwrap_or_default();
+        let is_lock = is_lockfile_path(&path);
+        files.push(DiffFileSection {
+            header_indices: std::mem::take(cur_headers),
+            path,
+            is_lockfile: is_lock,
+            hunks: std::mem::take(cur_hunks),
+        });
+    };
+
+    for (idx, &line) in lines.iter().enumerate() {
+        let starts_git_file = line.starts_with("diff --git ");
+        let starts_plain_u_file = !has_diff_git
+            && line.starts_with("--- ")
+            && lines.get(idx + 1).is_some_and(|n| n.starts_with("+++ "));
+
+        if starts_git_file || starts_plain_u_file {
+            if in_file {
+                flush_file(
+                    &mut cur_headers,
+                    &mut cur_hunks,
+                    &mut cur_hunk,
+                    &mut files,
+                    &lines,
+                );
+            }
+            in_file = true;
+            in_hunk = false;
+            cur_headers.push(idx);
+            continue;
+        }
+
+        if !in_file {
+            preamble_indices.push(idx);
+            continue;
+        }
+
+        if line.starts_with("@@ ") {
+            if let Some(h) = cur_hunk.take() {
+                cur_hunks.push(h);
+            }
+            in_hunk = true;
+            cur_hunk = Some(DiffHunk {
+                header_idx: idx,
+                body_indices: Vec::new(),
+            });
+            continue;
+        }
+
+        if !in_hunk {
+            if line.starts_with("index ") {
+                // Skip pure `index sha..sha` metadata lines to save tokens without losing paths or modes.
+                continue;
+            }
+            if is_diff_mandatory_header(line)
+                || line.starts_with("--- ")
+                || line.starts_with("+++ ")
+                || !line.trim().is_empty()
+            {
+                cur_headers.push(idx);
+            }
+            continue;
+        }
+
+        // Inside hunk body: keep mandatory headers if git concatenated a Binary/rename line without `diff --git`
+        if line.starts_with("Binary files ") {
+            cur_headers.push(idx);
+            continue;
+        }
+
+        if let Some(ref mut h) = cur_hunk {
+            h.body_indices.push(idx);
+        }
+    }
+
+    if in_file {
+        flush_file(
+            &mut cur_headers,
+            &mut cur_hunks,
+            &mut cur_hunk,
+            &mut files,
+            &lines,
+        );
+    }
+
+    let manifest_paths: Vec<String> = files
+        .iter()
+        .filter(|f| !f.path.is_empty())
+        .map(|f| f.path.clone())
+        .collect();
+
+    ParsedDiff {
+        lines,
+        preamble_indices,
+        files,
+        manifest_paths,
+    }
+}
+
+/// Formats the deterministic 1-line diff file manifest.
+pub(crate) fn format_diff_manifest(paths: &[String]) -> Option<String> {
+    if paths.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Files changed ({}): {}",
+        paths.len(),
+        paths.join(", ")
+    ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffCtxCollapseMode {
+    RecoverableFoldedMarker,
+    CollapsedSummaryMarker,
+}
+
+#[derive(Debug, Clone)]
+enum DiffBodyEntry {
+    OrigLine {
+        idx: usize,
+        text: String,
+    },
+    SyntheticMarker {
+        text: String,
+        start_idx: usize,
+        end_idx: usize,
+    },
+}
+
+fn preprocess_diff_hunk_body(
+    diff: &ParsedDiff<'_>,
+    file: &DiffFileSection,
+    hunk: &DiffHunk,
+    ctx_mode: DiffCtxCollapseMode,
+) -> (Vec<DiffBodyEntry>, u64) {
+    let mut entries: Vec<DiffBodyEntry> = Vec::new();
+    let mut ctx_run: Vec<usize> = Vec::new();
+    let mut build_buf: Vec<usize> = Vec::new();
+    let mut bloat_span: Option<(usize, usize, u64)> = None;
+    let mut lock_pkg_name: Option<String> = None;
+    let mut collapsed: u64 = 0;
+
+    let flush_ctx = |entries: &mut Vec<DiffBodyEntry>,
+                     run: &mut Vec<usize>,
+                     collapsed: &mut u64,
+                     lines: &[&str]| {
+        if run.is_empty() {
+            return;
+        }
+        if run.len() > 3 {
+            let first_idx = run[0];
+            let last_idx = run[run.len() - 1];
+            let skipped = run.len().saturating_sub(2);
+            let start_idx = run[1];
+            let end_idx = run[run.len() - 2];
+            match ctx_mode {
+                DiffCtxCollapseMode::CollapsedSummaryMarker => {
+                    entries.push(DiffBodyEntry::OrigLine {
+                        idx: first_idx,
+                        text: lines[first_idx].to_string(),
+                    });
+                    entries.push(DiffBodyEntry::SyntheticMarker {
+                        text: format!("[collapsed {skipped} unchanged context lines]"),
+                        start_idx,
+                        end_idx,
+                    });
+                    entries.push(DiffBodyEntry::OrigLine {
+                        idx: last_idx,
+                        text: lines[last_idx].to_string(),
+                    });
+                    *collapsed = collapsed.saturating_add(u64::try_from(skipped).unwrap_or(0));
+                }
+                DiffCtxCollapseMode::RecoverableFoldedMarker => {
+                    let contiguous = end_idx.saturating_sub(start_idx).saturating_add(1) == skipped;
+                    let span_bytes: usize = run[1..run.len() - 1]
+                        .iter()
+                        .map(|&li| lines[li].len() + 1)
+                        .sum();
+                    let marker = format_folded_hunk_marker(start_idx + 1, skipped);
+                    if contiguous && span_bytes > marker.len() + 1 {
+                        entries.push(DiffBodyEntry::OrigLine {
+                            idx: first_idx,
+                            text: lines[first_idx].to_string(),
+                        });
+                        entries.push(DiffBodyEntry::SyntheticMarker {
+                            text: marker,
+                            start_idx,
+                            end_idx,
+                        });
+                        entries.push(DiffBodyEntry::OrigLine {
+                            idx: last_idx,
+                            text: lines[last_idx].to_string(),
+                        });
+                        *collapsed = collapsed.saturating_add(u64::try_from(skipped).unwrap_or(0));
+                    } else {
+                        for &idx in run.iter() {
+                            entries.push(DiffBodyEntry::OrigLine {
+                                idx,
+                                text: lines[idx].to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        } else {
+            for &idx in run.iter() {
+                entries.push(DiffBodyEntry::OrigLine {
+                    idx,
+                    text: lines[idx].to_string(),
+                });
+            }
+        }
+        run.clear();
+    };
+
+    let flush_build = |entries: &mut Vec<DiffBodyEntry>,
+                       buf: &mut Vec<usize>,
+                       collapsed: &mut u64,
+                       lines: &[&str]| {
+        if buf.len() >= 2 {
+            let n = buf.len();
+            let start_idx = buf[0];
+            let end_idx = buf[n - 1];
+            entries.push(DiffBodyEntry::SyntheticMarker {
+                text: format!("[compacted {n} build progress lines]"),
+                start_idx,
+                end_idx,
+            });
+            *collapsed = collapsed.saturating_add(u64::try_from(n).unwrap_or(0));
+            buf.clear();
+        } else if let Some(single) = buf.pop() {
+            entries.push(DiffBodyEntry::OrigLine {
+                idx: single,
+                text: lines[single].to_string(),
+            });
+        }
+    };
+
+    let flush_bloat = |entries: &mut Vec<DiffBodyEntry>,
+                       span: &mut Option<(usize, usize, u64)>,
+                       collapsed: &mut u64| {
+        if let Some((start_idx, end_idx, cnt)) = span.take() {
+            entries.push(DiffBodyEntry::SyntheticMarker {
+                text: format!("[compacted {cnt} build/vendor lines (node_modules/target/.git)]"),
+                start_idx,
+                end_idx,
+            });
+            *collapsed = collapsed.saturating_add(cnt);
+        }
+    };
+
+    for &idx in &hunk.body_indices {
+        let line = diff.lines[idx];
+        let anchor_protected = is_actionable_anchor_line(line);
+
+        if file.is_lockfile && (line.starts_with('+') || line.starts_with('-')) {
+            flush_ctx(&mut entries, &mut ctx_run, &mut collapsed, &diff.lines);
+            flush_build(&mut entries, &mut build_buf, &mut collapsed, &diff.lines);
+            flush_bloat(&mut entries, &mut bloat_span, &mut collapsed);
+            let trimmed_sig = line[1..].trim();
+            if let Some(rest) = trimmed_sig.strip_prefix("name = ") {
+                lock_pkg_name = Some(rest.trim_matches('"').to_string());
+                continue;
+            }
+            if let Some(rest) = trimmed_sig.strip_prefix("version = ") {
+                let name = lock_pkg_name.take().unwrap_or_else(|| "pkg".to_string());
+                let prefix = if line.starts_with('+') { "+" } else { "-" };
+                entries.push(DiffBodyEntry::OrigLine {
+                    idx,
+                    text: format!("{prefix}{name}@{}", rest.trim_matches('"')),
+                });
+                continue;
+            }
+            collapsed = collapsed.saturating_add(1);
+            continue;
+        }
+
+        if !anchor_protected && is_bloat_line(line) {
+            flush_ctx(&mut entries, &mut ctx_run, &mut collapsed, &diff.lines);
+            flush_build(&mut entries, &mut build_buf, &mut collapsed, &diff.lines);
+            match &mut bloat_span {
+                Some((_, end_idx, cnt)) => {
+                    *end_idx = idx;
+                    *cnt = cnt.saturating_add(1);
+                }
+                None => {
+                    bloat_span = Some((idx, idx, 1));
+                }
+            }
+            continue;
+        }
+        flush_bloat(&mut entries, &mut bloat_span, &mut collapsed);
+
+        if is_build_progress_boilerplate_line(line.trim_start()) {
+            flush_ctx(&mut entries, &mut ctx_run, &mut collapsed, &diff.lines);
+            build_buf.push(idx);
+            continue;
+        }
+        flush_build(&mut entries, &mut build_buf, &mut collapsed, &diff.lines);
+
+        if line.starts_with(' ') && !anchor_protected {
+            ctx_run.push(idx);
+            continue;
+        }
+        flush_ctx(&mut entries, &mut ctx_run, &mut collapsed, &diff.lines);
+        entries.push(DiffBodyEntry::OrigLine {
+            idx,
+            text: line.to_string(),
+        });
+    }
+
+    flush_ctx(&mut entries, &mut ctx_run, &mut collapsed, &diff.lines);
+    flush_build(&mut entries, &mut build_buf, &mut collapsed, &diff.lines);
+    flush_bloat(&mut entries, &mut bloat_span, &mut collapsed);
+
+    (entries, collapsed)
+}
+
+fn is_low_priority_diff_line(text: &str) -> bool {
+    let body = text
+        .strip_prefix('+')
+        .or_else(|| text.strip_prefix('-'))
+        .unwrap_or(text)
+        .trim();
+    body.is_empty() || body.starts_with("//") || body.starts_with("# ") || body == "#"
+}
+
+fn format_folded_hunk_marker(start_1based: usize, count: usize) -> String {
+    format!(
+        "[folded {count}L (L{start_1based}..L{}) — call monaa_recover_lines({start_1based}, {count})]",
+        start_1based + count - 1
+    )
+}
+
+fn fold_multi_commit_diff_skeleton(raw: &str) -> (String, u64) {
     let mut stage1: Vec<String> = Vec::new();
     let mut ctx_run: Vec<String> = Vec::new();
     let mut in_hunk = false;
@@ -430,10 +941,7 @@ fn fold_git_diff_skeleton(raw: &str) -> (String, u64) {
         if line.starts_with("commit ") || line.starts_with("diff --git ") {
             flush_ctx(&mut stage1, &mut ctx_run, &mut collapsed);
             in_hunk = false;
-            in_lockfile_diff = line.contains("Cargo.lock")
-                || line.contains("package-lock.json")
-                || line.contains("yarn.lock")
-                || line.contains("pnpm-lock.yaml");
+            in_lockfile_diff = is_lockfile_path(line);
             lock_pkg_name = None;
             stage1.push(line.to_string());
             continue;
@@ -477,11 +985,10 @@ fn fold_git_diff_skeleton(raw: &str) -> (String, u64) {
     flush_ctx(&mut stage1, &mut ctx_run, &mut collapsed);
 
     let joined_stage1 = stage1.join("\n");
-    if joined_stage1.len() <= DIFF_STAGE2_CAP_BYTES {
+    if raw.len() <= SKELETON_THRESHOLD_BYTES || joined_stage1.len() <= DIFF_STAGE2_CAP_BYTES {
         return (joined_stage1, collapsed);
     }
 
-    // Stage 2: preserve commit headers, diff --git, and @@ hunks while keeping output strictly <= DIFF_STAGE2_CAP_BYTES.
     let mut header_skeleton_bytes = 0usize;
     let mut after_commit = false;
     let mut is_structural: Vec<bool> = Vec::with_capacity(stage1.len());
@@ -611,6 +1118,422 @@ fn fold_git_diff_skeleton(raw: &str) -> (String, u64) {
         ));
     }
     (out.join("\n"), collapsed)
+}
+
+fn fold_git_diff_skeleton(raw: &str) -> (String, u64) {
+    let commit_count = raw.lines().filter(|l| l.starts_with("commit ")).count();
+    if commit_count >= 5 && raw.len() > DIFF_STAGE2_CAP_BYTES + 2_000 {
+        return fold_multi_commit_diff_skeleton(raw);
+    }
+
+    let diff = parse_unified_diff(raw);
+    if diff.files.is_empty() || diff.manifest_paths.is_empty() {
+        return fold_multi_commit_diff_skeleton(raw);
+    }
+
+    let manifest = format_diff_manifest(&diff.manifest_paths);
+    let mut preamble_lines: Vec<String> = Vec::new();
+    for &idx in &diff.preamble_indices {
+        let l = diff.lines[idx];
+        if !l.trim().is_empty() || is_diff_commit_header(l) {
+            preamble_lines.push(l.to_string());
+        }
+    }
+
+    let large_diff = raw.len() > SKELETON_THRESHOLD_BYTES;
+    let ctx_mode = if large_diff {
+        DiffCtxCollapseMode::CollapsedSummaryMarker
+    } else {
+        DiffCtxCollapseMode::RecoverableFoldedMarker
+    };
+    let mut preprocessed: Vec<Vec<Vec<DiffBodyEntry>>> = Vec::with_capacity(diff.files.len());
+    let mut collapsed: u64 = 0;
+
+    for file in &diff.files {
+        let mut fhunks = Vec::with_capacity(file.hunks.len());
+        for hunk in &file.hunks {
+            let (entries, c) = preprocess_diff_hunk_body(&diff, file, hunk, ctx_mode);
+            collapsed = collapsed.saturating_add(c);
+            fhunks.push(entries);
+        }
+        preprocessed.push(fhunks);
+    }
+
+    if !large_diff {
+        let mut out: Vec<String> = Vec::new();
+        if let Some(m) = manifest {
+            out.push(m);
+        }
+        out.extend(preamble_lines);
+        for (fi, file) in diff.files.iter().enumerate() {
+            for &idx in &file.header_indices {
+                out.push(diff.lines[idx].to_string());
+            }
+            for (hi, hunk) in file.hunks.iter().enumerate() {
+                out.push(diff.lines[hunk.header_idx].to_string());
+                for e in &preprocessed[fi][hi] {
+                    let line_s = match e {
+                        DiffBodyEntry::OrigLine { text, .. } => text,
+                        DiffBodyEntry::SyntheticMarker { text, .. } => text,
+                    };
+                    out.push(line_s.clone());
+                }
+            }
+        }
+        let joined = out.join("\n");
+        if joined.len() >= raw.len() {
+            return (raw.to_string(), 0);
+        }
+        return (joined, collapsed);
+    }
+
+    // Target <= 24% of raw bytes (>= 75% reduction) while never dropping mandatory file headers or manifest.
+    let target_cap = (raw.len().saturating_mul(24) / 100).clamp(240, DIFF_STAGE2_CAP_BYTES);
+    let mut file_hdr_bytes = manifest.as_ref().map_or(0, |m| m.len() + 1);
+    for l in &preamble_lines {
+        file_hdr_bytes = file_hdr_bytes.saturating_add(l.len() + 1);
+    }
+    for file in &diff.files {
+        for &idx in &file.header_indices {
+            file_hdr_bytes = file_hdr_bytes.saturating_add(diff.lines[idx].len() + 1);
+        }
+    }
+    let hunk_hdr_bytes: usize = diff
+        .files
+        .iter()
+        .flat_map(|f| f.hunks.iter())
+        .map(|h| diff.lines[h.header_idx].len() + 1)
+        .sum();
+    let total_hunks: usize = diff
+        .files
+        .iter()
+        .map(|f| f.hunks.len())
+        .sum::<usize>()
+        .max(1);
+
+    let per_file_collapse = !diff.files.is_empty()
+        && raw.len() <= DIFF_STAGE2_CAP_BYTES
+        && file_hdr_bytes + hunk_hdr_bytes + total_hunks * 68 > target_cap;
+
+    let mut remaining_body_budget = if per_file_collapse {
+        target_cap.saturating_sub(file_hdr_bytes)
+    } else {
+        target_cap.saturating_sub(file_hdr_bytes + hunk_hdr_bytes)
+    };
+    let mut remaining_hunks = total_hunks;
+    let mut remaining_files = diff
+        .files
+        .iter()
+        .filter(|f| !f.hunks.is_empty())
+        .count()
+        .max(1);
+
+    let mut out: Vec<String> = Vec::new();
+    if let Some(m) = manifest {
+        out.push(m);
+    }
+    out.extend(preamble_lines);
+
+    for (fi, file) in diff.files.iter().enumerate() {
+        for &idx in &file.header_indices {
+            out.push(diff.lines[idx].to_string());
+        }
+        if file.hunks.is_empty() {
+            continue;
+        }
+
+        if per_file_collapse {
+            let file_budget = remaining_body_budget / remaining_files.max(1);
+            remaining_files = remaining_files.saturating_sub(1);
+
+            let first_hunk = &file.hunks[0];
+            let first_hdr = diff.lines[first_hunk.header_idx];
+            out.push(first_hdr.to_string());
+            let mut file_used = first_hdr.len() + 1;
+
+            let file_first_line = first_hunk
+                .body_indices
+                .first()
+                .copied()
+                .unwrap_or(first_hunk.header_idx + 1);
+            let file_last_line = file
+                .hunks
+                .last()
+                .and_then(|h| h.body_indices.last().copied().or(Some(h.header_idx)))
+                .unwrap_or(file_first_line);
+
+            let reserve_marker = 70usize;
+            let usable = file_budget.saturating_sub(reserve_marker);
+            let mut file_kept = vec![false; diff.lines.len()];
+            let mut kept_cnt = 0usize;
+            let mut actionable_cnt = 0usize;
+            let mut saw_unkept_prefix = false;
+
+            for &idx in &first_hunk.body_indices {
+                let text = diff.lines[idx];
+                let is_redacted = text.contains("[REDACTED_BY_MONAA_GUARD]");
+                let is_actionable = is_actionable_anchor_line(text);
+                let critical = is_redacted || (is_actionable && actionable_cnt < 4);
+                let changed = (text.starts_with('+') || text.starts_with('-'))
+                    && !is_low_priority_diff_line(text);
+                let allow_non_critical = !saw_unkept_prefix && changed && kept_cnt < 2;
+                let cap = if critical {
+                    file_budget.max(600)
+                } else {
+                    usable.saturating_sub(if saw_unkept_prefix { reserve_marker } else { 0 })
+                };
+                if (critical || allow_non_critical)
+                    && file_used.saturating_add(text.len() + 1) <= cap
+                {
+                    file_kept[idx] = true;
+                    file_used = file_used.saturating_add(text.len() + 1);
+                    kept_cnt += 1;
+                    if is_actionable {
+                        actionable_cnt += 1;
+                    }
+                } else {
+                    saw_unkept_prefix = true;
+                }
+            }
+
+            let mut cur_li = file_first_line;
+            while cur_li <= file_last_line {
+                if file_kept[cur_li] {
+                    out.push(diff.lines[cur_li].to_string());
+                    cur_li += 1;
+                } else {
+                    let span_start = cur_li;
+                    let mut span_bytes = 0usize;
+                    while cur_li <= file_last_line && !file_kept[cur_li] {
+                        span_bytes = span_bytes.saturating_add(diff.lines[cur_li].len() + 1);
+                        cur_li += 1;
+                    }
+                    let span_end = cur_li - 1;
+                    let count = span_end.saturating_sub(span_start) + 1;
+                    let marker = format_folded_hunk_marker(span_start + 1, count);
+                    if span_bytes > marker.len() {
+                        out.push(marker.clone());
+                        file_used = file_used.saturating_add(marker.len() + 1);
+                        collapsed = collapsed.saturating_add(u64::try_from(count).unwrap_or(0));
+                    } else {
+                        for li in span_start..=span_end {
+                            out.push(diff.lines[li].to_string());
+                            file_used = file_used.saturating_add(diff.lines[li].len() + 1);
+                        }
+                    }
+                }
+            }
+            remaining_body_budget = remaining_body_budget.saturating_sub(file_used);
+            continue;
+        }
+
+        for (hi, hunk) in file.hunks.iter().enumerate() {
+            out.push(diff.lines[hunk.header_idx].to_string());
+            let entries = &preprocessed[fi][hi];
+            let hunk_share = remaining_body_budget / remaining_hunks.max(1);
+            remaining_hunks = remaining_hunks.saturating_sub(1);
+
+            let entries_bytes: usize = entries
+                .iter()
+                .map(|e| match e {
+                    DiffBodyEntry::OrigLine { text, .. } => text.len() + 1,
+                    DiffBodyEntry::SyntheticMarker { text, .. } => text.len() + 1,
+                })
+                .sum();
+
+            if entries_bytes <= hunk_share {
+                for e in entries {
+                    let line_s = match e {
+                        DiffBodyEntry::OrigLine { text, .. } => text,
+                        DiffBodyEntry::SyntheticMarker { text, .. } => text,
+                    };
+                    out.push(line_s.clone());
+                    remaining_body_budget = remaining_body_budget.saturating_sub(line_s.len() + 1);
+                }
+                continue;
+            }
+
+            // Budget-constrained hunk folding: keep leading actionable/redacted/changed lines up to hunk_share,
+            // coalescing the rest into a single compact recovery marker.
+            let mut keep_flags = vec![false; entries.len()];
+            let mut hunk_used = 0usize;
+            let reserve_for_marker = 70usize;
+            let usable_share = hunk_share.saturating_sub(reserve_for_marker);
+
+            let mut actionable_kept = 0usize;
+            for (ei, e) in entries.iter().enumerate() {
+                if let DiffBodyEntry::OrigLine { text, .. } = e {
+                    if text.contains("[REDACTED_BY_MONAA_GUARD]")
+                        || (is_actionable_anchor_line(text)
+                            && actionable_kept < 4
+                            && hunk_used.saturating_add(text.len() + 1) <= hunk_share.max(600))
+                    {
+                        keep_flags[ei] = true;
+                        hunk_used = hunk_used.saturating_add(text.len() + 1);
+                        if is_actionable_anchor_line(text) {
+                            actionable_kept += 1;
+                        }
+                    }
+                }
+            }
+            for (ei, e) in entries.iter().enumerate() {
+                if keep_flags[ei] {
+                    continue;
+                }
+                if let DiffBodyEntry::SyntheticMarker { text, .. } = e {
+                    if hunk_used.saturating_add(text.len() + 1) <= usable_share {
+                        keep_flags[ei] = true;
+                        hunk_used = hunk_used.saturating_add(text.len() + 1);
+                    }
+                }
+            }
+
+            if file.is_lockfile {
+                // Fold lockfile hunk bodies directly by raw index so markers never drop checksum/name offsets.
+                let mut lf_kept = vec![false; hunk.body_indices.len()];
+                let mut lf_used = 0usize;
+                for (bi, &raw_li) in hunk.body_indices.iter().enumerate() {
+                    let line_txt = diff.lines[raw_li];
+                    if (line_txt.contains("[REDACTED_BY_MONAA_GUARD]")
+                        || is_actionable_anchor_line(line_txt))
+                        && lf_used.saturating_add(line_txt.len() + 1) <= usable_share.max(120)
+                    {
+                        lf_kept[bi] = true;
+                        lf_used = lf_used.saturating_add(line_txt.len() + 1);
+                    }
+                }
+                let mut bi = 0usize;
+                while bi < hunk.body_indices.len() {
+                    if lf_kept[bi] {
+                        let s = diff.lines[hunk.body_indices[bi]].to_string();
+                        remaining_body_budget = remaining_body_budget.saturating_sub(s.len() + 1);
+                        out.push(s);
+                        bi += 1;
+                    } else {
+                        let span_start_raw = hunk.body_indices[bi];
+                        let mut span_bytes = 0usize;
+                        let span_start_bi = bi;
+                        while bi < hunk.body_indices.len() && !lf_kept[bi] {
+                            span_bytes = span_bytes
+                                .saturating_add(diff.lines[hunk.body_indices[bi]].len() + 1);
+                            bi += 1;
+                        }
+                        let span_end_raw = hunk.body_indices[bi - 1];
+                        let count = span_end_raw.saturating_sub(span_start_raw) + 1;
+                        let marker = format_folded_hunk_marker(span_start_raw + 1, count);
+                        if span_bytes > marker.len() {
+                            remaining_body_budget =
+                                remaining_body_budget.saturating_sub(marker.len() + 1);
+                            out.push(marker);
+                            collapsed = collapsed.saturating_add(u64::try_from(count).unwrap_or(0));
+                        } else {
+                            for k in span_start_bi..bi {
+                                let s = diff.lines[hunk.body_indices[k]].to_string();
+                                remaining_body_budget =
+                                    remaining_body_budget.saturating_sub(s.len() + 1);
+                                out.push(s);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
+            for (ei, e) in entries.iter().enumerate() {
+                if keep_flags[ei] {
+                    continue;
+                }
+                let DiffBodyEntry::OrigLine { text, .. } = e else {
+                    continue;
+                };
+                if text.starts_with(' ') || is_low_priority_diff_line(text) {
+                    continue;
+                }
+                if hunk_used.saturating_add(text.len() + 1) <= usable_share {
+                    keep_flags[ei] = true;
+                    hunk_used = hunk_used.saturating_add(text.len() + 1);
+                }
+            }
+
+            let mut ei = 0usize;
+            while ei < entries.len() {
+                if keep_flags[ei] {
+                    let s = match &entries[ei] {
+                        DiffBodyEntry::OrigLine { text, .. } => text.clone(),
+                        DiffBodyEntry::SyntheticMarker { text, .. } => text.clone(),
+                    };
+                    remaining_body_budget = remaining_body_budget.saturating_sub(s.len() + 1);
+                    out.push(s);
+                    ei += 1;
+                } else {
+                    let span_start = ei;
+                    let mut span_bytes = 0usize;
+                    let mut first_orig_idx: Option<usize> = None;
+                    let mut last_orig_idx: Option<usize> = None;
+                    while ei < entries.len() && !keep_flags[ei] {
+                        match &entries[ei] {
+                            DiffBodyEntry::OrigLine { idx, text } => {
+                                span_bytes = span_bytes.saturating_add(text.len() + 1);
+                                if first_orig_idx.is_none() {
+                                    first_orig_idx = Some(*idx);
+                                }
+                                last_orig_idx = Some(*idx);
+                            }
+                            DiffBodyEntry::SyntheticMarker {
+                                text,
+                                start_idx,
+                                end_idx,
+                            } => {
+                                span_bytes = span_bytes.saturating_add(text.len() + 1);
+                                if first_orig_idx.is_none() {
+                                    first_orig_idx = Some(*start_idx);
+                                }
+                                last_orig_idx = Some(*end_idx);
+                            }
+                        }
+                        ei += 1;
+                    }
+                    if let (Some(s0), Some(e0)) = (first_orig_idx, last_orig_idx) {
+                        let start_1 = s0 + 1;
+                        let count = e0.saturating_sub(s0) + 1;
+                        let marker = format_folded_hunk_marker(start_1, count);
+                        if span_bytes > marker.len() {
+                            remaining_body_budget =
+                                remaining_body_budget.saturating_sub(marker.len() + 1);
+                            out.push(marker);
+                            collapsed = collapsed.saturating_add(u64::try_from(count).unwrap_or(0));
+                        } else {
+                            for entry in &entries[span_start..ei] {
+                                match entry {
+                                    DiffBodyEntry::OrigLine { text, .. } => {
+                                        remaining_body_budget =
+                                            remaining_body_budget.saturating_sub(text.len() + 1);
+                                        out.push(text.clone());
+                                    }
+                                    DiffBodyEntry::SyntheticMarker {
+                                        start_idx, end_idx, ..
+                                    } => {
+                                        for raw_li in *start_idx..=*end_idx {
+                                            let t = diff.lines[raw_li].to_string();
+                                            remaining_body_budget =
+                                                remaining_body_budget.saturating_sub(t.len() + 1);
+                                            out.push(t);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let joined = out.join("\n");
+    if joined.len() >= raw.len() {
+        return (raw.to_string(), 0);
+    }
+    (joined, collapsed)
 }
 
 fn is_brace_fn_signature_start(trimmed: &str) -> bool {
@@ -1479,6 +2402,11 @@ pub fn is_actionable_anchor_line(line: &str) -> bool {
     if lower.starts_with("error[e")
         || lower.starts_with("error:")
         || lower.contains(": error:")
+        || lower.contains(" ... fail")
+        || lower.contains(" ... failed")
+        || lower.contains("--- fail:")
+        || lower.starts_with("coverage failure:")
+        || line.contains("##[error]")
         || lower.contains("panicked at")
         || lower.starts_with("caused by:")
         || trimmed.starts_with("--> ")
@@ -1490,6 +2418,100 @@ pub fn is_actionable_anchor_line(line: &str) -> bool {
         return true;
     }
     has_file_line_col_span(trimmed)
+}
+
+fn contains_ci_word(lower: &str, needle: &str) -> bool {
+    let lb = lower.as_bytes();
+    let nb = needle.as_bytes();
+    if nb.is_empty() || nb.len() > lb.len() {
+        return false;
+    }
+    let is_word_char = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
+    let mut start = 0usize;
+    while let Some(rel) = lower[start..].find(needle) {
+        let abs = start + rel;
+        let before_ok = abs == 0 || !is_word_char(lb[abs - 1]);
+        let after_idx = abs + nb.len();
+        let after_ok = after_idx >= lb.len() || !is_word_char(lb[after_idx]);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
+/// Emits a deterministic 1-line CI/test log summary header retaining exact raw/error/fail/pass counts when `lines` looks like a CI or test log (`>= 25` lines).
+pub(crate) fn format_ci_log_summary(lines: &[&str]) -> Option<String> {
+    if lines.len() < 25 || lines.iter().any(|l| l.starts_with("diff --git ")) {
+        return None;
+    }
+    let first_non_empty = lines.iter().map(|l| l.trim()).find(|l| !l.is_empty())?;
+    if first_non_empty.starts_with('{')
+        || first_non_empty.starts_with('[')
+        || first_non_empty == "---"
+        || first_non_empty.starts_with('#')
+    {
+        return None;
+    }
+
+    let mut ci_signals = 0usize;
+    let mut error_lines = 0usize;
+    let mut failed_lines = 0usize;
+    let mut passed_lines = 0usize;
+
+    for &raw_line in lines {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let has_gh_ts = skip_leading_timestamp(trimmed).is_some()
+            || trimmed.contains("##[group]")
+            || trimmed.contains("##[error]");
+        let is_test_line = lower.contains(" ... ok")
+            || lower.contains(" ... fail")
+            || lower.contains("--- fail:")
+            || lower.contains("--- pass:")
+            || is_build_progress_boilerplate_line(trimmed);
+        if has_gh_ts || is_test_line {
+            ci_signals += 1;
+        }
+
+        if lower.contains("error:")
+            || lower.contains("error[")
+            || trimmed.contains("##[error]")
+            || contains_ci_word(&lower, "error")
+        {
+            error_lines += 1;
+        }
+        if lower.contains(" ... fail")
+            || lower.contains(" ... failed")
+            || lower.contains("--- fail:")
+            || trimmed.contains("\tFAIL")
+            || trimmed.starts_with("FAIL ")
+            || lower.starts_with("failures:")
+            || contains_ci_word(&lower, "failed")
+            || contains_ci_word(&lower, "fail")
+        {
+            failed_lines += 1;
+        }
+        if lower.contains(" ... ok")
+            || lower.contains("--- pass:")
+            || contains_ci_word(&lower, "passed")
+        {
+            passed_lines += 1;
+        }
+    }
+
+    if ci_signals < 3 {
+        return None;
+    }
+
+    Some(format!(
+        "[log summary: {} lines | error={error_lines} | fail={failed_lines} | ok={passed_lines}]",
+        lines.len()
+    ))
 }
 
 /// Counts actionable anchor lines (`error[E...]`, stack frames, `file:line:col` spans, failing tests, protected severities).
@@ -1567,6 +2589,10 @@ fn is_build_progress_boilerplate_line(trimmed: &str) -> bool {
     if is_actionable_anchor_line(trimmed) {
         return false;
     }
+    let body = skip_leading_timestamp(trimmed)
+        .and_then(|(_, end)| trimmed.get(end..))
+        .unwrap_or(trimmed)
+        .trim_start();
     [
         "Compiling ",
         "Checking ",
@@ -1579,8 +2605,8 @@ fn is_build_progress_boilerplate_line(trimmed: &str) -> bool {
         "Blocking waiting for file lock",
     ]
     .iter()
-    .any(|prefix| trimmed.starts_with(prefix))
-        || (trimmed.starts_with("test ") && trimmed.ends_with(" ... ok"))
+    .any(|prefix| body.starts_with(prefix))
+        || (body.starts_with("test ") && (body.ends_with(" ... ok") || body.contains(" ... ok (")))
 }
 
 fn match_duration_at(bytes: &[u8], pos: usize) -> Option<usize> {
@@ -1616,14 +2642,117 @@ fn match_duration_at(bytes: &[u8], pos: usize) -> Option<usize> {
     None
 }
 
+fn is_structural_or_kv_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with('#')
+        && !trimmed.starts_with("##[debug]")
+        && !trimmed.starts_with("##[endgroup]")
+        && !trimmed.starts_with("##[group]")
+    {
+        return true;
+    }
+    if trimmed.starts_with("+ ")
+        || trimmed.starts_with("- ")
+        || trimmed.starts_with("* ")
+        || trimmed.starts_with("> ")
+        || trimmed.starts_with('|')
+        || trimmed.starts_with('<')
+        || trimmed.starts_with("@@ ")
+        || trimmed.starts_with("diff --git ")
+        || trimmed.starts_with("--- ")
+        || trimmed.starts_with("+++ ")
+        || trimmed == "---"
+        || trimmed == "{"
+        || trimmed == "}"
+        || trimmed == "},"
+        || trimmed == "["
+        || trimmed == "]"
+        || trimmed == "],"
+    {
+        return true;
+    }
+    if (trimmed.starts_with('+') || trimmed.starts_with('-'))
+        && trimmed.len() > 1
+        && !trimmed.starts_with("--")
+    {
+        return true;
+    }
+    if trimmed.starts_with('[') && trimmed.ends_with(']') {
+        return true;
+    }
+    if trimmed.ends_with(':')
+        || trimmed.ends_with('{')
+        || trimmed.ends_with('}')
+        || trimmed.ends_with(';')
+    {
+        return true;
+    }
+    if let Some((k, _)) = trimmed.split_once(": ") {
+        let key = k.trim();
+        let is_clean_key = !key.is_empty()
+            && !key.contains(char::is_whitespace)
+            && !key.contains(']')
+            && !key.contains('/')
+            && key.bytes().all(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b'"' | b'\'')
+            });
+        let is_log_prefix = matches!(
+            key.to_ascii_lowercase().as_str(),
+            "url" | "trace" | "info" | "warn" | "error" | "debug"
+        );
+        if is_clean_key && !is_log_prefix {
+            return true;
+        }
+    }
+    if trimmed.contains(" = ") {
+        return true;
+    }
+    let mut digits_end = 0usize;
+    let b = trimmed.as_bytes();
+    while digits_end < b.len() && b[digits_end].is_ascii_digit() {
+        digits_end += 1;
+    }
+    digits_end > 0
+        && b.get(digits_end).is_some_and(|&c| c == b'.' || c == b')')
+        && b.get(digits_end + 1) == Some(&b' ')
+}
+
+fn looks_like_untagged_log_line(trimmed: &str) -> bool {
+    trimmed.contains("INFO")
+        || trimmed.contains("DEBUG")
+        || trimmed.contains("TRACE")
+        || trimmed.contains("pid=")
+        || trimmed.contains("req_id=")
+        || trimmed.contains("trace=")
+        || trimmed.contains("latency=")
+        || trimmed.contains("dur=")
+}
+
 fn normalize_log_dedup_key(cleaned_line: &str, allow_hex_without_ts: bool) -> (String, bool, bool) {
     let bytes = cleaned_line.as_bytes();
     let trimmed_start = cleaned_line.trim_start();
     let ts_span = skip_leading_timestamp(cleaned_line);
     let has_ts = ts_span.is_some();
 
+    let post_ts = ts_span
+        .and_then(|(_, end)| cleaned_line.get(end..))
+        .unwrap_or(trimmed_start)
+        .trim_start();
+
+    let ts_protected = post_ts.starts_with('{')
+        || post_ts.starts_with('"')
+        || post_ts.starts_with("+ ")
+        || post_ts.starts_with("- ");
+    if (has_ts && ts_protected) || (!has_ts && is_structural_or_kv_line(post_ts)) {
+        return (cleaned_line.to_string(), false, false);
+    }
+
     if !has_ts
         && (!allow_hex_without_ts
+            || !looks_like_untagged_log_line(trimmed_start)
             || trimmed_start.starts_with('"')
             || trimmed_start.starts_with('{'))
     {
@@ -1778,6 +2907,20 @@ pub fn compact_text_payload(raw_input: &str) -> (String, u64, u64) {
                 if (b > 0 || l > 0) && s.len() < raw_input.len() {
                     return (s, b, l);
                 }
+            }
+        }
+    }
+
+    if raw.len() >= DIFF_SKELETON_MIN_BYTES && is_unified_diff(raw) {
+        let build_hits = raw
+            .lines()
+            .take(250)
+            .filter(|l| is_build_progress_boilerplate_line(l.trim_start()))
+            .count();
+        if raw.starts_with("diff --git ") || build_hits < 3 {
+            let (diff_skel, diff_folded) = fold_git_diff_skeleton(raw);
+            if diff_skel.len() < raw_input.len() && (diff_folded > 0 || diff_skel != raw) {
+                return (diff_skel, 0, diff_folded);
             }
         }
     }
@@ -1952,7 +3095,19 @@ pub fn compact_text_payload(raw_input: &str) -> (String, u64, u64) {
         }
 
         let (dedup_key, has_log_norm, has_ts) = normalize_log_dedup_key(&cleaned, !preserve_indent);
-        if prev_line.as_deref() == Some(cleaned.as_str()) {
+        let structural_protected = if has_ts {
+            let pt = skip_leading_timestamp(&cleaned)
+                .and_then(|(_, end)| cleaned.get(end..))
+                .unwrap_or(cleaned.as_str())
+                .trim_start();
+            pt.starts_with('{')
+                || pt.starts_with('"')
+                || pt.starts_with("+ ")
+                || pt.starts_with("- ")
+        } else {
+            is_structural_or_kv_line(&cleaned)
+        };
+        if !structural_protected && prev_line.as_deref() == Some(cleaned.as_str()) {
             if similar_repeat_run > 0 {
                 flush_repeats(
                     &mut out_lines,
@@ -1966,7 +3121,10 @@ pub fn compact_text_payload(raw_input: &str) -> (String, u64, u64) {
             loop_collapsed = loop_collapsed.saturating_add(1);
             continue;
         }
-        if has_log_norm && prev_dedup_key.as_deref() == Some(dedup_key.as_str()) {
+        if !structural_protected
+            && has_log_norm
+            && prev_dedup_key.as_deref() == Some(dedup_key.as_str())
+        {
             if exact_repeat_run > 0 {
                 flush_repeats(
                     &mut out_lines,
@@ -1992,7 +3150,7 @@ pub fn compact_text_payload(raw_input: &str) -> (String, u64, u64) {
             similar_end_line,
         );
 
-        if !preserve_indent || has_ts {
+        if has_ts && !structural_protected {
             let count = seen_counts.entry(dedup_key.clone()).or_insert(0);
             *count = count.saturating_add(1);
             if *count > 2 && cleaned.len() >= 16 {
@@ -2016,8 +3174,15 @@ pub fn compact_text_payload(raw_input: &str) -> (String, u64, u64) {
         similar_end_line,
     );
 
+    let raw_lines_vec: Vec<&str> = raw.lines().collect();
+    let ci_summary = if bloat_total > 0 || loop_collapsed > 0 {
+        format_ci_log_summary(&raw_lines_vec)
+    } else {
+        None
+    };
+
     let joined_raw = out_lines.join("\n");
-    let joined = if preserve_indent {
+    let mut joined = if preserve_indent {
         let mut s = joined_raw
             .trim_end_matches([' ', '\t', '\r', '\n'])
             .to_string();
@@ -2028,6 +3193,11 @@ pub fn compact_text_payload(raw_input: &str) -> (String, u64, u64) {
     } else {
         joined_raw.trim().to_string()
     };
+    if let Some(hdr) = ci_summary {
+        if hdr.len().saturating_add(1).saturating_add(joined.len()) < raw_input.len() {
+            joined = format!("{hdr}\n{joined}");
+        }
+    }
     if joined.len() >= raw_input.len() {
         (raw_input.to_string(), 0, 0)
     } else {
@@ -2691,5 +3861,271 @@ mod tests {
         assert!(out.contains("queue=120ms"));
         assert!(out.contains("queue=240ms"));
         assert_eq!(out.matches("Traceback (most recent call last)").count(), 2);
+    }
+
+    #[test]
+    fn noq_diff_preserves_headers_manifest_and_achieves_high_reduction() {
+        let mut diff = String::new();
+        for (idx, path) in [
+            "crates/core/auth.rs",
+            "crates/core/old_router.rs",
+            "assets/logo.png",
+        ]
+        .iter()
+        .enumerate()
+        {
+            diff.push_str(&format!(
+                "diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\n"
+            ));
+            if idx == 1 {
+                diff.push_str("rename from crates/core/legacy_router.rs\nrename to crates/core/old_router.rs\n");
+            }
+            if idx == 2 {
+                diff.push_str(
+                    "new file mode 100644\nBinary files /dev/null and b/assets/logo.png differ\n",
+                );
+                continue;
+            }
+            diff.push_str(&format!(
+                "--- a/{path}\n+++ b/{path}\n@@ -10,42 +10,45 @@ fn handler() {{\n"
+            ));
+            for i in 0..38 {
+                diff.push_str(&format!(
+                    "     let unchanged_step_{i} = config.step({i});\n"
+                ));
+            }
+            diff.push_str("+    let enforced_limit = 256;\n-    let old_limit = 64;\n");
+        }
+        let (out, metrics) = compact_text_with_metrics(&diff);
+        assert!(out.contains(
+            "Files changed (3): crates/core/auth.rs, crates/core/old_router.rs, assets/logo.png"
+        ));
+        assert!(out.contains("diff --git a/crates/core/auth.rs b/crates/core/auth.rs"));
+        assert!(out.contains("rename from crates/core/legacy_router.rs"));
+        assert!(out.contains("rename to crates/core/old_router.rs"));
+        assert!(out.contains("new file mode 100644"));
+        assert!(out.contains("Binary files /dev/null and b/assets/logo.png differ"));
+        assert!(out.contains("[folded "));
+        assert_eq!(out.matches("+    let enforced_limit = 256;").count(), 2);
+        assert_eq!(out.matches("-    let old_limit = 64;").count(), 2);
+        assert!(
+            metrics.compacted_bytes * 100 <= metrics.raw_bytes * 35,
+            "expected >=65% reduction, got {} / {}",
+            metrics.compacted_bytes,
+            metrics.raw_bytes
+        );
+
+        // >20 KB NOQ diff still engages budget folding >=65% reduction while preserving manifest and headers.
+        let mut large_diff = diff.clone();
+        large_diff.push_str(
+            "diff --git a/crates/core/generated_table.rs b/crates/core/generated_table.rs\n\
+             index 4444444..5555555 100644\n\
+             --- a/crates/core/generated_table.rs\n\
+             +++ b/crates/core/generated_table.rs\n\
+             @@ -1,450 +1,450 @@\n",
+        );
+        for idx in 0..450 {
+            large_diff.push_str(&format!(
+                "+pub const GENERATED_ENTRY_{idx}: usize = {};\n",
+                idx * 17
+            ));
+        }
+        assert!(large_diff.len() > SKELETON_THRESHOLD_BYTES);
+        let (large_out, large_metrics) = compact_text_with_metrics(&large_diff);
+        assert!(large_out.contains(
+            "Files changed (4): crates/core/auth.rs, crates/core/old_router.rs, assets/logo.png, crates/core/generated_table.rs"
+        ));
+        assert!(large_out.contains("diff --git a/crates/core/auth.rs b/crates/core/auth.rs"));
+        assert!(large_out.contains("rename from crates/core/legacy_router.rs"));
+        assert!(large_out.contains("new file mode 100644"));
+        assert!(large_out.contains("Binary files /dev/null and b/assets/logo.png differ"));
+        assert!(large_out.contains("[folded "));
+        assert!(
+            large_metrics.compacted_bytes * 100 <= large_metrics.raw_bytes * 35,
+            "expected >=65% reduction on >20KB NOQ diff, got {} / {}",
+            large_metrics.compacted_bytes,
+            large_metrics.raw_bytes
+        );
+    }
+
+    #[test]
+    fn id92_markdown_runbook_kv_numbers_never_deduped() {
+        let mut md = String::from("# Policy Action Inputs\n\n");
+        for i in 0..5 {
+            md.push_str(&format!(
+                "### input_{i}\n+ description: 'Timeout threshold {i}'\n+ required: false\n+ default: \"100\"\n\n"
+            ));
+        }
+        md.push_str("### input_retries\n+ description: 'Max backoff ms'\n+ required: false\n+ default: \"1000\"\n");
+        let (out, _) = compact_text_with_metrics(&md);
+        assert!(out.contains("+ default: \"100\""));
+        assert!(out.contains("+ default: \"1000\""));
+        assert_eq!(out.matches("+ required: false").count(), 6);
+    }
+
+    #[test]
+    fn folded_diff_markers_roundtrip_1_to_1_and_ci_log_summary_matches_exact_counts() {
+        let mut diff = String::new();
+        for f in ["src/a.rs", "src/b.rs", "src/c.rs"] {
+            diff.push_str(&format!(
+                "diff --git a/{f} b/{f}\nindex 1111111..2222222 100644\n--- a/{f}\n+++ b/{f}\n@@ -1,40 +1,40 @@\n"
+            ));
+            for i in 0..30 {
+                diff.push_str(&format!(" let ctx_line_{i} = {i};\n"));
+            }
+            diff.push_str("+let changed_line = 99;\n");
+        }
+        let raw_lines: Vec<&str> = diff.lines().collect();
+        let (compacted, _) = compact_text_with_metrics(&diff);
+        let mut vault = crate::recovery::EphemeralRecoveryVault::new();
+        let receipt = vault.spool(&diff).ok();
+        assert!(receipt.is_some());
+        let rid = receipt.map(|r| r.recovery_id).unwrap_or_default();
+
+        let mut checked_markers = 0usize;
+        for line in compacted.lines() {
+            if let Some(rest) = line.strip_prefix("[folded ") {
+                if let Some(coord_part) = rest.split("monaa_recover_lines(").nth(1) {
+                    let nums: Vec<usize> = coord_part
+                        .trim_end_matches(")]")
+                        .split(',')
+                        .filter_map(|s| s.trim().parse::<usize>().ok())
+                        .collect();
+                    assert_eq!(nums.len(), 2, "bad marker args: {line}");
+                    let (start_line, limit) = (nums[0], nums[1]);
+                    let rec = vault.recover_lines(&rid, start_line, limit, None).ok();
+                    assert!(rec.is_some());
+                    let content = rec.map(|r| r.content).unwrap_or_default();
+                    let expected = raw_lines[start_line - 1..start_line - 1 + limit].join("\n");
+                    assert_eq!(content, expected, "1:1 mismatch on {line}");
+                    checked_markers += 1;
+                }
+            }
+        }
+        assert!(checked_markers >= 3);
+
+        let mut ci_log = String::new();
+        for i in 0..40 {
+            ci_log.push_str(&format!(
+                "2026-12-18T10:09:{:02}.100Z test suite::unit_{i} ... ok (4ms)\n",
+                i % 60
+            ));
+        }
+        for i in 0..5 {
+            ci_log.push_str(&format!(
+                "2026-12-18T10:10:{:02}.200Z test suite::bad_{i} ... fail (9ms)\n",
+                i % 60
+            ));
+        }
+        ci_log.push_str("2026-12-18T10:10:59.000Z error: process exited with status 1\n");
+        let (ci_out, _) = compact_text_with_metrics(&ci_log);
+        assert!(ci_out.starts_with("[log summary: 46 lines | error=1 | fail=5 | ok=40]"));
+        assert_eq!(ci_out.matches(" ... fail").count(), 5);
+    }
+
+    #[test]
+    fn noq_diff_under_20kb_preserves_all_changed_code_lines_and_folds_only_context_lock_bloat() {
+        let mut diff = String::new();
+        // File 1: 2 hunks with multiple real +/- code changes (must NOT be collapsed by per_file_collapse)
+        diff.push_str(
+            "diff --git a/src/router.rs b/src/router.rs\n\
+             index 1111111..2222222 100644\n\
+             --- a/src/router.rs\n\
+             +++ b/src/router.rs\n\
+             @@ -10,6 +10,7 @@ pub fn route_a() {\n\
+              let keep_a = 1;\n\
+             -let timeout_ms = 500;\n\
+             +let timeout_ms = 1250;\n\
+              let keep_b = 2;\n\
+             @@ -80,8 +81,9 @@ pub fn route_b() {\n\
+              let keep_c = 3;\n\
+             -let max_retries = 2;\n\
+             +let max_retries = 5;\n\
+             +let jitter_pct = 15;\n",
+        );
+        // File 2: >3 unchanged context lines + changed +/- lines + vendor bloat
+        diff.push_str(
+            "diff --git a/src/cache.rs b/src/cache.rs\n\
+             index 3333333..4444444 100644\n\
+             --- a/src/cache.rs\n\
+             +++ b/src/cache.rs\n\
+             @@ -1,20 +1,22 @@ pub fn warm_cache() {\n",
+        );
+        for i in 0..16 {
+            diff.push_str(&format!(" let ctx_cache_{i} = slot({i});\n"));
+        }
+        diff.push_str(
+            "-let cache_ttl_secs = 60;\n\
+             +let cache_ttl_secs = 300;\n\
+             +node_modules/left-pad/index.js\n\
+             +node_modules/left-pad/package.json\n",
+        );
+        // File 3: 24 changed '+' lines (must all survive <20KB without 24% target_cap eviction)
+        diff.push_str(
+            "diff --git a/src/policy.rs b/src/policy.rs\n\
+             index 5555555..6666666 100644\n\
+             --- a/src/policy.rs\n\
+             +++ b/src/policy.rs\n\
+             @@ -1,3 +1,27 @@\n",
+        );
+        for i in 0..24 {
+            diff.push_str(&format!("+pub const POLICY_RULE_{i}: u32 = {};\n", 100 + i));
+        }
+        // File 4: Cargo.lock changes still fold to +pkg@ver
+        diff.push_str(
+            "diff --git a/Cargo.lock b/Cargo.lock\n\
+             index 7777777..8888888 100644\n\
+             --- a/Cargo.lock\n\
+             +++ b/Cargo.lock\n\
+             @@ -100,6 +100,6 @@\n\
+             -[[package]]\n\
+             -name = \"old-crate\"\n\
+             -version = \"0.1.0\"\n\
+             +[[package]]\n\
+             +name = \"new-crate\"\n\
+             +version = \"0.2.3\"\n",
+        );
+
+        assert!(diff.len() >= DIFF_SKELETON_MIN_BYTES);
+        assert!(diff.len() <= SKELETON_THRESHOLD_BYTES);
+
+        let (out, metrics) = compact_text_with_metrics(&diff);
+        assert!(metrics.compacted_bytes <= metrics.raw_bytes);
+        assert!(out
+            .contains("Files changed (4): src/router.rs, src/cache.rs, src/policy.rs, Cargo.lock"));
+        assert!(out.contains("diff --git a/src/router.rs b/src/router.rs"));
+        assert!(out.contains("diff --git a/src/policy.rs b/src/policy.rs"));
+
+        // 100% of real changed +/- non-lockfile code lines preserved across ALL files & hunks
+        for expected_line in [
+            "-let timeout_ms = 500;",
+            "+let timeout_ms = 1250;",
+            "-let max_retries = 2;",
+            "+let max_retries = 5;",
+            "+let jitter_pct = 15;",
+            "-let cache_ttl_secs = 60;",
+            "+let cache_ttl_secs = 300;",
+        ] {
+            assert!(
+                out.contains(expected_line),
+                "lost changed code line `{expected_line}` in <20KB NOQ diff:\n{out}"
+            );
+        }
+        for i in 0..24 {
+            let needle = format!("+pub const POLICY_RULE_{i}: u32 = {};", 100 + i);
+            assert!(
+                out.contains(&needle),
+                "lost changed line `{needle}` in <20KB NOQ diff:\n{out}"
+            );
+        }
+
+        // Unchanged >3 context run folded 1:1 recoverably, bloat folded, lockfile folded
+        assert!(
+            out.contains("[folded 14L (L"),
+            "expected folded context run:\n{out}"
+        );
+        assert!(out.contains("[compacted 2 build/vendor lines (node_modules/target/.git)]"));
+        assert!(out.contains("-old-crate@0.1.0"));
+        assert!(out.contains("+new-crate@0.2.3"));
     }
 }

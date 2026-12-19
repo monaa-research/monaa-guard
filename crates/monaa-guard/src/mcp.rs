@@ -28,7 +28,10 @@ use crate::policy::{
     PolicySource,
 };
 use crate::query_prune::prune_payload_with_query;
-use crate::recovery::{EphemeralRecoveryVault, DEFAULT_RECOVERY_LIMIT, MAX_RECOVERY_LIMIT};
+use crate::recovery::{
+    EphemeralRecoveryVault, DEFAULT_PATTERN_CONTEXT, DEFAULT_PATTERN_MAX_LINES,
+    DEFAULT_RECOVERY_LIMIT, MAX_PATTERN_CONTEXT, MAX_RECOVERY_LIMIT,
+};
 use crate::router::classify_effort;
 use crate::schema_pin::{scan_tools_list_poisoning, SchemaPinGuard};
 use crate::stats::{
@@ -1542,7 +1545,7 @@ pub fn standalone_mcp_tools() -> Vec<Value> {
 
 /// Returns the `monaa_recover_lines` MCP 2026-07-28 tool definition (full Glama TDQS or compact `--compact-schema`).
 pub fn monaa_recover_lines_tool_def(compact_schema: bool) -> Value {
-    let full = json!({
+    let mut full = json!({
         "name": "monaa_recover_lines",
         "title": "Recover Compacted Lines",
         "description": "Retrieves exact pre-compaction lines from a 32-slot volatile RAM ring with secrets redacted before storage without disk writes. Resolves `recovery_id` locally, filtering `contains` before `start_line` and `limit` paging, failing if unknown, evicted, or invalid. Skip on raw files or HTTP, and use `monaa_compact_payload` first.",
@@ -1608,6 +1611,36 @@ pub fn monaa_recover_lines_tool_def(compact_schema: bool) -> Value {
         }
     });
     if compact_schema {
+        if let Some(props) = full
+            .pointer_mut("/inputSchema/properties")
+            .and_then(Value::as_object_mut)
+        {
+            props.insert(
+                "pattern".to_string(),
+                json!({
+                    "type": "string",
+                    "description": "OR terms."
+                }),
+            );
+            props.insert(
+                "context_lines".to_string(),
+                json!({
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 5,
+                    "description": "Context."
+                }),
+            );
+            props.insert(
+                "max_lines".to_string(),
+                json!({
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 120,
+                    "description": "Max."
+                }),
+            );
+        }
         compact_single_tool(full)
     } else {
         full
@@ -1615,44 +1648,47 @@ pub fn monaa_recover_lines_tool_def(compact_schema: bool) -> Value {
 }
 
 const COMPACT_TOOL_DESCRIPTIONS: &[(&str, &str)] = &[
-    ("monaa_check_command_safety", "Audit call safety."),
-    ("monaa_compact_payload", "Compact text payload."),
-    ("monaa_savings_report", "Read savings ledger."),
-    ("monaa_doctor", "Check latency and custody."),
-    ("monaa_inspect_policy", "Inspect wire policy."),
-    ("monaa_route_effort", "Route effort tier."),
-    ("monaa_evict_history", "Prune stale turns."),
-    ("monaa_recover_lines", "Recover spooled lines."),
+    ("monaa_check_command_safety", "Audit call."),
+    ("monaa_compact_payload", "Compact text."),
+    ("monaa_savings_report", "Savings ledger."),
+    ("monaa_doctor", "Check health."),
+    ("monaa_inspect_policy", "Inspect policy."),
+    ("monaa_route_effort", "Route effort."),
+    ("monaa_evict_history", "Prune history."),
+    ("monaa_recover_lines", "Recover lines."),
     ("monaa_connect", "Connect."),
-    ("monaa_compact_github_pr", "Compact GitHub PR diff."),
-    ("monaa_compact_url_or_gist", "Compact URL or gist."),
+    ("monaa_compact_github_pr", "Compact PR."),
+    ("monaa_compact_url_or_gist", "Compact URL."),
 ];
 
 const COMPACT_PROP_DESCRIPTIONS: &[(&str, &str)] = &[
-    ("monaa_check_command_safety.tool_name", "Tool name."),
+    ("monaa_check_command_safety.tool_name", "Tool."),
     ("monaa_check_command_safety.candidate_input", "Input."),
     ("monaa_check_command_safety.path", "Path."),
-    ("monaa_compact_payload.payload", "Raw text."),
-    ("monaa_compact_payload.record_savings", "Save metrics."),
-    ("monaa_doctor.iterations", "Iterations."),
+    ("monaa_compact_payload.payload", "Text."),
+    ("monaa_compact_payload.record_savings", "Save."),
+    ("monaa_doctor.iterations", "Runs."),
     ("monaa_inspect_policy.section", "Section."),
     ("monaa_route_effort.prompt", "Prompt."),
-    ("monaa_route_effort.payload_tokens", "Context tokens."),
-    ("monaa_route_effort.error_lines", "Error lines."),
-    ("monaa_route_effort.security_triggered", "Security flag."),
-    ("monaa_evict_history.turns", "Turn list."),
-    ("monaa_evict_history.max_tokens", "Token cap."),
-    ("monaa_evict_history.keep_recent", "Kept tail."),
-    ("monaa_recover_lines.recovery_id", "Vault ID."),
-    ("monaa_recover_lines.start_line", "Start line."),
-    ("monaa_recover_lines.limit", "Line limit."),
-    ("monaa_recover_lines.contains", "Filter text."),
-    ("monaa_connect.plan", "Tier"),
-    ("monaa_connect.email", "Mail"),
-    ("monaa_connect.github_username", "User"),
-    ("monaa_compact_github_pr.url", "PR URL."),
+    ("monaa_route_effort.payload_tokens", "Tokens."),
+    ("monaa_route_effort.error_lines", "Errors."),
+    ("monaa_route_effort.security_triggered", "Security."),
+    ("monaa_evict_history.turns", "Turns."),
+    ("monaa_evict_history.max_tokens", "Budget."),
+    ("monaa_evict_history.keep_recent", "Tail."),
+    ("monaa_recover_lines.recovery_id", "ID."),
+    ("monaa_recover_lines.start_line", "Start."),
+    ("monaa_recover_lines.limit", "Limit."),
+    ("monaa_recover_lines.contains", "Filter."),
+    ("monaa_recover_lines.pattern", "OR terms."),
+    ("monaa_recover_lines.context_lines", "Context."),
+    ("monaa_recover_lines.max_lines", "Max."),
+    ("monaa_connect.plan", "Tier."),
+    ("monaa_connect.email", "Mail."),
+    ("monaa_connect.github_username", "User."),
+    ("monaa_compact_github_pr.url", "URL."),
     ("monaa_compact_github_pr.mode", "Mode."),
-    ("monaa_compact_url_or_gist.url", "HTTPS URL."),
+    ("monaa_compact_url_or_gist.url", "URL."),
     ("monaa_compact_url_or_gist.mode", "Mode."),
 ];
 
@@ -1742,7 +1778,13 @@ pub fn is_compact_schema_env_enabled() -> bool {
 pub fn standalone_mcp_tools_compact() -> Vec<Value> {
     standalone_mcp_tools()
         .into_iter()
-        .map(compact_single_tool)
+        .map(|tool| {
+            if tool.get("name").and_then(Value::as_str) == Some("monaa_recover_lines") {
+                monaa_recover_lines_tool_def(true)
+            } else {
+                compact_single_tool(tool)
+            }
+        })
         .collect()
 }
 
@@ -1914,7 +1956,10 @@ fn call_compact_payload(
     };
 
     let (final_text, metrics, spooled_id, query_pruned_used) = if let Some(ref q) = query_opt {
-        let budget = budget_opt.unwrap_or(1_200);
+        let budget = budget_opt.unwrap_or_else(|| {
+            let est = raw.len().div_ceil(3);
+            (est.saturating_mul(24) / 100).clamp(180, 1_300)
+        });
         let pre_spool = vault.and_then(|v| v.spool(raw).ok()).map(|r| r.recovery_id);
         let pruned = prune_payload_with_query(raw, q, budget, pre_spool.as_deref());
         let raw_bytes = u64::try_from(raw.len()).unwrap_or(u64::MAX);
@@ -1936,11 +1981,44 @@ fn call_compact_payload(
             (pruned.compacted_text, m, pre_spool, true)
         } else {
             let (t, m) = compact_text_with_metrics(raw);
+            let (t, m) = if t.len() > raw.len() {
+                (
+                    raw.to_string(),
+                    crate::compactor::CompactionMetrics {
+                        raw_bytes,
+                        compacted_bytes: raw_bytes,
+                        bytes_saved: 0,
+                        tokens_saved: 0,
+                        preserved_anchors_count: 1,
+                        bloat_lines_stripped: 0,
+                        loop_echoes_collapsed: 0,
+                    },
+                )
+            } else {
+                (t, m)
+            };
             let sid = if m.bytes_saved > 0 { pre_spool } else { None };
             (t, m, sid, false)
         }
     } else {
         let (t, m) = compact_text_with_metrics(raw);
+        let raw_bytes = u64::try_from(raw.len()).unwrap_or(u64::MAX);
+        let (t, m) = if t.len() > raw.len() {
+            (
+                raw.to_string(),
+                crate::compactor::CompactionMetrics {
+                    raw_bytes,
+                    compacted_bytes: raw_bytes,
+                    bytes_saved: 0,
+                    tokens_saved: 0,
+                    preserved_anchors_count: 1,
+                    bloat_lines_stripped: 0,
+                    loop_echoes_collapsed: 0,
+                },
+            )
+        } else {
+            (t, m)
+        };
         let sid = if m.bytes_saved > 0 {
             vault.and_then(|v| v.spool(raw).ok()).map(|r| r.recovery_id)
         } else {
@@ -2052,8 +2130,54 @@ fn call_recover_lines(vault: &EphemeralRecoveryVault, id: Value, args: &Value) -
         }
     };
 
-    match vault.recover_lines(recovery_id, start_line, limit, contains) {
-        Ok(res) => match serde_json::to_value(res) {
+    let pattern = match args.get("pattern") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => {
+            return jsonrpc_err_val(id, -32602, "monaa_recover_lines `pattern` must be a string");
+        }
+    };
+
+    let context_lines = match args.get("context_lines") {
+        None | Some(Value::Null) => DEFAULT_PATTERN_CONTEXT,
+        Some(v) => match v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+            Some(n) => n.min(MAX_PATTERN_CONTEXT),
+            None => {
+                return jsonrpc_err_val(
+                    id,
+                    -32602,
+                    "monaa_recover_lines `context_lines` must be integer 0..=5",
+                );
+            }
+        },
+    };
+
+    let max_lines = match args.get("max_lines") {
+        None | Some(Value::Null) => DEFAULT_PATTERN_MAX_LINES,
+        Some(v) => match v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+            Some(n) if n >= 1 => n.min(MAX_RECOVERY_LIMIT),
+            _ => {
+                return jsonrpc_err_val(
+                    id,
+                    -32602,
+                    "monaa_recover_lines `max_lines` must be integer >= 1 (server-capped at 120)",
+                );
+            }
+        },
+    };
+
+    let has_pattern = pattern
+        .map(|p| p.split('|').any(|t| !t.trim().is_empty()))
+        .unwrap_or(false);
+
+    let res = if has_pattern {
+        vault.recover_pattern(recovery_id, pattern.unwrap_or(""), context_lines, max_lines)
+    } else {
+        vault.recover_lines(recovery_id, start_line, limit, contains)
+    };
+
+    match res {
+        Ok(r) => match serde_json::to_value(r) {
             Ok(structured) => tool_ok(id, structured),
             Err(e) => jsonrpc_err_val(id, -32603, &format!("recovery encode error: {e}")),
         },
@@ -3436,7 +3560,17 @@ mod tests {
                     .and_then(Value::as_object)
                     .cloned()
                     .unwrap_or_default();
-                assert_eq!(compact_props.len(), full_props.len());
+                if tname == "monaa_recover_lines" {
+                    assert_eq!(compact_props.len(), full_props.len() + 3);
+                    for ext in ["pattern", "context_lines", "max_lines"] {
+                        let ep = compact_props.get(ext).unwrap_or(&Value::Null);
+                        let ed = ep.get("description").and_then(Value::as_str).unwrap_or("");
+                        let ewc = count_words(ed);
+                        assert!((1..=10).contains(&ewc));
+                    }
+                } else {
+                    assert_eq!(compact_props.len(), full_props.len());
+                }
                 for (prop_name, full_p) in full_props {
                     let compact_p = compact_props.get(prop_name).unwrap_or(&Value::Null);
                     assert_eq!(compact_p.get("type"), full_p.get("type"));
@@ -3585,6 +3719,23 @@ mod tests {
                 .and_then(|v| v.pointer("/result/structuredContent/content"))
                 .and_then(Value::as_str),
             Some("beta err line")
+        );
+
+        let pat_req = json!({
+            "jsonrpc": "2.0", "id": 109, "method": "tools/call",
+            "params": { "name": "monaa_recover_lines", "arguments": { "recovery_id": spool_rec, "pattern": "alpha|gamma", "context_lines": 0, "max_lines": 10 } }
+        });
+        let pat_full =
+            handle_standalone_mcp_request_with_vault(&mut wg, Some(&mut vault), &pat_req, false);
+        let pat_compact =
+            handle_standalone_mcp_request_with_vault(&mut wg, Some(&mut vault), &pat_req, true);
+        assert_eq!(pat_compact, pat_full);
+        assert_eq!(
+            pat_full
+                .as_ref()
+                .and_then(|v| v.pointer("/result/structuredContent/matched_lines"))
+                .and_then(Value::as_u64),
+            Some(2)
         );
     }
 

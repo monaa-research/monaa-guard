@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Published release version to verify (e.g. 0.3.1)'
+        description: 'Published release version to verify (e.g. 0.3.3)'
         required: false
-        default: '0.3.1'
+        default: '0.3.3'
 
 permissions:
   contents: read
@@ -23,7 +23,7 @@ jobs:
     steps:
       - id: ver
         env:
-          RAW_VER: ${{ inputs.version || '0.3.1' }}
+          RAW_VER: ${{ inputs.version || '0.3.3' }}
         run: |
           VER="${RAW_VER#v}"
           if ! printf '%s' "$VER" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
