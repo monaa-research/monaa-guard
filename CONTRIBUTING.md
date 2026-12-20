@@ -1,6 +1,6 @@
 # Contributing to `monaa-guard`
 
-Thank you for helping make AI coding agents safer, leaner, and faster. `monaa-guard` (`v0.3.3`) is an open-source `Apache-2.0` project maintained by **MONAA Systems & Research** (see [LICENSE](./LICENSE) and [NOTICE](./NOTICE)).
+Thank you for helping make AI coding agents safer, leaner, and faster. `monaa-guard` (`v0.3.4`) is an open-source `Apache-2.0` project maintained by **MONAA Systems & Research** (see [LICENSE](./LICENSE) and [NOTICE](./NOTICE)).
 
 ## Try Before You Contribute (3-Line Quickstart)
 

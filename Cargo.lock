@@ -628,7 +628,7 @@ dependencies = [
 
 [[package]]
 name = "monaa-guard"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "clap",
  "hex",
@@ -645,7 +645,7 @@ dependencies = [
 
 [[package]]
 name = "monaa-guard-wasm"
-version = "0.3.3"
+version = "0.3.4"
 
 [[package]]
 name = "once_cell"

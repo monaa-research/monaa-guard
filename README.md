@@ -3,17 +3,25 @@
 [![CI Passing](https://github.com/monaa-research/monaa-guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/monaa-research/monaa-guard/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/monaa-guard.svg?style=flat-square)](https://crates.io/crates/monaa-guard) [![npm](https://img.shields.io/npm/v/monaa-guard.svg?style=flat-square)](https://www.npmjs.com/package/monaa-guard)
 [![docs.rs](https://img.shields.io/docsrs/monaa-guard?style=flat-square)](https://docs.rs/monaa-guard)
-[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.3.3%20%C2%B7%2011%20tools-141413?style=flat-square)](https://registry.modelcontextprotocol.io/?search=monaa-guard)
+[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.3.4%20%C2%B7%2011%20tools-141413?style=flat-square)](https://registry.modelcontextprotocol.io/?search=monaa-guard)
 [![BOTERNITY MCP Index](https://boternity.com/mcp-index/badge.svg?name=io.github.monaa-research%2Fmonaa-guard)](https://boternity.com/mcp-index/server?name=io.github.monaa-research%2Fmonaa-guard)
+[![Jsonry Security Rank](https://img.shields.io/badge/Jsonry-%236%20of%203%2C222%20Security%20%C2%B7%20Docs%20A-10B981?style=flat-square)](https://jsonry.com/s/io.github.monaa-research/monaa-guard)
 [![MCP Marketplace](https://img.shields.io/badge/MCP%20Marketplace-10.0%2F10%20Security-10B981?style=flat-square)](https://mcp-marketplace.io/server/io-github-monaa-research-monaa-guard)
 [![Glama MCP Server](https://glama.ai/mcp/servers/monaa-research/monaa-guard/badges/score.svg)](https://glama.ai/mcp/servers/monaa-research/monaa-guard)
 [![M8ven Verified](https://m8ven.ai/badge/mcp/monaa-research/monaa-guard?variant=verified)](https://m8ven.ai/mcp/monaa-research/monaa-guard?s=readme)
 [![Monaa Guard MCP on mcprush](https://mcprush.com/badge/monaa-guard-mcp/score.svg)](https://mcprush.com/to/monaa-guard-mcp?ref=badge)
 [![monaa-guard — listed on Serverdex](https://serverdex.io/brand/badge-light.svg)](https://serverdex.io/server/io-github-monaa-research-monaa-guard?utm_source=badge)
-[![Release v0.3.3](https://img.shields.io/badge/release-v0.3.3-0EA5E9?style=flat-square)](https://github.com/monaa-research/monaa-guard/releases/tag/v0.3.3)
+[![Release v0.3.4](https://img.shields.io/badge/release-v0.3.4-0EA5E9?style=flat-square)](https://github.com/monaa-research/monaa-guard/releases/tag/v0.3.4)
 [![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-10B981?style=flat-square)](./LICENSE)
 [![Pure Safe Rust](https://img.shields.io/badge/Pure%20Safe%20Rust-forbid%20unsafe__code-F97316?style=flat-square)](./crates/monaa-guard/src/lib.rs)
 [![100% BYOK](https://img.shields.io/badge/100%25%20BYOK-0%20Keys%20Sent-10B981?style=flat-square)](#free-local-vs-cloud)
+
+<a href="https://jsonry.com/s/io.github.monaa-research/monaa-guard?ref=widget">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://jsonry.com/widget/io.github.monaa-research/monaa-guard.svg?theme=dark">
+    <img src="https://jsonry.com/widget/io.github.monaa-research/monaa-guard.svg?theme=light" alt="MONAA-Guard on Jsonry" width="440" height="188">
+  </picture>
+</a>
 
 **Stop Claude Code, Cursor & Antigravity from flooding context with `node_modules`, leaking `.env`, or running destructive shell commands.**
 Cut local MCP payload bloat free forever (**`80.1%` / `5.02x`** clean `o200k_base` tokens, **`64.7%`** net w/ `4,881`-tok 11-tool schema on [`./bench.sh`](./bench.sh), or `4,324` B / `1,032` `o200k` tok via `--compact-schema` default; **`84.48%` / `6.44x`** clean bytes; **`98.85%–99.3%`** on noisy build/tree logs; **`8–12 µs` p50 / `19–37 µs` p99** in-process wire checks with **`0.0%`** benign false positives) — or pair with optional cloud KV-prefix alignment (`M-PrefixLock`).
@@ -46,7 +54,7 @@ All local measurements below were executed in release mode against the pinned ma
    - In-process benign wire-frame latency across Cycle 16D+ release runs (`1,000` iters): **`8–12 us` p50 / `19–37 us` p99**.
 
 3. **Pinned Corpus `./bench.sh` (`tiktoken` `o200k_base` over `benchmarks/claims/manifest.json`):**
-   - `v0.3.3` deterministic runs (`monaa-guard mcp`): **`80.1%` / `5.02x` clean `o200k_base` token reduction (`64.7%` net w/ `4,881`-tok 11-tool `tools/list` schema; `--compact-schema` default via `setup` is `4,324` B / `1,032` `o200k` tok)** (`clean_code_sample.rs` `86.0%`, `clean_git_diff_sample.patch` `71.8%`, `clean_cargo_lock_sample.lock` `82.8%`, `clean_doc_non_inflation.md` `0.0%` non-inflation); separate noisy logs `noisy_cargo_build.log` (`99.0%`) and `noisy_tree_listing.txt` (`99.3%`); **`6/6` outputs `<= 8,000` tokens (`vs 3/6 raw`)**.
+   - `v0.3.4` deterministic runs (`monaa-guard mcp`): **`80.1%` / `5.02x` clean `o200k_base` token reduction (`64.7%` net w/ `4,881`-tok 11-tool `tools/list` schema; `--compact-schema` default via `setup` is `4,324` B / `1,032` `o200k` tok)** (`clean_code_sample.rs` `86.0%`, `clean_git_diff_sample.patch` `71.8%`, `clean_cargo_lock_sample.lock` `82.8%`, `clean_doc_non_inflation.md` `0.0%` non-inflation); separate noisy logs `noisy_cargo_build.log` (`99.0%`) and `noisy_tree_listing.txt` (`99.3%`); **`6/6` outputs `<= 8,000` tokens (`vs 3/6 raw`)**.
    - *Historical note:* Prior `README` figures (`76.4%` / `4.24x` clean, `68.7%` net of `4,566`-tok 7-tool schema) came from an older pre-tag `./bench.sh` snapshot and are not reproduced on the current tree.
 
 4. **Latency Scope (`In-Process` vs. `CLI Subprocess Hook` — never conflated):**
@@ -63,9 +71,17 @@ All local measurements below were executed in release mode against the pinned ma
 7. **Zero-Overlap Held-Out Generalization Suites (`MONAA-Real100-v4` & `MONAA-Real150-v5`, Strict Blind Scoring, `o200k_base`):**
    - **`MONAA-Real100-v4` (`100` fresh tasks, `0` overlap vs `v2`/`v3`):** `RAW` `98/100`, `QRY` `60/100`, **`QRY+REC` `95/100` strict solved** (`--compact-schema`: `-62.35%` `o200k`, `-50.79%` `$/solved`; CLI 0-schema: `-66.37%` `o200k`, `-54.43%` `$/solved`).
    - **`MONAA-Real150-v5` (`150` fresh tasks, `0` overlap vs `v2`/`v3`/`v4`):** `NOQ` **`146/150` (`97.33%`)** with **`75/75` PR diffs** (`37/37` `pr_diff_multianchor`) and **`QRY+REC` `140/150` (`93.33%`)** (`--compact-schema`: `-63.00%` `o200k`, `-51.15%` `$/solved`; CLI 0-schema: `-66.74%` `o200k`, `-54.61%` `$/solved`).
-   - **Workspace Release Tests (`v0.3.3`):** `198 passed; 0 failed; 2 ignored` (`#![forbid(unsafe_code)]`, `#![deny(clippy::unwrap_used)]`, `#![deny(clippy::expect_used)]`).
+   - **Workspace Release Tests (`v0.3.4`):** `199 passed; 0 failed; 2 ignored` (`#![forbid(unsafe_code)]`, `#![deny(clippy::unwrap_used)]`, `#![deny(clippy::expect_used)]`).
+
+8. **100%-Real-OSS `3×125 = 375` Blinded Evaluation (`0` Synthetic Tasks, `deepseek-flash` + `claude-sonnet-4-6`):**
+   - Full standalone comparison across Suite 1 (`125` uncapped real PR diffs, up to `264 KB`), Suite 2 (`125` real multi-file bugfix PRs, `46` repos), and Suite 3 Organic (`125` real cloned OSS commits, `45` repos, offline `unittest`/`node`/`cargo test`): optional **MONAA Cloud Pro** leads **`236/375` (`#1`, `-59.13%` API input tokens, `1.50 ms`/task, `$0.001914` DS / `$0.04361` `$3/$15` vs `RAW` `223/375` `$0.003406`, `RTK v1.4.0` `200/375` `$0.002833`, `Caveman bin-v5.1.0` `197/375` `$0.003635`)**, hits **`125/125` (`100%`)** on Suite 1 Uncapped PRs (`-83.0%` `$3/$15` `$/Solved` vs `RAW`), and reaches **`6/17` (`35.3%`, `3.0×` `RAW`/`Caveman` `2/17`) at `$0.1757` billed `$/Solved` (`-76.9%` vs `$0.7623`)** on the pre-registered `claude-sonnet-4-6` frontier slice (`max_tokens=4096`; full receipts & disclosures at [monaa.tech/#marketShowdown](https://monaa.tech/#marketShowdown)).
 
 ---
+
+## What's New in `v0.3.4`
+
+- **Zero-Config Ed25519 License Activation (`npx -y monaa-guard activate`):** Adds the clean Apache-2.0 Pro-policy trait seam, `pro_bridge.rs` (secret-guarded, non-inflation-checked MCP routing for `monaa_compact_payload`, `monaa_compact_github_pr`, and `monaa_compact_url_or_gist`), offline Ed25519 verification with pinned production verifying key `60e7278f…4b2e9` (overridable via `MONAA_LICENSE_PUBKEY_HEX`), and fail-open fallback to the unchanged Apache-2.0 `v0.3.3` local baseline (`hook post-tool` remains zero-network `<3ms` local).
+- **Verified Trust & `3×125 = 375` Real-OSS Disclosures:** Embeds live Jsonry trust widget (`#6 of 3,222 in Security · 100% Uptime · Docs Grade A`) and links full receipts for the `100%`-real-OSS `3×125` evaluation (`236/375` `#1`, `125/125` uncapped PRs, `3.0×` Claude Sonnet 4.6 fixes at `-76.9%` `$/Solved`).
 
 ## What's New in `v0.3.3`
 
@@ -126,7 +142,7 @@ Install and set up https://github.com/monaa-research/monaa-guard in this project
 ```
 
 What happens in ~10 seconds:
-1. Resolves the latest release (`v0.3.3`) and downloads the **SHA-256 verified** Rust binary for macOS, Linux, or Windows (`x86_64` / `arm64`, zero Python dependencies).
+1. Resolves the latest release (`v0.3.4`) and downloads the **SHA-256 verified** Rust binary for macOS, Linux, or Windows (`x86_64` / `arm64`, zero Python dependencies).
 2. Wires `.mcp.json` and `.claude/settings.json` (`PreToolUse` / `PostToolUse` hooks) — your LLM API keys stay `100%` on your machine (`0` keys transmitted).
 3. Blocks `.env` reads, `.aws\credentials`, symlink escapes (`<= 8` hops), `rm -r -f` / shell wrapper bypasses, and reverse-engineering attempts (**`8–12 µs` p50 / `23–37 µs` p99 in-process** in persistent MCP proxy mode; **`2.21–2.78 ms`** per CLI hook subprocess spawn).
 
@@ -172,7 +188,11 @@ The **local token compactor & wire firewall stay free and unlimited forever** (`
 
 ```sh
 monaa-guard trial <you@company.com> --github <your_github_username>
+npx -y monaa-guard activate --key <YOUR_PRO_KEY>   # Activate Cloud Pro offline-verified Ed25519 cert
+npx -y monaa-guard activate --status               # Check active tier & remaining validity
+npx -y monaa-guard activate --deactivate           # Remove local cert & revert to Free Apache-2.0
 ```
+*(Production Ed25519 verifying key `60e7278f…4b2e9` is pinned by default in `v0.3.4` so `activate` works zero-config; override with `MONAA_LICENSE_PUBKEY_HEX` for air-gapped Enterprise deployments.)*
 
 Or claim your pass visually at **[monaa.tech/guard](https://monaa.tech/guard)**!
 

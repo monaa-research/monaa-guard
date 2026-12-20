@@ -26,8 +26,8 @@ body:
     id: client_and_version
     attributes:
       label: Agent / Client & monaa-guard Version
-      description: "Optional. Example: Claude Code + monaa-guard 0.3.3."
-      placeholder: Claude Code / monaa-guard 0.3.3
+      description: "Optional. Example: Claude Code + monaa-guard 0.3.4."
+      placeholder: Claude Code / monaa-guard 0.3.4
 
   - type: textarea
     id: payload

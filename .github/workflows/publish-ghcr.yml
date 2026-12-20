@@ -6,16 +6,16 @@ on:
   workflow_call:
     inputs:
       tag:
-        description: 'Release tag to package into GHCR (e.g. v0.3.3)'
+        description: 'Release tag to package into GHCR (e.g. v0.3.4)'
         required: false
         default: ''
         type: string
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to package into GHCR (e.g. v0.3.3)'
+        description: 'Release tag to package into GHCR (e.g. v0.3.4)'
         required: false
-        default: 'v0.3.3'
+        default: 'v0.3.4'
 
 permissions:
   contents: read
@@ -41,7 +41,7 @@ jobs:
           EVENT_TAG: ${{ github.event.release.tag_name }}
         run: |
           TAG="${INPUT_TAG:-$EVENT_TAG}"
-          TAG="${TAG:-v0.3.3}"
+          TAG="${TAG:-v0.3.4}"
           if ! printf '%s' "$TAG" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
             echo "Invalid release tag: $TAG" >&2
             exit 1
@@ -90,7 +90,7 @@ jobs:
           ARG TARGETARCH
 
           LABEL org.opencontainers.image.source="https://github.com/monaa-research/monaa-guard"
-          LABEL org.opencontainers.image.description="Pure-Rust 80.1%/5.02x AI input token compactor & 10us fail-closed MCP wire firewall (v0.3.3)"
+          LABEL org.opencontainers.image.description="Pure-Rust 80.1%/5.02x AI input token compactor & 10us fail-closed MCP wire firewall (v0.3.4)"
           LABEL org.opencontainers.image.licenses="Apache-2.0"
 
           RUN apk add --no-cache ca-certificates \

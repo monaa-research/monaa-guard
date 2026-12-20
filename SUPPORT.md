@@ -1,6 +1,6 @@
 # Support — `monaa-guard`
 
-Need help setting up `monaa-guard` (`v0.3.3`, `Apache-2.0`), troubleshooting a hook, or talking to **MONAA Systems & Research** about org policies? Start below so your question reaches the right place fast.
+Need help setting up `monaa-guard` (`v0.3.4`, `Apache-2.0`), troubleshooting a hook, or talking to **MONAA Systems & Research** about org policies? Start below so your question reaches the right place fast.
 
 ## Instant 0-Install Self-Serve Checks
 

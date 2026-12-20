@@ -56,8 +56,8 @@ body:
     id: version
     attributes:
       label: monaa-guard Version
-      description: Output of `monaa-guard --version` (latest release is 0.3.3).
-      placeholder: "0.3.3"
+      description: Output of `monaa-guard --version` (latest release is 0.3.4).
+      placeholder: "0.3.4"
 
   - type: textarea
     id: summary

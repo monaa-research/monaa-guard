@@ -247,6 +247,10 @@ pub fn load_persisted_cert(path: &Path) -> Option<Zeroizing<String>> {
 
 /// Environment variable carrying the 32-byte Ed25519 verifying public key as 64 hex chars.
 pub const LICENSE_PUBKEY_HEX_ENV: &str = "MONAA_LICENSE_PUBKEY_HEX";
+/// Pinned production 32-byte Ed25519 verifying public key (derived in RAM from `https://monaa.tech/v1/pubkey`).
+/// Overridable via `MONAA_LICENSE_PUBKEY_HEX` for isolated tests or Enterprise air-gapped deployments.
+pub const DEFAULT_MONAA_LICENSE_PUBKEY_HEX: &str =
+    "60e7278fdfa7bdabd0d6daa10e31bd3983d6da154160e398739adedd1454b2e9";
 /// Upper bound on raw `MONAA_LICENSE_CERT` byte length accepted for RAM verification.
 pub const MAX_LICENSE_CERT_BYTES: usize = 4_096;
 const MAX_CERT_SUBJECT_BYTES: usize = 128;
@@ -397,14 +401,21 @@ pub fn parse_verifying_key_hex(raw_hex: &str) -> Result<[u8; 32], GuardError> {
         .map_err(|_| GuardError::License("Ed25519 public key must be exactly 32 bytes".to_string()))
 }
 
-/// Reads and validates `MONAA_LICENSE_PUBKEY_HEX`; returns `None` (fail-closed) when unset or invalid.
+/// Reads and validates `MONAA_LICENSE_PUBKEY_HEX`, falling back to the pinned production
+/// `DEFAULT_MONAA_LICENSE_PUBKEY_HEX` when unset or blank. Still returns `None` (fail-closed)
+/// if `MONAA_LICENSE_PUBKEY_HEX` is explicitly set to an invalid value.
 pub fn resolve_verifying_key_from_env() -> Option<[u8; 32]> {
-    let raw = std::env::var(LICENSE_PUBKEY_HEX_ENV).ok()?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
+    match std::env::var(LICENSE_PUBKEY_HEX_ENV) {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                parse_verifying_key_hex(DEFAULT_MONAA_LICENSE_PUBKEY_HEX).ok()
+            } else {
+                parse_verifying_key_hex(trimmed).ok()
+            }
+        }
+        Err(_) => parse_verifying_key_hex(DEFAULT_MONAA_LICENSE_PUBKEY_HEX).ok(),
     }
-    parse_verifying_key_hex(trimmed).ok()
 }
 
 /// Default relative path for a locally persisted Ed25519 trial/Pro certificate.
