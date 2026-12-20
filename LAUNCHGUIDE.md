@@ -42,7 +42,7 @@ MONAA-Guard (`v0.3.4`, `Apache-2.0`) is a Pure Safe Rust (`#![forbid(unsafe_code
 - **Independent Audits & Registry Listings:**
   - Official MCP Registry (`0.3.4`): `https://registry.modelcontextprotocol.io/?search=monaa-guard`
   - Jsonry (`#6 in Security · 100% Uptime · Docs Grade A`): `https://jsonry.com/s/io.github.monaa-research/monaa-guard`
-  - BOTERNITY MCP Index (`96/100 Grade A · 100% Uptime`): `https://boternity.com/mcp-index/server?name=io.github.monaa-research%2Fmonaa-guard`
+  - BOTERNITY (`100/100 Audit · 97/100 Index (Grade A · 100% Uptime)` — `16/16` checks, `Claude · ChatGPT · Cursor · VS Code: ready`, `MCP 2026-07-28` `server/discover` verified `2026-12-20T20:00:53Z`): `https://boternity.com/mcp-index/server?name=io.github.monaa-research%2Fmonaa-guard`
   - MCP Marketplace (`10.0/10 Security · 0 CVEs`): `https://mcp-marketplace.io/server/io-github-monaa-research-monaa-guard`
 
 ---
