@@ -683,6 +683,12 @@ pub fn run_savings_cli(shards_dir: &Path, opts: SavingsCliOptions) -> ExitCode {
             "{}",
             render_wire_stats_report(&rollup, opts.shards, use_color, wire_p50_us)
         );
+        if crate::license::resolve_verified_local_entitlement(now_epoch_ms()).is_none() {
+            println!("Pro Dynamic Cap (Cloud Pro) : ~38% extra multi-file PR cut waiting");
+            println!(
+                "Activate 7d Trial / Pro Key : https://monaa.tech/guard -> npx -y monaa-guard activate"
+            );
+        }
     }
 
     if opts.verify && !rollup.verified {

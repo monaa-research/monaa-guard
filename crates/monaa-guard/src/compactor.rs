@@ -3289,6 +3289,115 @@ fn compact_json_value(val: &mut Value, bloat_stripped: &mut u64, loop_collapsed:
     }
 }
 
+/// Discrete legacy compaction tier preserved for backwards-compatible preference migration.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CompactionTier {
+    /// Unentitled, expired, or unverified cert: exact v0.3.3 Apache-2.0 baseline.
+    #[default]
+    FreeLocal,
+    /// Cryptographically verified active `Trial7dPro`, `Pro`, or `ProByok` Ed25519 cert.
+    ProVerified,
+}
+
+impl From<Option<&crate::license::VerifiedCertEntitlement>> for CompactionTier {
+    fn from(verified: Option<&crate::license::VerifiedCertEntitlement>) -> Self {
+        match verified {
+            Some(_) => Self::ProVerified,
+            None => Self::FreeLocal,
+        }
+    }
+}
+
+/// Normalized compaction preference produced by a `PreferenceMigrator` and consumed by a
+/// `CompactionPolicy` implementation (open Apache-2.0 extension seam).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactionPreference {
+    pub tier: CompactionTier,
+    pub schema_version: String,
+    pub explicit_token_budget: Option<usize>,
+    pub query: Option<String>,
+    pub recovery_handle: Option<String>,
+}
+
+/// Output produced by a `CompactionPolicy` implementation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyCompactionOutput {
+    pub compacted_text: String,
+    pub blocks_kept: u64,
+    pub lines_dropped: u64,
+    pub query_pruned: bool,
+}
+
+/// Open Apache-2.0 extension seam allowing external crates (e.g. private closed-cloud engines)
+/// to supply custom budgeting and pruning strategies without modifying core `monaa-guard`.
+pub trait CompactionPolicy: Send + Sync {
+    fn name(&self) -> &'static str;
+
+    fn compact_with_preference(
+        &self,
+        raw: &str,
+        pref: &CompactionPreference,
+    ) -> Option<PolicyCompactionOutput>;
+}
+
+/// Open Apache-2.0 seam for migrating legacy discrete `CompactionTier` and config preferences
+/// into a normalized `CompactionPreference`.
+pub trait PreferenceMigrator: Send + Sync {
+    fn migrate(&self, tier: CompactionTier, explicit_budget: Option<usize>)
+        -> CompactionPreference;
+}
+
+/// Default immutable Apache-2.0 Free policy implementing exact v0.3.3 baseline behavior.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Apache2FreePolicy;
+
+impl PreferenceMigrator for Apache2FreePolicy {
+    fn migrate(
+        &self,
+        _tier: CompactionTier,
+        explicit_budget: Option<usize>,
+    ) -> CompactionPreference {
+        CompactionPreference {
+            tier: CompactionTier::FreeLocal,
+            schema_version: "apache2-free-v1".to_string(),
+            explicit_token_budget: explicit_budget,
+            query: None,
+            recovery_handle: None,
+        }
+    }
+}
+
+impl CompactionPolicy for Apache2FreePolicy {
+    fn name(&self) -> &'static str {
+        "apache2-free-v0.3.3"
+    }
+
+    fn compact_with_preference(
+        &self,
+        raw: &str,
+        pref: &CompactionPreference,
+    ) -> Option<PolicyCompactionOutput> {
+        let q = pref.query.as_deref()?;
+        let budget = pref.explicit_token_budget.unwrap_or_else(|| {
+            let est = raw.len().div_ceil(3);
+            (est.saturating_mul(24) / 100).clamp(180, 1_300)
+        });
+        let pruned = crate::query_prune::prune_payload_with_query(
+            raw,
+            q,
+            budget,
+            pref.recovery_handle.as_deref(),
+        );
+        Some(PolicyCompactionOutput {
+            compacted_text: pruned.compacted_text,
+            blocks_kept: u64::try_from(pruned.blocks_kept).unwrap_or(1),
+            lines_dropped: u64::try_from(pruned.raw_lines.saturating_sub(pruned.kept_lines))
+                .unwrap_or(0),
+            query_pruned: true,
+        })
+    }
+}
+
 /// Compacts raw text without ever inflating byte length and computes deterministic token savings and preserved anchor metrics.
 pub fn compact_text_with_metrics(raw: &str) -> (String, CompactionMetrics) {
     let raw_bytes = u64::try_from(raw.len()).unwrap_or(u64::MAX);
@@ -4131,5 +4240,59 @@ mod tests {
         assert!(out.contains("[compacted 2 build/vendor lines (node_modules/target/.git)]"));
         assert!(out.contains("-old-crate@0.1.0"));
         assert!(out.contains("+new-crate@0.2.3"));
+    }
+
+    #[test]
+    fn apache2_free_policy_and_plugin_seam_preserve_non_inflation_and_fail_closed_defaults() {
+        let free = Apache2FreePolicy;
+        assert_eq!(free.name(), "apache2-free-v0.3.3");
+        let migrated = free.migrate(CompactionTier::ProVerified, None);
+        assert_eq!(migrated.tier, CompactionTier::FreeLocal);
+        assert_eq!(migrated.schema_version, "apache2-free-v1");
+
+        // No-query preference defers cleanly (`None`) to standard local compactor.
+        assert!(free
+            .compact_with_preference("hello world", &migrated)
+            .is_none());
+
+        // Custom external plugin seam smoke test (no closed Pro heuristics in public crate).
+        struct DummyPolicy;
+        impl CompactionPolicy for DummyPolicy {
+            fn name(&self) -> &'static str {
+                "dummy-seam-test"
+            }
+
+            fn compact_with_preference(
+                &self,
+                raw: &str,
+                pref: &CompactionPreference,
+            ) -> Option<PolicyCompactionOutput> {
+                let text = raw
+                    .lines()
+                    .take(pref.explicit_token_budget.unwrap_or(1))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Some(PolicyCompactionOutput {
+                    compacted_text: text,
+                    blocks_kept: 1,
+                    lines_dropped: u64::try_from(raw.lines().count().saturating_sub(1))
+                        .unwrap_or(0),
+                    query_pruned: true,
+                })
+            }
+        }
+        let custom_pref = CompactionPreference {
+            tier: CompactionTier::ProVerified,
+            schema_version: "custom-v1".to_string(),
+            explicit_token_budget: Some(1),
+            query: Some("q".to_string()),
+            recovery_handle: None,
+        };
+        let seam_out = DummyPolicy.compact_with_preference("line1\nline2\nline3", &custom_pref);
+        assert_eq!(
+            seam_out.as_ref().map(|o| o.compacted_text.as_str()),
+            Some("line1")
+        );
+        assert_eq!(CompactionTier::from(None), CompactionTier::FreeLocal);
     }
 }

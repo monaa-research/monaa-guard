@@ -16,7 +16,8 @@ use crate::cloud_shim::{
 use crate::compactor::{
     compact_text_with_metrics, compact_upstream_response_with_recovery, default_savings_path,
     format_trial_reminder_notification, load_savings_ledger, record_local_savings,
-    render_savings_receipt, CompactionMetrics,
+    render_savings_receipt, Apache2FreePolicy, CompactionMetrics, CompactionPolicy,
+    CompactionPreference, CompactionTier,
 };
 use crate::doctor::run_doctor_check;
 use crate::error::GuardError;
@@ -27,7 +28,7 @@ use crate::policy::{
     extract_sanitized_financial_metadata, is_financial_mcp_tool, GuardPolicy, LocalWireGuard,
     PolicySource,
 };
-use crate::query_prune::prune_payload_with_query;
+use crate::pro_bridge::maybe_route_pro_tool_call;
 use crate::recovery::{
     EphemeralRecoveryVault, DEFAULT_PATTERN_CONTEXT, DEFAULT_PATTERN_MAX_LINES,
     DEFAULT_RECOVERY_LIMIT, MAX_PATTERN_CONTEXT, MAX_RECOVERY_LIMIT,
@@ -1897,6 +1898,8 @@ fn call_compact_payload(
     vault: Option<&mut EphemeralRecoveryVault>,
     id: Value,
     args: &Value,
+    tier: CompactionTier,
+    policy: &dyn CompactionPolicy,
 ) -> Value {
     let Some(raw) = args
         .get("payload")
@@ -1934,9 +1937,11 @@ fn call_compact_payload(
             return jsonrpc_err_val(id, -32602, "monaa_compact_payload `query` must be a string");
         }
     };
+    let allow_zero_auto = matches!(tier, CompactionTier::ProVerified);
     let budget_opt = match args.get("token_budget").or_else(|| args.get("max_tokens")) {
         None | Some(Value::Null) => None,
         Some(Value::Number(n)) => match n.as_u64() {
+            Some(0) if allow_zero_auto => None,
             Some(v) if v > 0 => Some(usize::try_from(v).unwrap_or(usize::MAX)),
             _ => {
                 return jsonrpc_err_val(
@@ -1955,32 +1960,61 @@ fn call_compact_payload(
         }
     };
 
-    let (final_text, metrics, spooled_id, query_pruned_used) = if let Some(ref q) = query_opt {
-        let budget = budget_opt.unwrap_or_else(|| {
-            let est = raw.len().div_ceil(3);
-            (est.saturating_mul(24) / 100).clamp(180, 1_300)
-        });
+    let (final_text, metrics, spooled_id, query_pruned_used) = if query_opt.is_some()
+        || matches!(tier, CompactionTier::ProVerified)
+    {
         let pre_spool = vault.and_then(|v| v.spool(raw).ok()).map(|r| r.recovery_id);
-        let pruned = prune_payload_with_query(raw, q, budget, pre_spool.as_deref());
-        let raw_bytes = u64::try_from(raw.len()).unwrap_or(u64::MAX);
-        let pruned_bytes = u64::try_from(pruned.compacted_text.len()).unwrap_or(u64::MAX);
-        if pruned_bytes < raw_bytes {
-            let bytes_saved = raw_bytes.saturating_sub(pruned_bytes);
-            let m = crate::compactor::CompactionMetrics {
-                raw_bytes,
-                compacted_bytes: pruned_bytes,
-                bytes_saved,
-                tokens_saved: bytes_saved.div_ceil(4),
-                preserved_anchors_count: u64::try_from(pruned.blocks_kept).unwrap_or(1),
-                bloat_lines_stripped: u64::try_from(
-                    pruned.raw_lines.saturating_sub(pruned.kept_lines),
+        let pref = CompactionPreference {
+            tier,
+            schema_version: policy.name().to_string(),
+            explicit_token_budget: budget_opt,
+            query: query_opt.clone(),
+            recovery_handle: pre_spool.clone(),
+        };
+        if let Some(policy_out) = policy.compact_with_preference(raw, &pref) {
+            let raw_bytes = u64::try_from(raw.len()).unwrap_or(u64::MAX);
+            let pruned_bytes = u64::try_from(policy_out.compacted_text.len()).unwrap_or(u64::MAX);
+            if pruned_bytes < raw_bytes {
+                let bytes_saved = raw_bytes.saturating_sub(pruned_bytes);
+                let m = crate::compactor::CompactionMetrics {
+                    raw_bytes,
+                    compacted_bytes: pruned_bytes,
+                    bytes_saved,
+                    tokens_saved: bytes_saved.div_ceil(4),
+                    preserved_anchors_count: policy_out.blocks_kept.max(1),
+                    bloat_lines_stripped: policy_out.lines_dropped,
+                    loop_echoes_collapsed: 0,
+                };
+                (
+                    policy_out.compacted_text,
+                    m,
+                    pre_spool,
+                    policy_out.query_pruned,
                 )
-                .unwrap_or(0),
-                loop_echoes_collapsed: 0,
-            };
-            (pruned.compacted_text, m, pre_spool, true)
+            } else {
+                let (t, m) = compact_text_with_metrics(raw);
+                let (t, m) = if t.len() > raw.len() {
+                    (
+                        raw.to_string(),
+                        crate::compactor::CompactionMetrics {
+                            raw_bytes,
+                            compacted_bytes: raw_bytes,
+                            bytes_saved: 0,
+                            tokens_saved: 0,
+                            preserved_anchors_count: 1,
+                            bloat_lines_stripped: 0,
+                            loop_echoes_collapsed: 0,
+                        },
+                    )
+                } else {
+                    (t, m)
+                };
+                let sid = if m.bytes_saved > 0 { pre_spool } else { None };
+                (t, m, sid, false)
+            }
         } else {
             let (t, m) = compact_text_with_metrics(raw);
+            let raw_bytes = u64::try_from(raw.len()).unwrap_or(u64::MAX);
             let (t, m) = if t.len() > raw.len() {
                 (
                     raw.to_string(),
@@ -2766,16 +2800,30 @@ impl BuiltInDefaultsMcpSession {
             req,
             is_compact_schema_env_enabled(),
             PolicySource::BuiltInDefaults,
+            CompactionTier::FreeLocal,
+            &Apache2FreePolicy,
         )
     }
 
     pub async fn handle_request_async(&mut self, req: &Value) -> Option<Value> {
+        self.handle_request_async_with_policy(req, CompactionTier::FreeLocal, &Apache2FreePolicy)
+            .await
+    }
+
+    pub async fn handle_request_async_with_policy(
+        &mut self,
+        req: &Value,
+        compaction_tier: CompactionTier,
+        policy: &dyn CompactionPolicy,
+    ) -> Option<Value> {
         handle_standalone_mcp_request_async_with_source(
             &mut self.wire_guard,
             None,
             req,
             is_compact_schema_env_enabled(),
             PolicySource::BuiltInDefaults,
+            compaction_tier,
+            policy,
         )
         .await
     }
@@ -2792,6 +2840,8 @@ pub fn handle_standalone_mcp_request(
         req,
         is_compact_schema_env_enabled(),
         PolicySource::CallerSupplied,
+        CompactionTier::FreeLocal,
+        &Apache2FreePolicy,
     )
 }
 
@@ -2807,6 +2857,8 @@ pub fn handle_standalone_mcp_request_with_options(
         req,
         compact_schema,
         PolicySource::CallerSupplied,
+        CompactionTier::FreeLocal,
+        &Apache2FreePolicy,
     )
 }
 
@@ -2823,6 +2875,28 @@ pub fn handle_standalone_mcp_request_with_vault(
         req,
         compact_schema,
         PolicySource::CallerSupplied,
+        CompactionTier::FreeLocal,
+        &Apache2FreePolicy,
+    )
+}
+
+/// Handles one JSON-RPC 2.0 request with a caller-supplied `CompactionPolicy` plugin and tier.
+pub fn handle_standalone_mcp_request_with_policy(
+    wire_guard: &mut LocalWireGuard,
+    recovery_vault: Option<&mut EphemeralRecoveryVault>,
+    req: &Value,
+    compact_schema: bool,
+    compaction_tier: CompactionTier,
+    policy: &dyn CompactionPolicy,
+) -> Option<Value> {
+    handle_standalone_mcp_request_with_source(
+        wire_guard,
+        recovery_vault,
+        req,
+        compact_schema,
+        PolicySource::CallerSupplied,
+        compaction_tier,
+        policy,
     )
 }
 
@@ -2832,6 +2906,8 @@ fn handle_standalone_mcp_request_with_source(
     req: &Value,
     compact_schema: bool,
     policy_source: PolicySource,
+    compaction_tier: CompactionTier,
+    policy: &dyn CompactionPolicy,
 ) -> Option<Value> {
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let id_opt = req.get("id").cloned();
@@ -2887,9 +2963,13 @@ fn handle_standalone_mcp_request_with_source(
             let params_meta = req.pointer("/params/_meta");
             let mut resp = match tool_name {
                 "monaa_check_command_safety" => call_check_command_safety(wire_guard, id, &args),
-                "monaa_compact_payload" => {
-                    call_compact_payload(recovery_vault.as_deref_mut(), id, &args)
-                }
+                "monaa_compact_payload" => call_compact_payload(
+                    recovery_vault.as_deref_mut(),
+                    id,
+                    &args,
+                    compaction_tier,
+                    policy,
+                ),
                 "monaa_savings_report" => call_savings_report(id),
                 "monaa_doctor" => call_doctor(id, &args),
                 "monaa_inspect_policy" => call_inspect_policy(wire_guard, policy_source, id, &args),
@@ -2953,6 +3033,8 @@ async fn handle_standalone_mcp_request_async_with_source(
     req: &Value,
     compact_schema: bool,
     policy_source: PolicySource,
+    compaction_tier: CompactionTier,
+    policy: &dyn CompactionPolicy,
 ) -> Option<Value> {
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let id_opt = req.get("id").cloned();
@@ -2964,6 +3046,9 @@ async fn handle_standalone_mcp_request_async_with_source(
             .pointer("/params/name")
             .and_then(Value::as_str)
             .unwrap_or("");
+        if let Some(resp) = maybe_route_pro_tool_call(tool_name, req, compact_schema).await {
+            return Some(resp);
+        }
         if matches!(
             tool_name,
             "monaa_compact_github_pr" | "monaa_compact_url_or_gist"
@@ -2986,6 +3071,8 @@ async fn handle_standalone_mcp_request_async_with_source(
         req,
         compact_schema,
         policy_source,
+        compaction_tier,
+        policy,
     )
 }
 
@@ -3034,6 +3121,8 @@ pub async fn run_standalone_mcp_server_with_options(
             &req,
             use_compact_schema,
             policy_source,
+            CompactionTier::FreeLocal,
+            &Apache2FreePolicy,
         )
         .await
         {

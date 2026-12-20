@@ -12,6 +12,12 @@ use zeroize::Zeroizing;
 use crate::error::GuardError;
 
 pub const DEFAULT_CLOUD_BASE_URL: &str = "https://monaa.tech";
+pub const DEFAULT_PRO_MCP_URL: &str = "https://monaa.tech/mcp";
+pub const PRO_MCP_URL_ENV: &str = "MONAA_PRO_MCP_URL";
+pub const PRO_DELEGATED_ENV: &str = "MONAA_PRO_DELEGATED";
+pub const PRO_LOCAL_BIN_REL_PATH: &str = ".monaa/bin/monaa-guard-pro";
+pub const MAX_PRO_BRIDGE_BYTES: usize = 512 * 1024;
+const MS_PER_DAY: u64 = 86_400_000;
 pub const UPGRADE_CTA_MESSAGE: &str =
     "Free local token compactor + fail-closed wire shield (8-12 us p50 / 23-37 us p99 in-process) remain 100% unlimited forever. Start your 7-day cloud trial (M-PrefixLock Cloud KV-Prefix alignment + -32021 + M-ReceiptWORM + Day-1 MONAA Native AI Model priority) via `monaa-guard trial <email> --github <id>`, or upgrade at https://monaa.tech/guard (India: ₹9 No-AutoPay -> ₹999/30d | Global: $3.90 Month 1 -> $25/mo).";
 
@@ -401,6 +407,179 @@ pub fn resolve_verifying_key_from_env() -> Option<[u8; 32]> {
     parse_verifying_key_hex(trimmed).ok()
 }
 
+/// Default relative path for a locally persisted Ed25519 trial/Pro certificate.
+pub const DEFAULT_LOCAL_CERT_REL_PATH: &str = ".monaa/license.json";
+
+impl VerifiedCertEntitlement {
+    /// True when the verified Ed25519 cert authorizes offline air-gapped local Pro execution.
+    pub fn is_enterprise_airgapped(&self) -> bool {
+        matches!(self.raw_tier.as_str(), "ProByok" | "EnterpriseLocal")
+    }
+
+    /// Human-readable tier label for CLI activation and status messages.
+    pub fn tier_display_label(&self) -> &'static str {
+        match self.raw_tier.as_str() {
+            "Trial7dPro" => "7-Day Pro Trial",
+            "ProByok" | "EnterpriseLocal" => "Enterprise Air-Gapped Local",
+            _ => "Cloud Pro (Remote Bridge + Local Wire-Shield)",
+        }
+    }
+
+    /// Whole days remaining (rounded up) until certificate expiry.
+    pub fn days_remaining(&self, now_ms: u64) -> u64 {
+        self.expires_at_ms
+            .saturating_sub(now_ms)
+            .div_ceil(MS_PER_DAY)
+    }
+}
+
+/// Resolves the canonical local license file path (`$HOME/.monaa/license.json`, fallback `.monaa/license.json`).
+pub fn resolve_local_cert_path() -> std::path::PathBuf {
+    if let Some(home) = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()))
+    {
+        return std::path::PathBuf::from(home).join(DEFAULT_LOCAL_CERT_REL_PATH);
+    }
+    std::path::PathBuf::from(DEFAULT_LOCAL_CERT_REL_PATH)
+}
+
+/// Returns `$HOME/.monaa/bin/monaa-guard-pro` when present as a regular file.
+pub fn resolve_local_pro_binary_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()))?;
+    let cand = std::path::PathBuf::from(home).join(PRO_LOCAL_BIN_REL_PATH);
+    cand.is_file().then_some(cand)
+}
+
+/// Validates and resolves `MONAA_PRO_MCP_URL` (default `https://monaa.tech/mcp`).
+/// Allows `https://` for any host and plaintext `http://` strictly for loopback authorities.
+pub fn resolve_validated_pro_mcp_url() -> Result<String, GuardError> {
+    let raw = std::env::var(PRO_MCP_URL_ENV)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_PRO_MCP_URL.to_string());
+    if raw
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return Err(GuardError::Config(
+            "invalid Pro MCP URL: illegal whitespace or control character".to_string(),
+        ));
+    }
+    let Some((scheme_raw, rest)) = raw.split_once("://") else {
+        return Err(GuardError::Config(
+            "invalid Pro MCP URL: missing scheme://authority".to_string(),
+        ));
+    };
+    let scheme = scheme_raw.to_ascii_lowercase();
+    if scheme != "https" && scheme != "http" {
+        return Err(GuardError::Config(
+            "unsupported Pro MCP URL scheme (only https:// or loopback http:// allowed)"
+                .to_string(),
+        ));
+    }
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    if authority.is_empty() || authority.contains('@') || authority.contains('%') {
+        return Err(GuardError::Config(
+            "invalid Pro MCP URL authority".to_string(),
+        ));
+    }
+    let host_only = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((inner, _)) = after_open.split_once(']') else {
+            return Err(GuardError::Config("malformed IPv6 authority".to_string()));
+        };
+        inner.to_ascii_lowercase()
+    } else {
+        authority
+            .split_once(':')
+            .map_or(authority, |(h, _)| h)
+            .to_ascii_lowercase()
+    };
+    let is_loopback = matches!(host_only.as_str(), "127.0.0.1" | "localhost" | "::1");
+    if scheme == "http" && !is_loopback {
+        return Err(GuardError::Config(
+            "plaintext http:// Pro MCP URL rejected for non-loopback host".to_string(),
+        ));
+    }
+    Ok(raw)
+}
+
+/// Atomically writes `license.json` with `0600` permissions on Unix via temp-file rename.
+pub fn save_persisted_cert_atomic(path: &Path, cert: &str, now_ms: u64) -> Result<(), GuardError> {
+    let clean = validate_cert_syntax(cert)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let payload = PersistedTokenFile {
+        cert: clean.to_string(),
+        saved_at_ms: now_ms,
+    };
+    let json = serde_json::to_vec_pretty(&payload)
+        .map_err(|e| GuardError::License(format!("failed serializing license file: {e}")))?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("license.json");
+    let tmp_path = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    let mut file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&tmp_path)?;
+    #[cfg(unix)]
+    {
+        if let Ok(meta) = file.metadata() {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o600);
+            let _ = fs::set_permissions(&tmp_path, perms);
+        }
+    }
+    file.write_all(&json)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&tmp_path, path)?;
+    Ok(())
+}
+
+/// Removes a persisted local license file if present.
+pub fn delete_persisted_cert(path: &Path) -> Result<bool, GuardError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(GuardError::Io(e)),
+    }
+}
+
+/// Loads and cryptographically verifies both the raw token string and entitlement claims in RAM.
+pub fn load_verified_local_cert_and_entitlement(
+    now_ms: u64,
+) -> Option<(Zeroizing<String>, VerifiedCertEntitlement)> {
+    let verifying_key = resolve_verifying_key_from_env()?;
+    let raw_cert = load_persisted_cert(Path::new(DEFAULT_LOCAL_CERT_REL_PATH)).or_else(|| {
+        let home_cert = resolve_local_cert_path();
+        let raw = fs::read_to_string(home_cert).ok()?;
+        let parsed: PersistedTokenFile = serde_json::from_str(&raw).ok()?;
+        Some(Zeroizing::new(parsed.cert))
+    })?;
+    let ent = verify_ed25519_cert_in_ram(&verifying_key, &raw_cert, now_ms).ok()?;
+    Some((raw_cert, ent))
+}
+
+/// Resolves and cryptographically verifies a local `MONAA_LICENSE_CERT` (env var, CWD
+/// `.monaa/license.json`, or `$HOME/.monaa/license.json`) against `MONAA_LICENSE_PUBKEY_HEX`.
+///
+/// Strictly fail-closed: returns `None` on missing pubkey, missing cert, invalid signature,
+/// expired window, or ineligible tier. Zero network calls.
+pub fn resolve_verified_local_entitlement(now_ms: u64) -> Option<VerifiedCertEntitlement> {
+    load_verified_local_cert_and_entitlement(now_ms).map(|(_, ent)| ent)
+}
+
 /// Extracts `<token>` from an `Authorization: Bearer <token>` header safely without byte-index panics.
 pub fn extract_cert_from_bearer(auth_header: Option<&str>) -> Option<&str> {
     let raw = auth_header?.trim();
@@ -490,7 +669,7 @@ pub fn verify_ed25519_cert_in_ram(
 
     let lane_tier = match claims.tier.as_str() {
         "Trial7dPro" => CertLaneTier::Trial7dPro,
-        "Pro" | "ProByok" => CertLaneTier::Pro,
+        "Pro" | "ProByok" | "EnterpriseLocal" => CertLaneTier::Pro,
         other => {
             return Err(GuardError::License(format!(
                 "tier `{other}` not eligible for priority lane"

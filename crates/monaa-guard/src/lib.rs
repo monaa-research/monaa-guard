@@ -18,6 +18,7 @@ pub mod license;
 pub mod mcp;
 pub mod memory_diet;
 pub mod policy;
+pub mod pro_bridge;
 pub mod query_prune;
 pub mod recovery;
 pub mod router;

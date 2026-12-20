@@ -2,7 +2,7 @@
 #![deny(clippy::unwrap_used)]
 #![deny(clippy::expect_used)]
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -23,7 +23,10 @@ use monaa_guard::doctor::run_doctor_check;
 use monaa_guard::hook::{run_post_tool_cli, run_pre_tool_cli};
 use monaa_guard::init::{init_prototype_with_mode, OutputMode};
 use monaa_guard::license::{
-    load_persisted_cert, resolve_cloud_base_url, save_persisted_cert, UPGRADE_CTA_MESSAGE,
+    delete_persisted_cert, load_persisted_cert, load_verified_local_cert_and_entitlement,
+    resolve_cloud_base_url, resolve_local_cert_path, resolve_verifying_key_from_env,
+    save_persisted_cert, save_persisted_cert_atomic, verify_ed25519_cert_in_ram,
+    DEFAULT_PRO_MCP_URL,
 };
 use monaa_guard::mcp::{
     run_standalone_mcp_server_with_options, run_stdio_proxy_configured, ClientShimState,
@@ -123,8 +126,20 @@ enum Commands {
         #[arg(last = true, value_name = "UPSTREAM_ARGV")]
         upstream_argv: Vec<String>,
     },
-    /// Persist and remotely verify a MONAA_LICENSE_CERT against monaa.tech/v1/guard/*
-    Activate { cert: String },
+    /// Activate, inspect, or remove a local MONAA Pro / 7-Day Trial / Enterprise key
+    Activate {
+        /// Signed Ed25519 MONAA license key
+        #[arg(long)]
+        key: Option<String>,
+        /// Show currently activated local tier and expiry without modifying disk
+        #[arg(long)]
+        status: bool,
+        /// Remove ~/.monaa/license.json and revert to Free Open Source tier
+        #[arg(long)]
+        deactivate: bool,
+        /// Optional positional legacy key argument
+        cert: Option<String>,
+    },
     /// Print borderless M-crest wire-delta telemetry & WORM SHA-256 receipts
     #[command(visible_alias = "stats")]
     Savings {
@@ -380,41 +395,114 @@ async fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Commands::Activate { cert } => {
-            if let Err(e) =
-                save_persisted_cert(&PathBuf::from(DEFAULT_CERT_PATH), &cert, now_epoch_ms())
-            {
-                eprintln!("activate failed: {e}");
-                return ExitCode::FAILURE;
+        Commands::Activate {
+            key,
+            status,
+            deactivate,
+            cert,
+        } => {
+            let cert_path = resolve_local_cert_path();
+            if deactivate {
+                match delete_persisted_cert(&cert_path) {
+                    Ok(true) => println!(
+                        "Removed {}. Reverted to Free Open Source tier (100% local Apache-2.0 compaction + Wire-Shield).",
+                        cert_path.display()
+                    ),
+                    Ok(false) => {
+                        println!("No local license file found at {}. Already on Free Open Source tier.", cert_path.display());
+                    }
+                    Err(e) => {
+                        eprintln!("deactivate failed: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+                return ExitCode::SUCCESS;
             }
-            let client = match CloudGuardClient::new(cloud_base.clone(), cert.trim().to_string()) {
-                Ok(c) => c,
+            if status {
+                let now_ms = now_epoch_ms();
+                match load_verified_local_cert_and_entitlement(now_ms) {
+                    Some((_tok, ent)) => {
+                        println!("Status         : ACTIVE");
+                        println!(
+                            "Tier           : {} ({})",
+                            ent.tier_display_label(),
+                            ent.raw_tier
+                        );
+                        println!("Days remaining : {}", ent.days_remaining(now_ms));
+                        println!("License file   : {}", cert_path.display());
+                    }
+                    None => {
+                        println!("Status         : FREE OPEN SOURCE (no valid active Pro key)");
+                        println!("License file   : {}", cert_path.display());
+                        println!("Upgrade / Trial: https://monaa.tech/guard -> monaa-guard activate --key <KEY>");
+                    }
+                }
+                return ExitCode::SUCCESS;
+            }
+
+            let raw_key_opt = key
+                .or(cert)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let raw_key = match raw_key_opt {
+                Some(k) => k,
+                None if std::io::stdin().is_terminal() => {
+                    print!("? Paste your MONAA Pro or 7-Day Trial Key: ");
+                    let _ = std::io::stdout().flush();
+                    let mut buf = String::new();
+                    if let Err(e) = std::io::stdin().read_line(&mut buf) {
+                        eprintln!("failed reading key input: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                    let trimmed = buf.trim().to_string();
+                    if trimmed.is_empty() {
+                        eprintln!("No key entered. Usage: monaa-guard activate --key <KEY>");
+                        return ExitCode::FAILURE;
+                    }
+                    trimmed
+                }
+                None => {
+                    let mut buf = String::new();
+                    let _ = std::io::stdin().read_to_string(&mut buf);
+                    let trimmed = buf.trim().to_string();
+                    if trimmed.is_empty() {
+                        println!(
+                            "Usage: monaa-guard activate [--key <KEY>] [--status] [--deactivate]"
+                        );
+                        return ExitCode::SUCCESS;
+                    }
+                    trimmed
+                }
+            };
+
+            let Some(verifying_key) = resolve_verifying_key_from_env() else {
+                eprintln!(
+                    "activate failed: MONAA_LICENSE_PUBKEY_HEX is unset or invalid (fail-closed)."
+                );
+                return ExitCode::FAILURE;
+            };
+            let now_ms = now_epoch_ms();
+            let ent = match verify_ed25519_cert_in_ram(&verifying_key, &raw_key, now_ms) {
+                Ok(e) => e,
                 Err(e) => {
-                    eprintln!("cloud client error: {e}");
+                    eprintln!("activate failed: {e} (existing disk state untouched).");
                     return ExitCode::FAILURE;
                 }
             };
-            if std::env::var("MONAA_GUARD_LOCAL_STORE_ONLY")
-                .ok()
-                .as_deref()
-                == Some("1")
-            {
-                println!("Saved MONAA_LICENSE_CERT to {DEFAULT_CERT_PATH} (cloud verification on proxy calls).");
-                return ExitCode::SUCCESS;
+            if let Err(e) = save_persisted_cert_atomic(&cert_path, &raw_key, now_ms) {
+                eprintln!("activate failed saving {}: {e}", cert_path.display());
+                return ExitCode::FAILURE;
             }
-            match client.verify_entitlement_remote().await {
-                Ok(_) => {
-                    println!(
-                        "Pro BYOK entitlement active via {cloud_base}: M-PrefixLock Cloud KV-Prefix alignment, -32021 pinning & WORM receipts unlocked."
-                    );
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("Cloud license check declined ({e}).");
-                    println!("Continuing on 100% unlimited free local compactor & fail-closed wire shield. {UPGRADE_CTA_MESSAGE}");
-                    ExitCode::FAILURE
-                }
+            println!("Activated {} ({})", ent.tier_display_label(), ent.raw_tier);
+            println!("Days remaining : {}", ent.days_remaining(now_ms));
+            println!("Saved to       : {} (mode 0600)", cert_path.display());
+            println!("Local agents   : All 36 local agent configs work automatically — zero .mcp.json edits needed.");
+            if ent.is_enterprise_airgapped() {
+                println!("Air-gap binary : Place stripped binary at ~/.monaa/bin/monaa-guard-pro (0 network calls).");
+            } else {
+                println!("Remote MCP URL : {DEFAULT_PRO_MCP_URL}?key={raw_key}");
             }
+            ExitCode::SUCCESS
         }
         Commands::Savings {
             verify,
