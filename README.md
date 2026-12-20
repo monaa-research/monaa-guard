@@ -5,7 +5,7 @@
 [![docs.rs](https://img.shields.io/docsrs/monaa-guard?style=flat-square)](https://docs.rs/monaa-guard)
 [![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.3.4%20%C2%B7%2011%20tools-141413?style=flat-square)](https://registry.modelcontextprotocol.io/?search=monaa-guard)
 [![BOTERNITY MCP Index](https://boternity.com/mcp-index/badge.svg?name=io.github.monaa-research%2Fmonaa-guard)](https://boternity.com/mcp-index/server?name=io.github.monaa-research%2Fmonaa-guard)
-[![Jsonry Security Rank](https://img.shields.io/badge/Jsonry-%236%20of%203%2C222%20Security%20%C2%B7%20Docs%20A-10B981?style=flat-square)](https://jsonry.com/s/io.github.monaa-research/monaa-guard)
+[![Jsonry Score](https://jsonry.com/badge/io.github.monaa-research/monaa-guard.svg)](https://jsonry.com/s/io.github.monaa-research/monaa-guard)
 [![MCP Marketplace](https://img.shields.io/badge/MCP%20Marketplace-10.0%2F10%20Security-10B981?style=flat-square)](https://mcp-marketplace.io/server/io-github-monaa-research-monaa-guard)
 [![Glama MCP Server](https://glama.ai/mcp/servers/monaa-research/monaa-guard/badges/score.svg)](https://glama.ai/mcp/servers/monaa-research/monaa-guard)
 [![M8ven Verified](https://m8ven.ai/badge/mcp/monaa-research/monaa-guard?variant=verified)](https://m8ven.ai/mcp/monaa-research/monaa-guard?s=readme)
@@ -16,12 +16,7 @@
 [![Pure Safe Rust](https://img.shields.io/badge/Pure%20Safe%20Rust-forbid%20unsafe__code-F97316?style=flat-square)](./crates/monaa-guard/src/lib.rs)
 [![100% BYOK](https://img.shields.io/badge/100%25%20BYOK-0%20Keys%20Sent-10B981?style=flat-square)](#free-local-vs-cloud)
 
-<a href="https://jsonry.com/s/io.github.monaa-research/monaa-guard?ref=widget">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://jsonry.com/widget/io.github.monaa-research/monaa-guard.svg?theme=dark">
-    <img src="https://jsonry.com/widget/io.github.monaa-research/monaa-guard.svg?theme=light" alt="MONAA-Guard on Jsonry" width="440" height="188">
-  </picture>
-</a>
+[![MONAA-Guard Status on Jsonry](https://jsonry.com/status/io.github.monaa-research/monaa-guard.svg)](https://jsonry.com/s/io.github.monaa-research/monaa-guard)
 
 **Stop Claude Code, Cursor & Antigravity from flooding context with `node_modules`, leaking `.env`, or running destructive shell commands.**
 Cut local MCP payload bloat free forever (**`80.1%` / `5.02x`** clean `o200k_base` tokens, **`64.7%`** net w/ `4,881`-tok 11-tool schema on [`./bench.sh`](./bench.sh), or `4,324` B / `1,032` `o200k` tok via `--compact-schema` default; **`84.48%` / `6.44x`** clean bytes; **`98.85%–99.3%`** on noisy build/tree logs; **`8–12 µs` p50 / `19–37 µs` p99** in-process wire checks with **`0.0%`** benign false positives) — or pair with optional cloud KV-prefix alignment (`M-PrefixLock`).
