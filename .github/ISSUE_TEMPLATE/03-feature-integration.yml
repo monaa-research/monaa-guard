@@ -1,0 +1,61 @@
+name: Feature or Integration Request
+description: Request a new MCP client hook, registry listing, SDK feature, or enterprise policy capability.
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Tell us what would make `monaa-guard` more useful in your workflow.
+        - Building custom org guardrails or hosted policies? Reach out to **MONAA Systems & Research** directly at [monaa.tech](https://monaa.tech/) or `contact@monaa.tech`.
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Request Area
+      options:
+        - New MCP client / IDE hook (Antigravity, Claude Code, Cursor, Codex CLI, etc.)
+        - MCP registry / directory integration
+        - Enterprise policy / governance
+        - Token compaction / benchmark improvement
+        - SDK (TypeScript, Python, or WASM)
+        - Documentation / accessibility
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Share the workflow friction, token cost, or security gap you ran into.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What should monaa-guard do?
+      description: Describe the hook, CLI flag, integration, or policy behavior you want to see.
+    validations:
+      required: true
+
+  - type: input
+    id: target_platform
+    attributes:
+      label: Target Client, Platform, or Registry (Optional)
+      placeholder: "Example: Zed, Codex CLI, VS Code, enterprise CI runner"
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workarounds Tried (Optional)
+      description: Let us know if you already tried `monaa-guard setup --project`, `monaa-guard wrap`, `monaa-guard proxy`, or `monaa-guard.toml`.
+
+  - type: checkboxes
+    id: secret_check
+    attributes:
+      label: Pre-submit Check
+      options:
+        - label: This request does not include real `.env` secrets, API keys, or private company data.
+          required: true

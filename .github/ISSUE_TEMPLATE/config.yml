@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Try Live MCP Workbench (0-Install)
+    url: https://monaa.tech/workbench/
+    about: Test 80.1% clean token compaction (-87.9% closed-loop ET) and 10 µs wire-shield live in your browser before filing an issue.
+  - name: Security Vulnerability Report
+    url: https://github.com/monaa-research/monaa-guard/security/advisories/new
+    about: Report bypasses or security bugs privately (see SECURITY.md for policy and email).
+  - name: Enterprise & Partnership Outreach
+    url: https://monaa.tech/
+    about: Connect with MONAA Systems & Research for custom guardrails, hosted org policies, or partnerships.

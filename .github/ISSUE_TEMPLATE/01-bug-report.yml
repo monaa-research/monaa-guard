@@ -1,0 +1,100 @@
+name: Bug Report
+description: Report a bug, crash, or unexpected behavior in monaa-guard CLI, proxy, hooks, or remote MCP.
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! A quick check before you submit:
+        - **Security vulnerability or firewall bypass?** Stop here and report it privately via [GitHub Security Advisories](https://github.com/monaa-research/monaa-guard/security/advisories/new) (see [SECURITY.md](https://github.com/monaa-research/monaa-guard/blob/main/SECURITY.md)).
+        - **NEVER paste real `.env` files, API keys, tokens, or private source code.** Always redact sensitive values first.
+        - **Tip:** Running `npx -y monaa-guard doctor` (or `monaa-guard doctor`) prints local latency, version config, and BYOK custody diagnostics in JSON.
+
+  - type: dropdown
+    id: client
+    attributes:
+      label: Agent / Client
+      description: Which coding agent, IDE, or transport were you using?
+      options:
+        - Antigravity
+        - Claude Code
+        - Cursor
+        - VS Code
+        - Codex CLI
+        - Remote HTTP (monaa.dev/mcp or monaa.tech/mcp)
+        - Standalone CLI / SDK
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Install Method
+      description: How did you install or run monaa-guard?
+      options:
+        - npx (-y monaa-guard)
+        - cargo (crates.io or source build)
+        - install.sh / install.ps1
+        - Remote MCP (0-install)
+        - Claude Code plugin (/plugin)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: os_version
+    attributes:
+      label: Operating System & Architecture
+      description: "Example: macOS 15 (arm64), Ubuntu 24.04 (x86_64), Windows 11 (x86_64)."
+      placeholder: macOS 15 (arm64)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: monaa-guard Version
+      description: Output of `monaa-guard --version` (latest release is 0.3.3).
+      placeholder: "0.3.3"
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened vs. what did you expect?
+      description: Plain-English description of the bug and expected behavior.
+      placeholder: |
+        Actual: ...
+        Expected: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction Steps / Payload
+      description: Share the smallest command or redacted payload that triggers the issue. NEVER paste real `.env` secrets or API keys.
+      placeholder: |
+        1. Run `monaa-guard ...`
+        2. Pass redacted payload: ...
+        3. See error: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor_output
+    attributes:
+      label: monaa-guard doctor Output (Optional)
+      description: Paste the JSON output of `monaa-guard doctor` (redact local usernames/paths if preferred).
+      render: json
+
+  - type: checkboxes
+    id: safety_checks
+    attributes:
+      label: Pre-submit Checks
+      options:
+        - label: I removed all real `.env` secrets, API keys, tokens, and private source code from this report.
+          required: true
+        - label: This is not a security vulnerability or live firewall bypass (those belong in private Security Advisories).
+          required: true

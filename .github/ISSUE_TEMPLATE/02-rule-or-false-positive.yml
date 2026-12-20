@@ -1,0 +1,75 @@
+name: Rule or False Positive
+description: Report a blocked safe command (false positive) or propose a new wire-shield rule or compaction pattern.
+labels:
+  - rules
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Help us keep `monaa-guard` at **0.0% benign false positives** and **fast wire checks**.
+        - **Found an exploitable security bypass?** Do **not** post it here. Report bypasses privately via [GitHub Security Advisories](https://github.com/monaa-research/monaa-guard/security/advisories/new) or `security@monaa.tech` (see [SECURITY.md](https://github.com/monaa-research/monaa-guard/blob/main/SECURITY.md)).
+        - **NEVER paste real `.env` secrets, API keys, or private credentials.** Use fake placeholders like `EXAMPLE_TOKEN_REDACTED`.
+
+  - type: dropdown
+    id: report_type
+    attributes:
+      label: What are you submitting?
+      options:
+        - Blocked benign command (false positive)
+        - New wire-shield rule proposal
+        - New compaction pattern or benchmark fixture
+        - Other rule adjustment
+    validations:
+      required: true
+
+  - type: input
+    id: client_and_version
+    attributes:
+      label: Agent / Client & monaa-guard Version
+      description: "Optional. Example: Claude Code + monaa-guard 0.3.3."
+      placeholder: Claude Code / monaa-guard 0.3.3
+
+  - type: textarea
+    id: payload
+    attributes:
+      label: Command, File Path, or Redacted Payload
+      description: Share the exact safe command/path that was falsely blocked, or a redacted sample payload for a proposed rule or compaction pattern.
+      placeholder: |
+        Example: `git status --short` or redacted JSON-RPC payload
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_behavior
+    attributes:
+      label: Expected Behavior & Reasoning
+      description: Should this be allowed, blocked (`-32020` / `-32022` / `-32023`), or compacted differently? Why?
+      placeholder: |
+        Should be allowed because ...
+        (or) Should be blocked because ...
+        (or) Should compact from X bytes/tokens to Y bytes/tokens while keeping ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: observed_output
+    attributes:
+      label: Observed Output / Error Code (Optional)
+      description: Include the JSON-RPC error code, hook exit message, or byte/token counts you saw.
+      render: text
+
+  - type: textarea
+    id: test_cases
+    attributes:
+      label: Benign & Edge Test Cases (Optional)
+      description: List nearby safe commands or inputs that should stay allowed so we avoid new false positives and stay within our sub-15 µs p50 in-process wire budget.
+
+  - type: checkboxes
+    id: safety_checks
+    attributes:
+      label: Pre-submit Checks
+      options:
+        - label: I redacted all real secrets, `.env` values, API keys, and private paths.
+          required: true
+        - label: I am not publicly disclosing a live security bypass or vulnerability.
+          required: true
